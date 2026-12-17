@@ -1,6 +1,6 @@
 // 网络请求的公共约束：只允许 HTTPS 或回环 HTTP，不跟随重定向，错误信息不带地址和请求内容。
 
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
+const LOOPBACK = new Set(['127.0.0.1', 'localhost'])
 
 export function allowedUrl(raw: string): boolean {
   let url: URL
@@ -51,6 +51,28 @@ export function guardedFetch(
       void res.body?.cancel().catch(() => {})
       throw new TypeError('服务器返回了重定向，已拒绝')
     }
-    return res
+    return guardBody(res, signal)
   }
+}
+
+/** 读取响应体出错时同样换成 `AbortError` 或笼统错误；底层实现取消时抛出的错误不一定带 `name`。 */
+function guardBody(res: Response, signal: AbortSignal | undefined): Response {
+  if (!res.body) return res
+  const reader = res.body.getReader()
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+      } catch (e) {
+        const aborted = signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')
+        controller.error(aborted ? abortError() : new TypeError('读取响应失败'))
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
 }

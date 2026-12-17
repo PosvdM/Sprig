@@ -13,7 +13,7 @@ describe('allowedUrl', () => {
     expect(allowedUrl('https://api.example.com/v1')).toBe(true)
     expect(allowedUrl('http://127.0.0.1:8080/v1')).toBe(true)
     expect(allowedUrl('http://localhost:11434')).toBe(true)
-    expect(allowedUrl('http://[::1]:1234/')).toBe(true)
+    expect(allowedUrl('http://[::1]:1234/')).toBe(false)
     expect(allowedUrl('http://api.example.com')).toBe(false)
     expect(allowedUrl('http://127.0.0.1.evil.com')).toBe(false)
     expect(allowedUrl('https://user:pw@example.com')).toBe(false)
@@ -48,6 +48,24 @@ describe('guardedFetch', () => {
     const p = f('https://a.example/', { signal: ac.signal })
     ac.abort()
     await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+  })
+  it('读取响应体时取消，抛出 AbortError', async () => {
+    const ac = new AbortController()
+    const f = guardedFetch(async (_i, init) => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('a'))
+        init.signal?.addEventListener('abort', () => c.error('Request cancelled'))
+      },
+    })))
+    const reader = (await f('https://a.example/', { signal: ac.signal })).body!.getReader()
+    await reader.read()
+    ac.abort()
+    await expect(reader.read()).rejects.toMatchObject({ name: 'AbortError' })
+  })
+  it('读取响应体出错时不透传细节', async () => {
+    const f = guardedFetch(async () => new Response(new ReadableStream({ pull(c) { c.error(new Error('sk-123')) } })))
+    const err = await (await f('https://a.example/')).text().catch((e: Error) => e)
+    expect(String(err)).not.toContain('sk-123')
   })
   it('流式响应原样返回', async () => {
     const f = guardedFetch(async () => new Response('data: 1\n\n'))
