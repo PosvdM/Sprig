@@ -11,7 +11,7 @@
 | `src/secret.rs` | 秘密：Windows 凭据管理器（DPAPI 按当前用户加密），服务名 `com.posvdm.sprig`；移动端暂未实现，读写返回错误 |
 | `capabilities/default.json` | 主窗口权限，只开放 `http:default`，地址限定为 HTTPS 和回环 HTTP |
 | `src/platform/index.ts` | `createPlatform()`：Tauri 中用 `tauri.ts`，浏览器中用 `browser.ts` |
-| `src/platform/net.ts` | 所有请求共用的检查：只允许 HTTPS 或回环 HTTP，`redirect: 'error'`，拒绝 3xx，错误信息不含地址和请求内容 |
+| `src/platform/net.ts` | 所有请求共用的检查：只允许 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，`redirect: 'error'`，拒绝 3xx；请求和读取响应体出错时，取消抛 `AbortError`，其他错误换成不含地址和请求内容的 `TypeError`。返回的 `Response` 经过包装，`url` 为空 |
 
 命令出错时只返回笼统描述，不带键名、值或路径。
 
@@ -23,7 +23,7 @@
 ## 安全设置
 
 - CSP 在 `tauri.conf.json` 的 `app.security.csp` 中设置：脚本只允许本应用，`connect-src` 只允许 IPC，外部请求必须经原生 HTTP。
-- 原生 HTTP 的地址范围在 `capabilities/default.json` 中设置。修改 `src/platform/net.ts` 的地址规则时同步修改这里。
+- 原生 HTTP 的地址范围在 `capabilities/default.json` 中设置。修改 `src/platform/net.ts` 的地址规则时同步修改这里。scope 中任何一条规则解析失败都会让全部原生请求失败；`http://[::1]:*` 不是合法的 URL pattern，因此不支持 IPv6 回环地址。
 
 ## 构建
 
