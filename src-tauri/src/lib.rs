@@ -19,13 +19,13 @@ fn kv_set(store: tauri::State<'_, store::Store>, name: String, value: String) ->
 }
 
 #[tauri::command]
-fn secret_get(app: tauri::AppHandle, name: String) -> CmdResult<Option<String>> {
-    secret::get(&app.config().identifier, &name).map_err(|_| "系统凭据读取失败".to_string())
+fn secret_get(name: String) -> CmdResult<Option<String>> {
+    secret::get(&name).map_err(|_| "系统凭据读取失败".to_string())
 }
 
 #[tauri::command]
-fn secret_set(app: tauri::AppHandle, name: String, value: Option<String>) -> CmdResult<()> {
-    secret::set(&app.config().identifier, &name, value.as_deref()).map_err(|_| "系统凭据写入失败".to_string())
+fn secret_set(name: String, value: Option<String>) -> CmdResult<()> {
+    secret::set(&name, value.as_deref()).map_err(|_| "系统凭据写入失败".to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -33,6 +33,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .setup(|app| {
+            secret::init(&app.config().identifier);
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let store = store::Store::open(&dir.join("sprig.db"))?;
