@@ -89,6 +89,8 @@ npx tauri android build --apk --target aarch64      # 发布版，未签名
 
 `npx tauri android build --apk --debug` 输出用调试密钥签名的 `.../apk/universal/debug/app-universal-debug.apk`，可直接安装，但 Rust 部分未优化，只适合调试。
 
+本机没有 NDK 时，可以用手动触发的 GitHub Actions 流程出未签名的 ARM64 APK，再在本地按上面的方法签名，见 [`packaging.md`](packaging.md)。
+
 ## 生成可自签名的 IPA
 
 iOS 出包只能在 macOS 上用 Xcode 完成，Windows 上无法生成 IPA。需要：
@@ -107,4 +109,4 @@ APPLE_DEVELOPMENT_TEAM=<Team ID> npx tauri ios build --export-method debugging
 
 IPA 位于 `src-tauri/gen/apple/build/arm64/`。`debugging` 导出的 IPA 只能安装到描述文件中登记过的设备。
 
-没有 Mac 时，可以在租用的 macOS 环境或 CI 的 macOS 机器上不签名出包，再在 Windows 上用 Sideloadly、AltStore 等工具以自己的 Apple ID 重新签名安装。这条路径需要另行配置构建环境，本仓库未启用 GitHub Actions。
+没有 Mac 时，可以用手动触发的 GitHub Actions 流程在 macOS runner 上出未签名的 IPA，再在 Windows 上用 Sideloadly、AltStore 等工具以自己的 Apple ID 签名安装，见 [`packaging.md`](packaging.md)。
