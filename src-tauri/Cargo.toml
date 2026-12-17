@@ -17,8 +17,14 @@ tauri = { version = "2", features = [] }
 tauri-plugin-http = "2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 
-[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+# 秘密存储，见 src/secret.rs。iOS 与 macOS 共用 apple-native（钥匙串）。
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "ios"))'.dependencies]
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+
+# Android 通过 JNI 调用 Android Keystore；版本与 tao、wry 使用的一致。
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
 
 [profile.dev]
 debug = 0

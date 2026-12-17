@@ -3067,7 +3067,9 @@ dependencies = [
 name = "sprig"
 version = "0.1.0"
 dependencies = [
+ "jni",
  "keyring",
+ "ndk-context",
  "rusqlite",
  "tauri",
  "tauri-build",
