@@ -463,3 +463,15 @@ describe('interrupted streaming', () => {
     await sending
   })
 })
+
+describe('topic title', () => {
+  it('the first message names an untitled topic, later messages do not', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('好'), () => text('好'))
+    await ctx.engine.send('  第一句   话题名\n第二行  ')
+    const topic = () => ctx.engine.getSnapshot().topics.find((t) => t.id === ctx.engine.getSnapshot().topicId)!
+    expect(topic().title).toBe('第一句 话题名 第二行')
+    await ctx.engine.send('第二句')
+    expect(topic().title).toBe('第一句 话题名 第二行')
+  })
+})

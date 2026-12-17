@@ -421,8 +421,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const assistant = find('assistants', topic.assistantId)
       const leaf = topic.leafId && find('messages', topic.leafId) ? topic.leafId : null
       const user: Message = { id: id(), updated: now(), topicId: topic.id, parentId: leaf, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
-      upsert('messages', user)
+      // The first message of an untitled topic becomes its title; checked before the message is added.
       const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title
+      upsert('messages', user)
       upsert('topics', { ...topic, title, leafId: user.id, updated: now() })
       await generate(find('topics', topic.id)!, user)
     },
