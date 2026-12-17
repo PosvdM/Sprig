@@ -34,7 +34,12 @@ html, body { background: var(--sp-bg); }
 
 .sp-notice { min-height: 100dvh; display: grid; place-content: center; gap: 10px; padding: 24px; text-align: center; font-family: var(--sp-font); color: var(--sp-text); background: var(--sp-bg); }
 .sp-notice p { margin: 0; color: var(--sp-muted); max-width: 40em; overflow-wrap: anywhere; }
-.sp-demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 40; padding: 4px 10px; border-radius: 999px; font: 600 12px var(--sp-font); color: var(--sp-accent-text); background: var(--sp-accent); opacity: .85; pointer-events: none; }
+/* Demo mode: a bar above the view. The frame's transform makes it the containing block of the
+   views' fixed elements, so each view fills the space below the bar instead of the viewport. */
+:root { --sp-demo-h: 24px; }
+.sp-demo-badge { position: fixed; top: 0; left: 0; right: 0; height: var(--sp-demo-h); display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; font: 600 12px var(--sp-font); color: var(--sp-accent-text); background: var(--sp-accent); }
+.sp-demo-frame { position: fixed; top: var(--sp-demo-h); left: 0; right: 0; bottom: 0; overflow: hidden; transform: translateZ(0); }
+.sp-demo-frame > * { height: 100% !important; }
 
 .sp-overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: rgba(15, 12, 10, .42); backdrop-filter: blur(6px); animation: sp-fade .16s ease-out; font-family: var(--sp-font); }
 .sp-dialog { width: min(980px, 100%); height: min(760px, 100%); display: grid; grid-template-columns: 188px 1fr; grid-template-rows: auto 1fr; color: var(--sp-text); background: var(--sp-panel); border: 1px solid var(--sp-line); border-radius: 20px; box-shadow: var(--sp-shadow); overflow: hidden; animation: sp-rise .2s cubic-bezier(.2, .8, .2, 1); }

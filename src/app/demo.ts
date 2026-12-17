@@ -4,8 +4,8 @@ import { pickLibrary } from './library'
 
 // Development-only showcase (`?demo=1`). Everything lives in memory: the real platform,
 // library and secrets are never opened, and the network is unavailable.
-export function memoryPlatform(): Platform {
-  const values = new Map<string, string>()
+export function memoryPlatform(seed: Record<string, string> = {}): Platform {
+  const values = new Map<string, string>(Object.entries(seed))
   const secrets = new Map<string, string>()
   return {
     fetch: (async () => { throw new Error('演示模式不连接网络') }) as typeof fetch,
@@ -17,11 +17,13 @@ export function memoryPlatform(): Platform {
 }
 
 export async function demoEngine(createEngine: (platform: Platform) => Promise<Engine>) {
-  const platform = memoryPlatform()
-  const engine = await createEngine(platform)
+  // The sample is stored before the engine starts, so the engine loads it as the library and
+  // does not add its own default provider and assistant next to the sample ones.
   const sample = example()
-  await engine.applyLibrary(pickLibrary(sample))
-  engine.chooseAssistant(sample.assistantId)
-  engine.chooseTopic(sample.topicId)
+  const platform = memoryPlatform({
+    library: JSON.stringify(pickLibrary(sample)),
+    ui: JSON.stringify({ assistantId: sample.assistantId, topicId: sample.topicId }),
+  })
+  const engine = await createEngine(platform)
   return { platform, engine }
 }

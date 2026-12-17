@@ -197,7 +197,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       // 断言当前只显示分支二，且请求体仅包含分叉后的路径，绝不包含分支一内容
       assert.equal(await page.locator('article.op-msg.is-user').count(), 1)
       assert.equal((await assistantBubbles.nth(0).innerText()).trim(), '分叉后回答B1')
-      assert.equal((await firstUserMsg.locator('.op-ver span').innerText()).trim(), '2 / 2')
+      assert.equal((await firstUserMsg.locator('.op-ver .op-ver-num').innerText()).trim(), '2 / 2')
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 3)
@@ -232,7 +232,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
 
       assert.equal((await assistantBubbles.nth(1).innerText()).trim(), '分支二重试回答B2-v2')
-      assert.equal((await secondAssistantMsg.locator('.op-ver span').innerText()).trim(), '2 / 2')
+      assert.equal((await secondAssistantMsg.locator('.op-ver .op-ver-num').innerText()).trim(), '2 / 2')
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 5)
@@ -455,7 +455,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'opus')
       assert.equal((await page.locator('article.op-msg.is-user .op-user-text').nth(0).innerText()).trim(), '重载持久化问题')
       assert.equal((await page.locator('article.op-msg.is-assistant .op-md').nth(0).innerText()).trim(), '重载前回答-版本2')
-      assert.equal((await page.locator('article.op-msg.is-assistant .op-ver span').nth(0).innerText()).trim(), '2 / 2')
+      assert.equal((await page.locator('article.op-msg.is-assistant .op-ver .op-ver-num').nth(0).innerText()).trim(), '2 / 2')
 
       // 浏览器平台下秘密仅存于内存，重载后直接发消息应明确提示缺少 API Key，而非静默失败
       await sendInOpus(page, '重载后未重填Key发送')

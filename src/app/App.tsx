@@ -67,15 +67,25 @@ function Shell({ boot }: { boot: Boot }) {
   }, [sync])
 
   const View = loadView(prefs.ui)
+  // import.meta.env.DEV keeps the demo bar out of production builds.
+  const demo = import.meta.env.DEV && boot.demo
+  const view = (
+    <ViewBoundary key={prefs.ui}>
+      <Suspense fallback={<Notice title="正在载入界面…" />}>
+        <View state={state} engine={engine} theme={theme} settings={settings} sync={runSync} syncState={status.state} />
+      </Suspense>
+    </ViewBoundary>
+  )
   return (
     <>
-      <ViewBoundary key={prefs.ui}>
-        <Suspense fallback={<Notice title="正在载入界面…" />}>
-          <View state={state} engine={engine} theme={theme} settings={settings} sync={runSync} syncState={status.state} />
-        </Suspense>
-      </ViewBoundary>
-      {tab && <Settings tab={tab} onTab={setTab} onClose={() => setTab(null)} state={state} engine={engine} sync={sync} status={status} prefs={prefs} demo={boot.demo} />}
-      {boot.demo && <div className="sp-demo-badge" title="样例数据只保存在内存中，刷新后还原">演示数据</div>}
+      {demo ? (
+        <>
+          {/* The view sits below the bar, so the bar never covers a control of either view. */}
+          <div className="sp-demo-badge" role="note">演示数据 · 只保存在内存中，刷新后还原</div>
+          <div className="sp-demo-frame">{view}</div>
+        </>
+      ) : view}
+      {tab && <Settings tab={tab} onTab={setTab} onClose={() => setTab(null)} state={state} engine={engine} sync={sync} status={status} prefs={prefs} demo={demo} />}
     </>
   )
 }
