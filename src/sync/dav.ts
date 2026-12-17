@@ -220,6 +220,14 @@ function mapHttpError(status: number, operation: 'GET' | 'PUT'): DavError {
   )
 }
 
+async function cancelBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel()
+  } catch {
+    // Ignore body cancellation failures when discarding unused responses.
+  }
+}
+
 async function safeFetch(
   platform: Platform,
   url: string,
@@ -230,7 +238,11 @@ async function safeFetch(
       ...init,
       redirect: 'error',
     })
-  } catch {
+  } catch (err) {
+    // Map explicit redirect rejections from platform fetch wrappers without forwarding raw details.
+    if (err instanceof Error && err.message.includes('重定向')) {
+      throw new DavError('REDIRECT_BLOCKED', 'WebDAV 拒绝重定向响应')
+    }
     // Do not forward raw fetch errors, which may contain URLs or credentials.
     throw new DavError(
       'NETWORK_ERROR',
@@ -253,9 +265,11 @@ export async function davGet(
   })
 
   if (res.status === 404) {
+    await cancelBody(res)
     return { exists: false, etag: null, lastModified: null, body: null }
   }
   if (res.status !== 200) {
+    await cancelBody(res)
     throw mapHttpError(res.status, 'GET')
   }
 
@@ -308,10 +322,13 @@ export async function davPut(
   })
 
   if (res.status === 200 || res.status === 201 || res.status === 204) {
+    await cancelBody(res)
     return { ok: true, etag: res.headers.get('etag')?.trim() || null }
   }
   if (res.status === 412) {
+    await cancelBody(res)
     return { ok: false, conflict: true, status: 412 }
   }
+  await cancelBody(res)
   throw mapHttpError(res.status, 'PUT')
 }

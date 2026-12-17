@@ -418,9 +418,12 @@ export function prepareUploadLibrary(local: Library): {
   const topics: Topic[] = local.topics.map((topic) => {
     if (topic.leafId !== null && pendingIds.has(topic.leafId)) {
       activeTopicLeaves.set(topic.id, { leafId: topic.leafId, updated: topic.updated })
+      // Keep the downgraded leaf's timestamp strictly older than the local active topic so
+      // settling the pending reply wins the next sync even if the engine keeps topic.updated.
       return {
         ...topic,
         leafId: resolveSettledLeaf(topic.leafId),
+        updated: Math.max(0, topic.updated - 1),
       }
     }
     return { ...topic }
@@ -455,12 +458,13 @@ export function restoreLocalActiveState(
   const topics = mergedUploaded.topics.map((topic) => {
     const active = activeTopicLeaves.get(topic.id)
     if (!active) return topic
-    if (topic.deleted === true && topic.updated > active.updated) {
+    if (topic.deleted === true && topic.updated >= active.updated) {
       return topic
     }
     return {
       ...topic,
       leafId: active.leafId,
+      updated: Math.max(topic.updated, active.updated),
     }
   })
 
