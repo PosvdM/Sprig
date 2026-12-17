@@ -35,16 +35,100 @@ export function conversation(state: Snapshot): Conversation {
     id = m.parentId
   }
   path.reverse()
-  const build = (parent: string | null, depth: number): TreeNode[] =>
-    depth > 400 ? [] : (kids.get(parent) ?? []).map(message => ({ message, children: build(message.id, depth + 1) }))
+  // 逐层链接而不递归，几百轮的长对话也不会被截断；成环的数据从根部不可达，自然不会出现在树里。
+  const nodes = new Map(messages.map(m => [m.id, { message: m, children: [] as TreeNode[] }]))
+  for (const [parent, list] of kids) if (parent !== null) nodes.get(parent)!.children = list.map(m => nodes.get(m.id)!)
   return {
     topic,
     path,
     onPath: seen,
     siblings: m => kids.get(m.parentId && byId.has(m.parentId) ? m.parentId : null) ?? [m],
-    roots: build(null, 0),
+    roots: (kids.get(null) ?? []).map(m => nodes.get(m.id)!),
     count: messages.length,
   }
+}
+
+/** 分支树中的一行：一条消息，或折叠起来的一段单线消息。 */
+export type BranchRow =
+  | { kind: 'node'; message: Message; onPath: boolean; leaf: boolean; forks: number }
+  | { kind: 'gap'; key: string; ids: string[]; onPath: boolean }
+
+/** 从分叉点长出的一条分支：开头消息、其后不分叉的一段，以及末端的下一层分叉。 */
+export type Branch = {
+  id: string
+  index: number
+  total: number
+  onPath: boolean
+  rows: BranchRow[]
+  fork: Branch[]
+}
+
+/** 单线超过这个长度时折叠中间部分，只留两头，让分叉点保持在视野里。 */
+export const RUN_LIMIT = 6
+const KEEP_HEAD = 2
+const KEEP_TAIL = 2
+
+/**
+ * 把消息树整理成按分叉嵌套的分支。分支只在有多个子消息处产生，单线不嵌套，
+ * 因此长对话不会因为层数增加而向右偏移；连线由嵌套结构决定，不会接错父节点。
+ * expanded 里是已展开的折叠段的 key（取折叠段第一条消息的 id）。
+ */
+export function layout(conv: Conversation, expanded: ReadonlySet<string> = new Set()): Branch[] {
+  const leafId = conv.topic?.leafId ?? null
+  const children = new Map<string, TreeNode[]>()
+  const seen = new Set<string>()
+  const branch = (nodes: TreeNode[], depth: number): Branch[] =>
+    depth > 200 ? [] : nodes.filter(n => !seen.has(n.message.id)).map((head, index, list) => {
+      const run: TreeNode[] = []
+      let cur: TreeNode | undefined = head
+      while (cur && !seen.has(cur.message.id)) {
+        seen.add(cur.message.id)
+        run.push(cur)
+        children.set(cur.message.id, cur.children)
+        cur = cur.children.length === 1 ? cur.children[0] : undefined
+      }
+      const tail = run[run.length - 1]
+      const node = (n: TreeNode): BranchRow => ({
+        kind: 'node',
+        message: n.message,
+        onPath: conv.onPath.has(n.message.id),
+        leaf: n.message.id === leafId,
+        forks: n.children.length > 1 ? n.children.length : 0,
+      })
+      let rows: BranchRow[] = run.map(node)
+      const hidden = run.slice(KEEP_HEAD, run.length - KEEP_TAIL)
+      if (run.length > RUN_LIMIT && !expanded.has(hidden[0].message.id) && !hidden.some(n => n.message.id === leafId)) {
+        rows = [
+          ...run.slice(0, KEEP_HEAD).map(node),
+          { kind: 'gap', key: hidden[0].message.id, ids: hidden.map(n => n.message.id), onPath: conv.onPath.has(hidden[0].message.id) },
+          ...run.slice(run.length - KEEP_TAIL).map(node),
+        ]
+      }
+      return {
+        id: head.message.id,
+        index,
+        total: list.length,
+        onPath: conv.onPath.has(head.message.id),
+        rows,
+        fork: tail.children.length > 1 ? branch(tail.children, depth + 1) : [],
+      }
+    })
+  return branch(conv.roots, 0)
+}
+
+/** 分支数，即没有后续消息的末端数。 */
+export function leafCount(conv: Conversation): number {
+  let n = 0
+  const stack = [...conv.roots]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const x = stack.pop()!
+    if (seen.has(x.message.id)) continue
+    seen.add(x.message.id)
+    if (x.children.length) stack.push(...x.children)
+    else n++
+  }
+  return n
 }
 
 const SENSITIVE = /key|token|secret|auth|password|passwd|cookie|session|credential|signature|header/i

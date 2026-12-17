@@ -5,9 +5,11 @@
   --paper: #fbfaf6;
   --ink: #2a2924;
   --ink-2: #57544b;
-  --muted: #8d887c;
+  --muted: #6d685d;
+  --faint: #948f82;
   --line: #e3ded2;
   --line-2: #d6d0c1;
+  --rail: #c2bba9;
   --green: #4d7a47;
   --green-ink: #3d6539;
   --green-soft: #e6eedf;
@@ -38,9 +40,11 @@
   --paper: #22231f;
   --ink: #e4e1d7;
   --ink-2: #bdb9ad;
-  --muted: #8a877d;
+  --muted: #9d998e;
+  --faint: #6f6c63;
   --line: #2f302b;
   --line-2: #3b3d36;
+  --rail: #55584e;
   --green: #8db684;
   --green-ink: #a6c99d;
   --green-soft: #2a3427;
@@ -63,8 +67,6 @@
 .op-icon { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; color: var(--muted); flex: none; transition: background .12s, color .12s; }
 .op-icon:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }
 .op-icon.is-on { color: var(--green); background: var(--green-soft); }
-.op-icon.has-branch { position: relative; }
-.op-icon.has-branch::after { content: ""; position: absolute; top: 6px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--green); }
 .op-link { color: var(--muted); font-size: 12px; }
 .op-link:hover { color: var(--green); }
 .op-btn { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--green); color: #fff !important; font-size: 13px; }
@@ -115,14 +117,24 @@
 .op-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .op-title-text { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .op-title-sub { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.op-model { position: relative; display: inline-flex; align-items: center; height: 30px; border-radius: 7px; color: var(--ink-2); flex: none; }
+.op-mm { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.op-model { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 30px; max-width: 200px; min-width: 0; padding: 0 7px 0 9px; border-radius: 7px; color: var(--ink-2); font-size: 13px; }
 .op-model:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
-.op-model select { appearance: none; -webkit-appearance: none; border: 0; background: transparent; height: 30px; padding: 0 22px 0 9px; font-size: 13px; max-width: 180px; text-overflow: ellipsis; cursor: pointer; outline: none; }
+.op-model:focus-within { outline: 2px solid color-mix(in srgb, var(--green) 55%, transparent); outline-offset: 1px; }
+.op-model-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.op-model svg { flex: none; color: var(--muted); }
+/* 下拉本身铺满整个按钮且透明，屏幕上显示的是 .op-model-text。 */
+.op-model select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; cursor: pointer; appearance: none; -webkit-appearance: none; border: 0; }
 .op-model select option { background: var(--paper); color: var(--ink); }
-.op-model svg { position: absolute; right: 6px; pointer-events: none; color: var(--muted); }
+.op-model.is-setup { color: var(--green-ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 45%, transparent); }
 .op-mode { display: inline-flex; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 5%, transparent); flex: none; }
 .op-mode button { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .op-mode button.is-on { background: var(--paper); color: var(--green-ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.op-branch-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 32px; height: 30px; padding: 0 7px; border-radius: 8px; color: var(--muted); flex: none; transition: background .12s, color .12s; }
+.op-branch-btn:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }
+.op-branch-btn.has-branch { color: var(--green-ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 35%, transparent); }
+.op-branch-btn.is-on { color: var(--green-ink); background: var(--green-soft); box-shadow: none; }
+.op-branch-count { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
 .op-error { display: flex; align-items: center; gap: 12px; padding: 8px 22px; background: color-mix(in srgb, var(--danger) 9%, var(--paper)); color: var(--danger); font-size: 13px; border-bottom: 1px solid color-mix(in srgb, var(--danger) 20%, transparent); overflow-wrap: anywhere; }
 .op-error span { flex: 1; }
 
@@ -169,6 +181,7 @@
 .op-ver { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; padding: 0 2px; height: 26px; border-radius: 7px; font-size: 12px; color: var(--green-ink); background: var(--green-soft); font-variant-numeric: tabular-nums; }
 .op-ver button { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; color: inherit; }
 .op-ver button:hover:not(:disabled) { background: color-mix(in srgb, var(--green) 15%, transparent); }
+.op-ver .op-ver-num { width: auto; padding: 0 3px; font-size: 12px; }
 
 .op-trace { margin: 10px 0 0; font-size: 12.5px; color: var(--ink-2); border-left: 2px solid var(--line-2); padding-left: 10px; }
 .op-trace summary { cursor: pointer; color: var(--muted); list-style: none; padding: 2px 0; }
@@ -183,7 +196,14 @@
 .op-edit-act { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 
 /* 输入区 */
-.op-compose { flex: none; padding: 0 24px calc(16px + env(safe-area-inset-bottom)); background: linear-gradient(to bottom, transparent, var(--paper) 12px); }
+.op-compose { position: relative; flex: none; padding: 0 24px calc(16px + env(safe-area-inset-bottom)); background: linear-gradient(to bottom, transparent, var(--paper) 12px); }
+.op-compose-box.is-stacked { flex-wrap: wrap; row-gap: 2px; padding: 6px 6px 6px 12px; }
+.op-compose-box.is-stacked textarea { flex-basis: 100%; padding: 6px 4px 2px 0; }
+.op-compose-foot { flex: 1; min-width: 0; display: flex; align-items: center; margin-left: -6px; }
+.op-compose-foot .op-mm { gap: 4px; }
+.op-compose-foot .op-model { height: 32px; max-width: min(46vw, 220px); font-size: 12.5px; }
+.op-tobottom { position: absolute; left: 50%; top: -44px; z-index: 2; display: grid; place-items: center; width: 34px; height: 34px; margin-left: -17px; border-radius: 50%; color: var(--ink-2); background: var(--paper); box-shadow: 0 0 0 1px var(--line-2), 0 4px 14px rgba(40, 30, 20, .12); }
+.op-tobottom:hover { color: var(--green-ink); }
 .op-compose-box { display: flex; align-items: flex-end; gap: 8px; max-width: calc(var(--measure) + 16px); margin: 0 auto; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--paper); border: 1px solid var(--line-2); box-shadow: 0 2px 10px rgba(60, 50, 30, .05); transition: border-color .15s; }
 .op-compose-box:focus-within { border-color: color-mix(in srgb, var(--green) 60%, var(--line-2)); }
 .op-compose textarea { flex: 1; min-width: 0; border: 0; outline: none; background: none; resize: none; padding: 5px 0; font-size: 15px; line-height: 1.65; max-height: 260px; }
@@ -198,18 +218,53 @@
 .op-tree.is-open { width: 280px; border-left-color: var(--line); }
 .op-tree-head { display: flex; align-items: center; gap: 6px; height: 52px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line); flex: none; font-weight: 600; min-width: 280px; }
 .op-tree-head .op-small { font-weight: 400; margin-left: 4px; }
-.op-tree-body { flex: 1; overflow: auto; padding: 10px 8px 24px 10px; min-width: 280px; overscroll-behavior: contain; }
+.op-tree-body { flex: 1; overflow: auto; padding: 10px 8px 24px 12px; min-width: 280px; overscroll-behavior: contain; }
+/*
+ * 分支树连线。--x 是圆点中心到行左缘的距离，--ind 是每层分叉的缩进。
+ * 每行自己画上下两半竖线（.op-up / .op-down）；分叉的子分支画一段拐线（.op-elbow）接到父节点所在列，
+ * 不是最后一个子分支时再画一条贯穿整个子分支的竖线（.op-rail）连到下一个兄弟。
+ * 线的位置只取决于 DOM 嵌套，因此不会把节点接到别的父节点上。
+ */
 .op-tree ul { list-style: none; margin: 0; padding: 0; }
-.op-fork { padding-left: 12px !important; margin-left: 9px !important; border-left: 1px dashed var(--line-2); }
-.op-node-btn { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border-radius: 6px; text-align: left; color: var(--muted); font-size: 12.5px; }
-.op-node-btn:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
-.op-node.is-path > .op-node-btn { color: var(--ink); }
-.op-node.is-leaf > .op-node-btn { background: var(--green-soft); color: var(--green-ink); }
-.op-node-role { width: 7px; height: 7px; border-radius: 50%; flex: none; border: 1.5px solid var(--line-2); }
-.op-node-role.is-assistant { border-radius: 2px; }
-.op-node.is-path > .op-node-btn .op-node-role { border-color: var(--green); background: var(--green); }
-.op-node-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.op-node-flag { font-size: 11px; color: var(--danger); }
+.op-btree { --row: 30px; --x: 11px; --ind: 16px; --w: 1.5px; }
+.op-fork { padding-left: var(--ind) !important; }
+.op-br { position: relative; }
+.op-row { position: relative; height: var(--row); min-width: 180px; }
+.op-up, .op-down, .op-elbow, .op-rail { position: absolute; pointer-events: none; }
+.op-up, .op-down { left: calc(var(--x) - var(--w) / 2); width: var(--w); background: var(--rail); }
+.op-up { top: 0; height: 50%; }
+.op-down { top: 50%; bottom: 0; }
+.op-rail { left: calc(var(--x) - var(--ind) - var(--w) / 2); top: 0; bottom: 0; width: var(--w); background: var(--rail); }
+.op-elbow { left: calc(var(--x) - var(--ind) - var(--w) / 2); top: 0; width: calc(var(--ind) - 3px); height: calc(var(--row) / 2 + var(--w) / 2); border: solid var(--rail); border-width: 0 0 var(--w) var(--w); border-bottom-left-radius: 9px; }
+.op-up.is-on, .op-down.is-on, .op-rail.is-on { background: var(--green); z-index: 1; }
+.op-elbow.is-on { border-color: var(--green); z-index: 1; }
+.op-row-btn { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; height: 100%; padding: 0 8px 0 calc(var(--x) + 11px); border-radius: 7px; text-align: left; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+button.op-row-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
+.op-row-btn:disabled { opacity: .55 !important; }
+.op-row.is-path .op-row-btn { color: var(--ink); }
+.op-row.is-leaf .op-row-btn { background: var(--green-soft); color: var(--green-ink); font-weight: 600; }
+.op-row-btn.is-flash { animation: op-pulse 1.2s ease-out; }
+@keyframes op-pulse { 0%, 40% { box-shadow: inset 0 0 0 1.5px var(--green); } 100% { box-shadow: inset 0 0 0 1.5px transparent; } }
+.op-dot { position: absolute; left: calc(var(--x) - 4px); top: 50%; z-index: 2; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; border: 1.5px solid var(--faint); background: var(--side); }
+.op-dot.is-assistant { border-radius: 2px; background: var(--faint); }
+.op-row.is-path .op-dot { border-color: var(--green); }
+.op-row.is-path .op-dot.is-assistant { background: var(--green); }
+.op-row.is-leaf .op-dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 28%, transparent); }
+.op-dot.is-gap { width: 4px; height: 4px; left: calc(var(--x) - 2px); margin-top: -2px; border: 0; background: var(--faint); box-shadow: 0 -6px 0 var(--faint), 0 6px 0 var(--faint); }
+.op-row.is-gap.is-path .op-dot.is-gap { background: var(--green); box-shadow: 0 -6px 0 var(--green), 0 6px 0 var(--green); }
+.op-row.is-gap .op-up, .op-row.is-gap .op-down { opacity: 0; }
+.op-dot.is-origin { width: 6px; height: 6px; left: calc(var(--x) - 3px); margin-top: -3px; border: 0; background: var(--green); }
+.op-row.is-origin .op-row-btn { color: var(--muted); font-size: 12px; cursor: default; }
+.op-row-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.op-row-ver, .op-row-fork, .op-row-here, .op-row-flag, .op-row-more { flex: none; font-size: 11px; line-height: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.op-row-ver { padding: 0 4px; border-radius: 4px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line-2); }
+.op-row.is-path .op-row-ver { color: var(--green-ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 50%, transparent); }
+.op-row-fork { display: inline-flex; align-items: center; gap: 1px; color: var(--muted); }
+.op-row.is-path .op-row-fork { color: var(--green-ink); }
+.op-row-here { padding: 0 5px; border-radius: 4px; color: var(--paper); background: var(--green); }
+.op-row-flag { color: var(--muted); }
+.op-row-flag.is-error { color: var(--danger); }
+.op-row-more { color: var(--green-ink); }
 
 /* 弹窗 */
 .op-modal-wrap { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px; background: rgba(30, 28, 20, .28); }
@@ -235,11 +290,13 @@
   .op-side { position: fixed; top: 0; bottom: 0; left: 0; z-index: 40; width: min(300px, 84vw); transform: translateX(-102%); transition: transform .2s ease; padding-top: env(safe-area-inset-top); }
   .op-side.is-open { transform: none; box-shadow: var(--shadow); }
   .op-topic.is-on .op-topic-tools { display: flex; }
-  .op-bar { padding: 0 6px; gap: 2px; padding-top: env(safe-area-inset-top); }
+  .op-bar { padding: 0 8px 0 4px; gap: 4px; padding-top: env(safe-area-inset-top); }
+  .op-bar > .op-icon { width: 40px; height: 40px; }
   .op-title { flex: 1; min-width: 0; }
+  .op-title-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; overflow-wrap: anywhere; font-size: 15px; line-height: 1.3; }
   .op-bar .op-grow { display: none; }
-  .op-model select { max-width: 92px; padding-right: 20px; font-size: 12px; }
-  .op-mode button { padding: 0 7px; font-size: 12px; }
+  .op-branch-btn { height: 36px; min-width: 40px; }
+  .op-mode button { height: 30px; padding: 0 9px; font-size: 12.5px; }
   .op-thread { padding: 18px 16px 28px; }
   .op-compose { padding: 0 10px calc(10px + env(safe-area-inset-bottom)); }
   .op-md { font-size: 16px; line-height: 1.85; }
@@ -247,9 +304,14 @@
   .op-compose textarea { font-size: 16px; }
   .op-tools { opacity: 1; }
 }
-@media (max-width: 380px) {
-  .op-mode button { padding: 0 5px; }
-  .op-model select { max-width: 72px; }
+@media (max-width: 360px) {
+  .op-mode button { padding: 0 6px; }
+  .op-compose-foot .op-model { max-width: 36vw; }
+}
+@media (pointer: coarse) {
+  .op-btree { --row: 40px; }
+  .op-row-btn { font-size: 13.5px; }
+  .op-tree-head .op-icon { width: 36px; height: 36px; }
 }
 @media (hover: none) {
   .op-tools { opacity: 1; }
