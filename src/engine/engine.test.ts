@@ -434,3 +434,32 @@ describe('applyLibrary and persistence', () => {
     expect(s.topics.find((t) => t.id === s.topicId)!.assistantId).toBe('a2')
   })
 })
+
+describe('interrupted streaming', () => {
+  it('saves received text while streaming and marks it interrupted on the next start', async () => {
+    const ctx = await setup()
+    let push!: (chunk: string) => void
+    let end!: () => void
+    const body = new ReadableStream<Uint8Array>({ start(c) { push = (s) => c.enqueue(enc.encode(s)); end = () => c.close() } })
+    ctx.replies.push(() => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }))
+    const sending = ctx.engine.send('写长一点')
+    await new Promise((r) => setTimeout(r, 20))
+    push(ev({ content: '第一段' }))
+    await new Promise((r) => setTimeout(r, 1100))
+    push(ev({ content: '第二段' }))
+    await new Promise((r) => setTimeout(r, 50))
+    // The app is closed here: only the stored library survives.
+    const stored = JSON.parse(ctx.store.get('library')!) as Library
+    const pending = stored.messages.find((m) => m.role === 'assistant')!
+    expect(pending.status).toBe('pending')
+    expect(pending.text).toContain('第一段')
+    const restarted = await createEngine({ ...ctx.platform, get: async (name) => ctx.store.get(name) ?? null })
+    const reply = restarted.getSnapshot().messages.find((m) => m.id === pending.id)!
+    expect(reply.status).toBe('error')
+    expect(reply.error).toBe('应用关闭时回复未完成')
+    expect(reply.text).toContain('第一段')
+    push(ev({}, 'stop'))
+    end()
+    await sending
+  })
+})

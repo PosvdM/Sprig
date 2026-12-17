@@ -6,6 +6,7 @@ import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type To
 export { defaultPreset } from './library'
 
 const LIBRARY_KEY = 'library'
+const STREAM_SAVE_MS = 1000
 const UI_KEY = 'ui'
 const secretKey = (providerId: string) => `api:${providerId}`
 const originKey = (providerId: string) => `origin:${providerId}`
@@ -219,9 +220,16 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   const runChat = async (turn: Turn, signal: AbortSignal) => {
     const sys = turn.assistant.system.trim()
     const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
+    // Received text is saved at most once per STREAM_SAVE_MS, so closing or killing the app keeps
+    // it; the next start marks the still pending reply as interrupted.
+    let savedAt = Date.now()
     const reply = await complete(turn, messages, false, signal, (r) => {
       patchMessage(turn.messageId, { text: r.content })
       emit()
+      if (Date.now() - savedAt >= STREAM_SAVE_MS) {
+        savedAt = Date.now()
+        save()
+      }
     })
     patchMessage(turn.messageId, { text: reply.content, status: 'done' })
   }
