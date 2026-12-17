@@ -17,9 +17,10 @@ export function uid() {
     : Math.random().toString(36).slice(2) + Date.now().toString(36)
 }
 
+// Same rule as src/platform/net.ts and the native HTTP scope in src-tauri/capabilities/default.json.
 export function isLoopback(hostname: string) {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  return host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host)
+  const host = hostname.toLowerCase()
+  return host === 'localhost' || host === '127.0.0.1'
 }
 
 // Returns an error message, or null when the address is HTTPS or loopback HTTP.

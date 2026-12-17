@@ -1,9 +1,19 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Assistant, Engine, Mode, Preset, Provider, Snapshot, Tab, Theme } from '../contracts'
 import { defaultPreset } from '../engine'
+import { follow, isDirty } from './draft'
 import { checkAddress, live, originOf, uid } from './library'
 import { prefsStore, uiNames, type Prefs, type Ui } from './prefs'
+import type { KeySyncState } from '../sync'
 import { SYNC_PASSPHRASE, SYNC_PASSWORD, type SyncController, type SyncSettings, type SyncStatus } from './sync'
+
+const keyNotes: Record<KeySyncState, string> = {
+  idle: '',
+  ok: 'API Key 已用同步密码加密同步。',
+  skipped: '未填写同步密码，API Key 没有同步，需在每台设备上分别填写。',
+  wrong_passphrase: '同步密码与云端不一致，API Key 没有同步。云端和本机的 Key 都没有改动。',
+  error: 'API Key 同步失败，其他数据已同步。',
+}
 
 type Props = {
   tab: Tab
@@ -100,19 +110,31 @@ function Feedback({ note }: { note: { kind: 'ok' | 'error'; text: string } | nul
 
 type Note = { kind: 'ok' | 'error'; text: string } | null
 
-/** Keeps a local draft of the selected row; `fresh` holds a row that is not saved yet. */
+/**
+ * Keeps a local draft of the selected row; `fresh` holds a row that is not saved yet.
+ * When the stored row changes (a save, fetched models or a sync), a draft without unsaved
+ * edits follows it; a draft with unsaved edits is kept.
+ */
 function useDraft<T extends { id: string }>(rows: T[]) {
   const [selected, setSelected] = useState<string | null>(rows[0]?.id ?? null)
   const [fresh, setFresh] = useState<T | null>(null)
   const [draft, setDraft] = useState<T | null>(null)
   const [note, setNote] = useState<Note>(null)
+  const base = useRef<T | null>(null)
   const source = fresh && fresh.id === selected ? fresh : rows.find(r => r.id === selected) ?? null
-  useEffect(() => { setDraft(source ? { ...source } : null); setNote(null) }, [selected]) // eslint-disable-line react-hooks/exhaustive-deps
+  const isNew = !!fresh && fresh.id === selected
+  useEffect(() => { setDraft(source ? { ...source } : null); base.current = source; setNote(null) }, [selected]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (selected && !source) setSelected(rows[0]?.id ?? null) }, [selected, source, rows])
+  useEffect(() => {
+    if (!source || !draft || draft.id !== source.id || source === base.current) return
+    const next = follow(draft, base.current, source)
+    if (next) { setDraft({ ...next }); base.current = next }
+  }, [source]) // eslint-disable-line react-hooks/exhaustive-deps
   const select = (id: string) => { setFresh(null); setSelected(id) }
-  const create = (row: T) => { setFresh(row); setSelected(row.id); setDraft({ ...row }) }
+  const create = (row: T) => { setFresh(row); setSelected(row.id); setDraft({ ...row }); base.current = row }
   const saved = () => setFresh(null)
-  return { selected, select, create, draft, setDraft, isNew: !!fresh && fresh.id === selected, source, saved, note, setNote }
+  const dirty = isDirty(draft, source, isNew)
+  return { selected, select, create, draft, setDraft, isNew, source, saved, note, setNote, dirty }
 }
 
 /* ---------- 模型服务 ---------- */
@@ -138,7 +160,7 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
   const draft = d.draft
   const addressProblem = draft ? checkAddress(draft.baseUrl) : null
   const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
-  const dirty = !!draft && (d.isNew || JSON.stringify(draft) !== JSON.stringify(d.source))
+  const dirty = d.dirty
   const users = draft ? live(state.assistants).filter(a => a.providerId === draft.id) : []
 
   function update(patch: Partial<Provider>) { if (draft) d.setDraft({ ...draft, ...patch }) }
@@ -183,7 +205,7 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
       const models = await engine.fetchModels(draft.id)
       const merged = [...draft.models, ...models.filter(m => !draft.models.includes(m))]
       update({ models: merged })
-      d.setNote({ kind: 'ok', text: `拉取到 ${models.length} 个模型，保存后生效` })
+      d.setNote({ kind: 'ok', text: merged.length > models.length ? `拉取到 ${models.length} 个模型。手动添加的模型保存后保留` : `拉取到 ${models.length} 个模型` })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
 
@@ -249,7 +271,7 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
   const listId = useId()
   const draft = d.draft
   const provider = providers.find(p => p.id === draft?.providerId)
-  const dirty = !!draft && (d.isNew || JSON.stringify(draft) !== JSON.stringify(d.source))
+  const dirty = d.dirty
 
   function update(patch: Partial<Assistant>) { if (draft) d.setDraft({ ...draft, ...patch }) }
 
@@ -351,7 +373,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
   const presets = useMemo(() => live(state.presets), [state.presets])
   const d = useDraft<Preset>(presets)
   const draft = d.draft
-  const dirty = !!draft && (d.isNew || JSON.stringify(draft) !== JSON.stringify(d.source))
+  const dirty = d.dirty
   const users = draft ? live(state.assistants).filter(a => a.mode === 'gemini' && a.presetId === draft.id) : []
 
   function update(patch: Partial<Preset>) { if (draft) d.setDraft({ ...draft, ...patch }) }
@@ -415,6 +437,7 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
   const [passphrase, setPassphrase] = useState('')
   const [clearPassphrase, setClearPassphrase] = useState(false)
   const [stored, setStored] = useState({ password: false, passphrase: false })
+  const [keyState, setKeyState] = useState<KeySyncState>('idle')
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
 
@@ -425,6 +448,13 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
       .then(([a, b]) => { if (alive) setStored({ password: a, passphrase: b }) }, () => {})
     return () => { alive = false }
   }, [sync])
+
+  useEffect(() => {
+    if (sync.disabled || status.state === 'syncing') return
+    let alive = true
+    sync.keyStatus().then(s => { if (alive) setKeyState(s) }, () => {})
+    return () => { alive = false }
+  }, [sync, status.state, status.at])
 
   if (sync.disabled) return <p className="sp-empty">演示模式不支持同步。</p>
 
@@ -451,6 +481,7 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
         {status.at && status.state !== 'syncing' && <span>· {new Date(status.at).toLocaleString('zh-CN', { hour12: false })}</span>}
         {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
       </div>
+      {keyNotes[keyState] && <p className={`sp-note is-${keyState === 'ok' ? 'ok' : 'error'}`} role="status">{keyNotes[keyState]}</p>}
       <Field label="WebDAV 地址" hint={problem ?? '例如 https://dav.example.com/sprig/ ，只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。'}>
         <input value={form.url} inputMode="url" spellCheck={false} aria-invalid={!!problem} onChange={e => setForm({ ...form, url: e.target.value })} />
       </Field>
@@ -460,7 +491,7 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
           <input type="password" autoComplete="off" placeholder={stored.password ? '已保存，留空不修改' : ''} value={password} onChange={e => setPassword(e.target.value)} />
         </Field>
       </div>
-      <Field label="同步密码（可选）" hint="设置后，同步数据在上传前加密，所有设备要填写相同的同步密码。忘记后无法恢复云端数据。">
+      <Field label="同步密码（可选）" hint="只用于加密同步的 API Key，其他数据不加密。各设备填写相同的同步密码；未填写或填错时，其他数据照常同步，API Key 不同步。">
         <div className="sp-row">
           <input type="password" autoComplete="off" disabled={clearPassphrase} placeholder={stored.passphrase ? '已保存，留空不修改' : '不加密'} value={passphrase} onChange={e => setPassphrase(e.target.value)} />
           {stored.passphrase && <label className="sp-check"><input type="checkbox" checked={clearPassphrase} onChange={e => setClearPassphrase(e.target.checked)} />清除</label>}

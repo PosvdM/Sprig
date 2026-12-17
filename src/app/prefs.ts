@@ -5,8 +5,8 @@ export type Prefs = { ui: Ui; theme: Theme }
 
 // Visual names shown in settings. `opus` / `neon` stay as code and URL identifiers.
 export const uiNames: Record<Ui, { name: string; note: string }> = {
-  opus: { name: '素笺', note: '纸面质感，留白宽松，适合长时间阅读' },
-  neon: { name: '霓光', note: '深色霓虹，信息紧凑，适合夜间写作' },
+  opus: { name: 'Opus', note: '纸面质感，留白宽松，适合长时间阅读' },
+  neon: { name: 'Neon', note: '深色霓虹，信息紧凑，适合夜间写作' },
 }
 
 const KEY = 'sprig:prefs'

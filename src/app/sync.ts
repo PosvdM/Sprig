@@ -1,4 +1,5 @@
 import type { Dav, Engine, Library, Platform, Snapshot } from '../contracts'
+import type { KeySyncState } from '../sync'
 import { checkAddress, pickLibrary } from './library'
 
 export type SyncSettings = { url: string; username: string; auto: boolean }
@@ -101,6 +102,13 @@ export class SyncController {
     clearTimeout(this.timer)
     this.cleanups.forEach(fn => fn())
     this.cleanups = []
+  }
+
+  /** Result of the API Key part of the last sync, stored by the sync module on this device. */
+  async keyStatus(): Promise<KeySyncState> {
+    if (this.options.disabled) return 'idle'
+    const { getKeySyncStatus } = await import('../sync')
+    return (await getKeySyncStatus(this.platform)).state
   }
 
   async hasSecret(name: typeof SYNC_PASSWORD | typeof SYNC_PASSPHRASE) {

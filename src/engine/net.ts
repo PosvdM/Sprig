@@ -22,7 +22,8 @@ export function checkUrl(baseUrl: string): URL {
   } catch {
     throw new SafeError('服务地址无效')
   }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  // Same rule as src/platform/net.ts; the native HTTP scope cannot express IPv6 loopback.
+  const loopback = ['localhost', '127.0.0.1'].includes(url.hostname)
   if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url
   throw new SafeError('服务地址只能使用 HTTPS，或本机回环地址的 HTTP')
 }
