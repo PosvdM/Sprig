@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.worktrees/
+.worktree/
+.cargo-home/
+.tooling/
+.env
+.env.*
+*.log
+*.local
+.cache/
+.vite/
+out/
+.review/
+artifacts/
+src-tauri/target/
+src-tauri/gen/schemas/
