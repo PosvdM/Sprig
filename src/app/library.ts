@@ -1,0 +1,37 @@
+import type { Library, Row } from '../contracts'
+
+// Copies only the five synced Library fields, dropping Snapshot-only state such as
+// assistantId, topicId, busy and error.
+export function pickLibrary(source: Library): Library {
+  const { providers, assistants, presets, topics, messages } = source
+  return { providers, assistants, presets, topics, messages }
+}
+
+export function live<T extends Row>(rows: T[]): T[] {
+  return rows.filter(row => !row.deleted)
+}
+
+export function uid() {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2) + Date.now().toString(36)
+}
+
+export function isLoopback(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  return host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host)
+}
+
+// Returns an error message, or null when the address is HTTPS or loopback HTTP.
+export function checkAddress(value: string): string | null {
+  let url: URL
+  try { url = new URL(value.trim()) } catch { return '地址格式不正确' }
+  if (url.username || url.password) return '地址中不能包含用户名或密码'
+  if (url.protocol === 'https:') return null
+  if (url.protocol === 'http:' && isLoopback(url.hostname)) return null
+  return '只支持 HTTPS 地址，或本机回环地址的 HTTP'
+}
+
+export function originOf(value: string): string | null {
+  try { return new URL(value.trim()).origin } catch { return null }
+}
