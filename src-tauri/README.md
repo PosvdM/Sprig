@@ -8,7 +8,7 @@
 | --- | --- |
 | `src/lib.rs` | 注册 `tauri-plugin-http` 和命令 `kv_get`、`kv_set`、`secret_get`、`secret_set` |
 | `src/store.rs` | 普通数据：应用数据目录下的 `sprig.db`，表 `kv(name TEXT PRIMARY KEY, value TEXT)` |
-| `src/secret.rs` | 秘密：Windows 凭据管理器（DPAPI 按当前用户加密）、macOS 和 iOS 钥匙串，服务名 `com.posvdm.sprig`；Android 用 Keystore 中的 AES 密钥加密，见 [`docs/mobile.md`](../docs/mobile.md#秘密存储) |
+| `src/secret.rs`、`src/secret/sealed_files.rs` | 秘密：Windows 凭据管理器（DPAPI 按当前用户加密）、macOS 和 iOS 钥匙串，服务名 `com.posvdm.sprig`；Android 用 Keystore 中的 AES 密钥加密，见 [`docs/mobile.md`](../docs/mobile.md#秘密存储) |
 | `capabilities/default.json` | 主窗口权限，只开放 `http:default`，地址限定为 HTTPS 和回环 HTTP |
 | `src/platform/index.ts` | `createPlatform()`：Tauri 中用 `tauri.ts`，浏览器中用 `browser.ts` |
 | `src/platform/net.ts` | 所有请求共用的检查：只允许 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，`redirect: 'error'`，拒绝 3xx；请求和读取响应体出错时，取消抛 `AbortError`，其他错误换成不含地址和请求内容的 `TypeError`。返回的 `Response` 经过包装，`url` 为空 |
@@ -31,7 +31,7 @@
 
 ```bash
 source scripts/native-env.sh
-cargo test --manifest-path src-tauri/Cargo.toml   # SQLite 存储测试
+cargo test --manifest-path src-tauri/Cargo.toml   # SQLite 存储和 Android 秘密文件读写的测试
 npm run tauri dev                                  # 开发窗口
 npm run tauri build                                # 发布版 EXE 和 NSIS 安装包
 ```

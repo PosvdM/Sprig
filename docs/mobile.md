@@ -14,14 +14,19 @@ Sprig 的移动端与桌面端共用 `src-tauri/` 的 Tauri 2 壳和同一套前
 | macOS、iOS | 钥匙串，服务名 `com.posvdm.sprig` | `keyring`（`apple-native`） |
 | Android | Android Keystore 中的 AES-256 密钥加密，密文存应用私有目录 | `jni`、`ndk-context` |
 
-Android 的做法与 Jetpack Security 相同：
+Android 上的秘密由 Keystore 中的密钥加密后存为文件：
 
-- Keystore 中保存一把不可导出的 AES-256 密钥，别名 `com.posvdm.sprig.secret`。设备有 TEE 时由硬件保管。
+- Keystore 中保存一把不可导出的 AES-256 密钥，别名 `com.posvdm.sprig.secret`。应用不要求 StrongBox 或其他安全硬件，密钥是否由硬件保管取决于设备。
 - 每个秘密用 `AES/GCM/NoPadding` 加密，IV 由 Keystore 随机生成，键名作为附加认证数据，因此密文文件不能互换。
 - 密文存在 `Context.getNoBackupFilesDir()` 下的 `sprig-secrets/`，每个键一个文件，文件名是键名 UTF-8 字节的十六进制，键名最长 120 字节。文件格式为版本 `1`、IV 长度、IV 和 GCM 密文。
 - 该目录不参与系统备份。Keystore 密钥不随备份或换机迁移，迁移过去的密文无法解密；换机后 API Key 需要重新填写，或输入同步密码从远端恢复。
-- Keystore 中找不到密钥时（如用户清除了凭据），新建一把并删除旧密文。
 - Rust 通过 JNI 调用 Keystore 和 `javax.crypto.Cipher`。JavaVM 和 Application Context 来自 `ndk_context`，由 tao 在 Activity 创建时初始化。不需要额外的 Android 权限。
+
+读写的副作用由 `src-tauri/src/secret/sealed_files.rs` 决定，该文件有单元测试：
+
+- `secret_get` 只读。没有对应的密文文件时返回 `null`，不访问密钥；有密文但 Keystore 中没有可用的密钥，或密文解不开时，返回错误，不新建密钥，也不删除文件。
+- `secret_set` 只写入或删除自己键名对应的文件，删除时不访问密钥。只有在密钥别名不存在时才新建密钥；别名存在但取不到密钥时返回错误，不替换它。
+- 密钥丢失后（如系统清除了 Keystore），已有的密文读取时一直返回错误，重新保存该项后恢复。
 
 iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或证书重新签名后，原来的条目读不到，需要重新填写 API Key 或从同步恢复。
 
@@ -31,23 +36,23 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 - 原生 HTTP（`tauri-plugin-http`）和 `capabilities/default.json` 的地址范围在各平台相同。
 - `tauri.conf.json` 的窗口尺寸只对桌面端生效。`bundle.targets` 只列了 `nsis`，移动端打包不读取它。
 - `npm run dev` 固定监听 `127.0.0.1:1420`。在 iPhone、iPad 真机上运行 `tauri ios dev` 时，开发服务器需要监听 Tauri CLI 通过 `TAURI_DEV_HOST` 给出的局域网地址，目前的脚本不支持；出包不受影响。
-- `src-tauri/icons/android/` 已有 Android 图标；`src-tauri/icons/ios/` 是空的，iOS 出包前用 `npx tauri icon src-tauri/icons/source.png` 生成。
+- `src-tauri/icons/android/` 和 `src-tauri/icons/ios/` 已有由 `icons/source.png` 生成的图标。修改图标后用 `npx tauri icon src-tauri/icons/source.png` 重新生成。
 
 ## 已验证的范围
 
-本仓库的开发机是 Windows，没有安装 Android SDK、NDK、JDK，也没有 macOS 和 Xcode，因此只能做编译检查，没有出过 APK 或 IPA，也没有在设备上运行过。
+本仓库的开发机是 Windows，没有安装 Android SDK、NDK、JDK，也没有 macOS 和 Xcode，因此只做了单元测试和 Rust 类型检查，没有出过 APK 或 IPA，也没有在设备上运行过。
 
 | 检查 | 结果 |
 | --- | --- |
-| `secret.rs` 单独编译，`#![deny(warnings)]`，目标 `aarch64-linux-android`、`aarch64-apple-ios`、`x86_64-pc-windows-msvc` | 通过 |
-| 整个 `src-tauri` 对 `aarch64-linux-android`、`aarch64-apple-ios` 执行 `cargo check --lib` | 通过，无警告 |
-| Windows 上的 `cargo test --manifest-path src-tauri/Cargo.toml` | 通过 |
+| Windows 上的 `cargo test --manifest-path src-tauri/Cargo.toml`，包括 `sealed_files` 用假 Keystore 的读写测试 | 通过 |
+| `secret.rs` 和 `secret/sealed_files.rs` 单独编译，`#![deny(warnings)]`，目标 `aarch64-linux-android`、`aarch64-apple-ios`、`x86_64-pc-windows-msvc` | 通过 |
+| 整个 `src-tauri` 对 `aarch64-linux-android`、`aarch64-apple-ios` 执行 `cargo check --lib`，C 依赖用 zig 临时代替 | 通过，无警告 |
 
-没有 NDK 和 Xcode 时，整包检查用 zig 代替 C 编译器：把 `CC_<目标>`、`CXX_<目标>`、`AR_<目标>` 指向包装脚本，脚本去掉 `--target` 参数后调用 `zig cc`、`zig c++` 和 `zig ar`，Android 用 `-target aarch64-linux-musl`，iOS 用 `-target aarch64-macos`。iOS 还要设置 `CRATE_CC_NO_DEFAULTS=1`，并把 `SDKROOT` 指向任意空目录，否则 `cc` 会调用 `xcrun` 查找 iOS SDK。这样编译出的 C 目标文件不能链接或出包，这项检查只确认 Rust 代码能针对两个平台通过类型检查。`tauri::generate_context!` 要求 `dist/` 存在，检查前先执行 `npm run build`。
+没有 NDK 和 Xcode 时，整包检查用 zig 代替 C 编译器：把 `CC_<目标>`、`CXX_<目标>`、`AR_<目标>` 指向包装脚本，脚本去掉 `--target` 参数后调用 `zig cc`、`zig c++` 和 `zig ar`，Android 用 `-target aarch64-linux-musl`，iOS 用 `-target aarch64-macos`。iOS 还要设置 `CRATE_CC_NO_DEFAULTS=1`，并把 `SDKROOT` 指向任意空目录，否则 `cc` 会调用 `xcrun` 查找 iOS SDK。zig 只是临时代替 NDK 和 Xcode 的 C 编译器，编译出的 C 目标文件不能链接或出包。这项检查只确认 Rust 代码能针对两个平台通过类型检查，不能代替出包和真机验证。`tauri::generate_context!` 要求 `dist/` 存在，检查前先执行 `npm run build`。
 
-尚未验证、需要在设备上确认的事项：
+以下事项仍需出包后在真机上确认：
 
-- Android：Keystore 密钥生成、加解密和 `noBackupFilesDir` 读写。可在真机或模拟器上填写 API Key、退出应用后重新打开，确认 Key 仍在；再清除应用数据，确认 Key 消失且应用不报错。
+- Android：JNI 调用的类名和方法签名、Keystore 密钥生成、加解密和 `noBackupFilesDir` 读写。可在真机上填写 API Key、退出应用后重新打开，确认 Key 仍在；再清除应用数据，确认 Key 消失且应用不报错。
 - iOS：钥匙串读写，以及重新签名后读不到旧条目时的表现。
 
 ## 生成 APK
@@ -96,7 +101,6 @@ iOS 出包只能在 macOS 上用 Xcode 完成，Windows 上无法生成 IPA。�
 
 ```bash
 npm ci
-npx tauri icon src-tauri/icons/source.png
 npx tauri ios init                                    # 生成 src-tauri/gen/apple/
 APPLE_DEVELOPMENT_TEAM=<Team ID> npx tauri ios build --export-method debugging
 ```
