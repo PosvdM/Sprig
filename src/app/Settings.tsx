@@ -469,7 +469,8 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
   const [clearPassphrase, setClearPassphrase] = useState(false)
   const [clearPassword, setClearPassword] = useState(false)
   const [stored, setStored] = useState<SyncCredentials>({ password: false, passphrase: false })
-  const [keyStatus, setKeyStatus] = useState<KeySyncStatus | null>(null)
+  // `scope` is the saved directory and user name the status was read for; see the effect below.
+  const [keyRead, setKeyRead] = useState<{ scope: string; status: KeySyncStatus | null } | null>(null)
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
 
@@ -490,12 +491,17 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
     return () => { alive = false }
   }, [sync])
 
+  // The key status belongs to the saved directory and user name. Saving another directory on the same
+  // origin and account may leave status.state and status.at unchanged, so the saved settings are
+  // dependencies too; a read started for the previous directory is dropped and never shown.
+  const keyScope = `${saved.url}\n${saved.username}`
   useEffect(() => {
     if (sync.disabled || status.state === 'syncing') return
     let alive = true
-    sync.keyStatus().then(s => { if (alive) setKeyStatus(s) }, () => {})
+    sync.keyStatus().then(s => { if (alive) setKeyRead({ scope: keyScope, status: s }) }, () => {})
     return () => { alive = false }
-  }, [sync, status.state, status.at])
+  }, [sync, status.state, status.at, keyScope])
+  const keyStatus = keyRead?.scope === keyScope ? keyRead.status : null
 
   if (sync.disabled) return <p className="sp-empty">演示模式不支持同步。</p>
   if (!form) return <p className="sp-empty">正在读取同步设置…</p>
