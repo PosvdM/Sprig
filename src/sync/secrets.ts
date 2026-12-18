@@ -131,10 +131,32 @@ async function writeKeySyncStatus(platform: Platform, status: KeySyncStatus): Pr
   await platform.set(KEY_SYNC_STATUS_KEY, JSON.stringify(status))
 }
 
-/** 记录失败状态；记录本身失败时忽略，避免影响普通数据同步的结果。 */
-async function reportKeyError(platform: Platform, message: string): Promise<void> {
+/**
+ * 返回 false 时，发起本次同步的 WebDAV 目标已不是当前目标（例如用户在同步期间换了地址或账号）。
+ * 本次同步之后不再写入本机 Key、基线和同步状态，也不再写远端密钥文件。
+ * 检查在密钥锁内进行，所以检查通过后开始的本机写入会在锁内写完，应用层在锁内切换目标即可保证先后顺序。
+ */
+export type IsCurrent = () => boolean
+
+function stillCurrent(current: IsCurrent | undefined): boolean {
+  return !current || current()
+}
+
+/** 记录失败状态；记录本身失败时忽略，避免影响普通数据同步的结果。调用方需持有密钥锁。 */
+async function reportKeyErrorLocked(platform: Platform, message: string): Promise<void> {
   try {
     await writeKeySyncStatus(platform, { state: 'error', updated: Date.now(), message })
+  } catch {
+    // The status is informational only.
+  }
+}
+
+/** 在密钥锁内记录失败状态；目标已切换时不记录。 */
+async function reportKeyError(platform: Platform, message: string, current: IsCurrent | undefined): Promise<void> {
+  try {
+    await withKeyAccess(platform, async () => {
+      if (stillCurrent(current)) await reportKeyErrorLocked(platform, message)
+    })
   } catch {
     // The status is informational only.
   }
@@ -257,18 +279,21 @@ async function writeAllKeyMeta(
  * 不能在 `withKeyAccess` 的操作内调用。
  */
 export async function suspendKeyBaselines(platform: Platform): Promise<void> {
-  await withKeyAccess(platform, async () => {
-    const all = await readAllKeyMeta(platform)
-    let changed = false
-    for (const map of all.values()) {
-      for (const [providerId, meta] of map) {
-        if (meta.suspended) continue
-        map.set(providerId, { ...meta, suspended: true })
-        changed = true
-      }
+  await withKeyAccess(platform, () => suspendAllLocked(platform))
+}
+
+/** `suspendKeyBaselines` 的锁内部分。 */
+async function suspendAllLocked(platform: Platform): Promise<void> {
+  const all = await readAllKeyMeta(platform)
+  let changed = false
+  for (const map of all.values()) {
+    for (const [providerId, meta] of map) {
+      if (meta.suspended) continue
+      map.set(providerId, { ...meta, suspended: true })
+      changed = true
     }
-    if (changed) await writeAllKeyMeta(platform, all)
-  })
+  }
+  if (changed) await writeAllKeyMeta(platform, all)
 }
 
 /**
@@ -340,6 +365,8 @@ interface LocalSnapshot {
  * - 双方都有变化，或没有基线而双方不同，记为冲突，本机和云端都不改动。
  *
  * 同步密码为空或错误时，给全部基线加上 `suspended` 标记，见 `suspendKeyBaselines`。
+ *
+ * `current` 见 `IsCurrent`。目标已切换时返回 null，本机和远端都不再写入。
  */
 export async function syncSecrets(
   platform: Platform,
@@ -348,7 +375,8 @@ export async function syncSecrets(
   passphrase: string | null,
   mergedLibrary: Library,
   scope: string,
-): Promise<KeySyncStatus> {
+  current?: IsCurrent,
+): Promise<KeySyncStatus | null> {
   if (!passphrase) {
     const status: KeySyncStatus = {
       state: 'skipped',
@@ -356,24 +384,31 @@ export async function syncSecrets(
       message: '未配置同步口令，已跳过 API Key 加密同步',
     }
     try {
-      await suspendKeyBaselines(platform)
+      return await withKeyAccess(platform, async () => {
+        if (!stillCurrent(current)) return null
+        try {
+          await suspendAllLocked(platform)
+        } catch (err) {
+          const message = errorMessage(err, '保存 API Key 同步记录失败')
+          await reportKeyErrorLocked(platform, message)
+          return { state: 'error', updated: Date.now(), message }
+        }
+        try {
+          await writeKeySyncStatus(platform, status)
+        } catch {
+          // The status is informational only.
+        }
+        return status
+      })
     } catch (err) {
-      const message = errorMessage(err, '保存 API Key 同步记录失败')
-      await reportKeyError(platform, message)
-      return { state: 'error', updated: Date.now(), message }
+      return { state: 'error', updated: Date.now(), message: errorMessage(err, '保存 API Key 同步记录失败') }
     }
-    try {
-      await writeKeySyncStatus(platform, status)
-    } catch {
-      // The status is informational only.
-    }
-    return status
   }
   try {
-    return await runSecretsSync(platform, secretsUrl, authHeader, passphrase, mergedLibrary, scope)
+    return await runSecretsSync(platform, secretsUrl, authHeader, passphrase, mergedLibrary, scope, current)
   } catch (err) {
     const message = errorMessage(err, 'API Key 同步失败')
-    await reportKeyError(platform, message)
+    await reportKeyError(platform, message, current)
     return { state: 'error', updated: Date.now(), message }
   }
 }
@@ -385,7 +420,8 @@ async function runSecretsSync(
   passphrase: string,
   mergedLibrary: Library,
   scope: string,
-): Promise<KeySyncStatus> {
+  current: IsCurrent | undefined,
+): Promise<KeySyncStatus | null> {
   const liveProviders = mergedLibrary.providers.filter((p) => p.deleted !== true)
   const activeOrigins = new Map<string, string>()
   for (const provider of liveProviders) {
@@ -405,6 +441,7 @@ async function runSecretsSync(
     })
 
     // 2. 读取并解密远端文件。
+    if (!stillCurrent(current)) return null
     const remoteRes = await davGet(platform, secretsUrl, authHeader)
     let remoteEntries: SecretEntry[] = []
     if (remoteRes.exists) {
@@ -413,14 +450,17 @@ async function runSecretsSync(
       } catch (err) {
         if (err instanceof WrongPassphraseError) {
           // 口令错误时不覆盖远端密文，也不改动本机 Key；之后本机 Key 的变化需要重新确认。
-          await suspendKeyBaselines(platform)
-          const status: KeySyncStatus = {
-            state: 'wrong_passphrase',
-            updated: Date.now(),
-            message: '同步口令错误，无法解密远端 API Key；已保留远端密文与本机 Key',
-          }
-          await writeKeySyncStatus(platform, status)
-          return status
+          return await withKeyAccess(platform, async () => {
+            if (!stillCurrent(current)) return null
+            await suspendAllLocked(platform)
+            const status: KeySyncStatus = {
+              state: 'wrong_passphrase',
+              updated: Date.now(),
+              message: '同步口令错误，无法解密远端 API Key；已保留远端密文与本机 Key',
+            }
+            await writeKeySyncStatus(platform, status)
+            return status
+          })
         }
         if (err instanceof SecretsFormatError) throw err
         throw new SecretsFormatError('远端加密密钥文件校验失败')
@@ -538,6 +578,7 @@ async function runSecretsSync(
     const needsPut =
       mergedEntries.length > 0 && (!remoteRes.exists || !entriesEqual(remoteEntries, mergedEntries))
     if (needsPut) {
+      if (!stillCurrent(current)) return null
       const envelope = await encryptSecretsPayload(
         { version: SECRETS_DOCUMENT_VERSION, entries: mergedEntries },
         passphrase,
@@ -550,34 +591,36 @@ async function runSecretsSync(
       if (!putResult.ok) continue
     }
 
-    // 5. 远端写入成功（或无需写入）后，在锁内应用到本机并更新基线。
-    const applied = await withKeyAccess(platform, () =>
-      applyActions(platform, scope, local.meta, actions),
-    )
+    // 5. 远端写入成功（或无需写入）后，在锁内应用到本机、更新基线并记录状态。
+    //    目标已切换时一项都不写：远端 Key 不导入本机，基线和状态也不变。
+    return await withKeyAccess(platform, async () => {
+      if (!stillCurrent(current)) return null
+      const applied = await applyActions(platform, scope, local.meta, actions)
 
-    const mismatchList = Array.from(skippedOriginMismatch).sort()
-    const conflictList = Array.from(conflicts).sort()
-    let message: string
-    if (applied.error) {
-      message = applied.error
-    } else if (conflictList.length > 0) {
-      message = '部分 API Key 与云端不一致，已保留本机和云端的 Key'
-    } else if (mismatchList.length > 0) {
-      message = 'API Key 已同步；部分 Provider 地址与签发源不匹配，已跳过其 Key'
-    } else {
-      message = 'API Key 已加密同步'
-    }
-    const status: KeySyncStatus = {
-      state: applied.error ? 'error' : conflictList.length > 0 ? 'conflict' : 'ok',
-      updated: Date.now(),
-      message,
-      importedCount: applied.imported,
-      uploadedCount: actions.filter((a) => a.kind === 'upload').length,
-    }
-    if (mismatchList.length > 0) status.skippedOriginMismatch = mismatchList
-    if (conflictList.length > 0) status.conflicts = conflictList
-    await writeKeySyncStatus(platform, status)
-    return status
+      const mismatchList = Array.from(skippedOriginMismatch).sort()
+      const conflictList = Array.from(conflicts).sort()
+      let message: string
+      if (applied.error) {
+        message = applied.error
+      } else if (conflictList.length > 0) {
+        message = '部分 API Key 与云端不一致，已保留本机和云端的 Key'
+      } else if (mismatchList.length > 0) {
+        message = 'API Key 已同步；部分 Provider 地址与签发源不匹配，已跳过其 Key'
+      } else {
+        message = 'API Key 已加密同步'
+      }
+      const status: KeySyncStatus = {
+        state: applied.error ? 'error' : conflictList.length > 0 ? 'conflict' : 'ok',
+        updated: Date.now(),
+        message,
+        importedCount: applied.imported,
+        uploadedCount: actions.filter((a) => a.kind === 'upload').length,
+      }
+      if (mismatchList.length > 0) status.skippedOriginMismatch = mismatchList
+      if (conflictList.length > 0) status.conflicts = conflictList
+      await writeKeySyncStatus(platform, status)
+      return status
+    })
   }
 
   throw new Error('加密密钥文件并发写入冲突过多，请稍后重试')

@@ -596,6 +596,35 @@ describe('API Key sync between two devices over loopback WebDAV', () => {
     expect((await remoteEntries()).find((e) => e.providerId === PROVIDER_ID)?.apiKey).toBe('sk-fake-e2')
   })
 
+  for (const outcome of ['import', 'wrong_passphrase', 'skipped'] as const) {
+    it(`writes no key, baseline or status once the run's target is no longer current (${outcome})`, async () => {
+      const { a, b } = await seededPair('sk-fake-current-1')
+      await a.engine.setKey(PROVIDER_ID, 'sk-fake-current-2')
+      await sync(a, config(VAULT))
+      const cloud = remoteFile()!
+      const before = {
+        key: await localKey(b),
+        meta: await b.platform.get('sync:keyMeta'),
+        status: await b.platform.get(KEY_SYNC_STATUS_KEY),
+      }
+      // The target changes while the secrets file is being read; without a passphrase there is no read.
+      let current = outcome !== 'skipped'
+      dav.hook = (method, path) => {
+        if (method === 'GET' && path === secretsPath()) current = false
+        return null
+      }
+      const passphrase = outcome === 'import' ? VAULT : outcome === 'wrong_passphrase' ? 'FAKE-WRONG-PASSPHRASE' : undefined
+      const merged = await syncDav(b.platform, config(passphrase), pickLibrary(b.engine.getSnapshot()), { current: () => current })
+      expect(merged.providers.some((p) => p.id === PROVIDER_ID)).toBe(true)
+      expect({
+        key: await localKey(b),
+        meta: await b.platform.get('sync:keyMeta'),
+        status: await b.platform.get(KEY_SYNC_STATUS_KEY),
+      }).toEqual(before)
+      expect(remoteFile()).toEqual(cloud)
+    })
+  }
+
   it('keeps remote entries outside the address whitelist untouched instead of treating the file as corrupted', async () => {
     const { a } = await seededPair('sk-fake-w1')
     const stray: SecretEntry = { providerId: 'p_stray', origin: 'http://127.0.0.2:9', apiKey: 'sk-fake-stray', updated: 1 }

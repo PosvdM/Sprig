@@ -183,4 +183,87 @@ describe('settings → local key → sync', () => {
     expect(library).not.toContain('只在旧目标')
     expect((await b.ctl.keyStatus())?.state).toBe('skipped')
   })
+
+  it('syncs a non-streaming edit automatically, and applying a merge does not start another sync', async () => {
+    const folder = `app-${++n}`
+    const counted = async () => {
+      const platform = createBrowserPlatform(null)
+      const engine = await createEngine(platform)
+      const runs: number[] = []
+      const ctl = new SyncController(platform, engine, (...args) => { runs.push(Date.now()); return syncDav(...args) }, { configDelay: 20, idleDelay: 20, errorPause: 1000 })
+      await ctl.start()
+      await ctl.save({ ...settings(folder), auto: true }, USERS['user-one'])
+      return { platform, engine, ctl, runs }
+    }
+    const settle = async (d: { ctl: SyncController }) => { await new Promise(r => setTimeout(r, 300)); await idle(d.ctl) }
+    const a = await counted()
+    const b = await counted()
+    await settle(a); await settle(b)
+    const [a0, b0] = [a.runs.length, b.runs.length]
+    expect(a0).toBeGreaterThan(0)
+
+    a.engine.saveProvider(provider('自动同步的修改'))
+    await settle(a)
+    expect(a.runs.length).toBe(a0 + 1)
+    expect(dav.files.get(`user-one/${folder}/library.v1.json`)).toContain('自动同步的修改')
+
+    await b.ctl.sync()
+    expect(b.engine.getSnapshot().providers.some(p => p.name === '自动同步的修改')).toBe(true)
+    await settle(b); await settle(a)
+    expect(b.runs.length).toBe(b0 + 1)
+    expect(a.runs.length).toBe(a0 + 1)
+    a.ctl.dispose(); b.ctl.dispose()
+  })
+
+  it('a key sync of the old target delayed past a target change writes nothing on this device or the new target', async () => {
+    const folder = `app-${++n}`
+    const a = await device()
+    a.engine.saveProvider(provider())
+    await a.engine.setKey(PROVIDER_ID, 'sk-fake-old-target-only')
+    await a.ctl.save(settings(folder), USERS['user-one'], VAULT)
+    await a.ctl.sync()
+    expect(secretsFile(folder)).toBeDefined()
+
+    // B has the same provider without a key, so the old target's key would be imported and then uploaded to the new one.
+    const b = await device()
+    b.engine.saveProvider(provider())
+    await b.ctl.save(settings(folder), USERS['user-one'], VAULT)
+    let hit!: () => void
+    const reached = new Promise<void>(r => { hit = r })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    dav.hold = (user, method, path) => {
+      if (user !== 'user-one' || method !== 'GET' || !path.endsWith('/secrets.v1.json')) return undefined
+      hit()
+      return gate
+    }
+    const old = b.ctl.sync()
+    await reached
+    await b.ctl.save(settings(folder, 'user-two'), USERS['user-two'], VAULT)
+    const next = b.ctl.sync()
+
+    // Records every key-related write the stale run might make once its GET returns.
+    const writes: string[] = []
+    const { set, setSecret } = b.platform
+    b.platform.set = (name, value) => { writes.push(name); return set.call(b.platform, name, value) }
+    b.platform.setSecret = (name, value) => { writes.push(name); return setSecret.call(b.platform, name, value) }
+    release()
+    dav.hold = null
+    await old; await next
+    b.platform.set = set
+    b.platform.setSecret = setSecret
+    expect(writes.filter(name => /^(api:|origin:|sync:key)/.test(name))).toEqual([])
+    expect(await localKey(b)).toBeNull()
+    expect(await b.platform.get('sync:keyMeta')).toBeNull()
+
+    // The follow-up run for the new target finds nothing to upload.
+    for (let i = 0; i < 200 && !dav.files.has(`user-two/${folder}/library.v1.json`); i++) await new Promise(r => setTimeout(r, 10))
+    await idle(b.ctl)
+    expect(b.ctl.getStatus().state).toBe('ok')
+    expect(dav.files.has(`user-two/${folder}/secrets.v1.json`)).toBe(false)
+    expect(dav.files.get(`user-two/${folder}/library.v1.json`)).not.toContain('sk-fake')
+    expect(await localKey(b)).toBeNull()
+    expect((await b.ctl.keyStatus())?.state).toBe('ok')
+    expect((await b.ctl.keyStatus())?.importedCount).toBe(0)
+  })
 })

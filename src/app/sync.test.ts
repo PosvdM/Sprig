@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Engine, Library, Message, Platform, Snapshot, Topic } from '../contracts'
+import { withKeyAccess } from '../keyAccess'
 import { getKeySyncStatus, KEY_SYNC_STATUS_KEY } from '../sync'
 import { checkAddress, pickLibrary, providerNames } from './library'
-import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, type KeyFns, type SyncFn } from './sync'
+import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, syncTarget, type KeyFns, type SyncFn } from './sync'
 
 function memory(): Platform & { values: Map<string, string>; secrets: Map<string, string> } {
   const values = new Map<string, string>()
@@ -36,12 +37,16 @@ function fakeEngine() {
   return { engine, set, applied, snap: () => snap }
 }
 
+/** A secret as the controller stores it for the target of `settings` (default: the target `setup` saves). */
+const bound = (value: string, settings = { url: 'https://dav.test/sprig/', username: 'u' }) =>
+  JSON.stringify({ kind: 'sprig.sync-secret', target: syncTarget(settings), value })
+
 const provider = (id: string, updated = 1) => ({ id, updated, name: id, baseUrl: 'https://x.test/v1', models: [] })
 
 async function setup(opts: { auto?: boolean; run?: SyncFn } = {}) {
   const platform = memory()
   platform.values.set(SYNC_SETTINGS, JSON.stringify({ url: 'https://dav.test/sprig/', username: 'u', auto: opts.auto ?? true }))
-  platform.secrets.set(SYNC_PASSWORD, 'pw')
+  platform.secrets.set(SYNC_PASSWORD, bound('pw'))
   const e = fakeEngine()
   const run = vi.fn(opts.run ?? (async (_p, _c, l) => l))
   // Records the passphrase stored when baselines are suspended, to check the call comes before any write.
@@ -200,7 +205,7 @@ const message = (id: string, updated = 1, extra: Partial<Message> = {}): Message
 describe('sync secrets bound to the target', () => {
   it('clears the password and passphrase when the address origin changes without new ones', async () => {
     const t = await setup({ auto: false })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     await t.ctl.start()
     expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
     await t.ctl.save({ ...A, url: 'https://other.test/sprig/', auto: false })
@@ -222,7 +227,7 @@ describe('sync secrets bound to the target', () => {
 
   it('keeps the secrets for the same origin and user, such as another folder or the auto switch', async () => {
     const t = await setup({ auto: false })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     await t.ctl.start()
     await t.ctl.save({ url: 'https://DAV.test:443/elsewhere/', username: ' u ', auto: true })
     await t.ctl.save({ url: 'https://dav.test/elsewhere/', username: 'u', auto: false })
@@ -233,7 +238,7 @@ describe('sync secrets bound to the target', () => {
 
   it('turning sync off clears both secrets and does not reuse them when sync is turned on again', async () => {
     const t = await setup({ auto: false })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     await t.ctl.start()
     await t.ctl.save({ ...A, url: '' })
     expect(t.ctl.getStatus().state).toBe('off')
@@ -243,14 +248,14 @@ describe('sync secrets bound to the target', () => {
     t.ctl.dispose()
   })
 
-  it('on start binds plain values to the saved target and removes secrets of another target or with sync off', async () => {
+  it('on start removes secrets bound to another target or kept while sync is off', async () => {
     const t = await setup({ auto: false })
     await t.ctl.start()
     await t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb')
     const boundToB = t.platform.secrets.get(SYNC_PASSWORD)!
     // A crash after the settings write, before the secrets: settings point to A, the password to B.
     t.platform.values.set(SYNC_SETTINGS, JSON.stringify({ ...A, auto: false }))
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'plain')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     const again = new SyncController(t.platform, t.engine, t.run)
     await again.start()
     expect(t.platform.secrets.has(SYNC_PASSWORD)).toBe(false)
@@ -322,6 +327,34 @@ describe('sync secrets bound to the target', () => {
     await t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb')
     open(); await first
     expect(t.run).not.toHaveBeenCalled()
+    t.ctl.dispose()
+  })
+
+  it('a target change waits for a key write already running, and the run is stale for any write after it', async () => {
+    const seen: boolean[] = []
+    let finish!: () => void
+    const t = await setup({
+      auto: false,
+      run: async (p, _c, l, options) => {
+        // Stands in for syncSecrets: each local write checks `current` inside the key lock.
+        await withKeyAccess(p, async () => { seen.push(options!.current!()); await new Promise<void>(r => { finish = r }) })
+        await withKeyAccess(p, async () => { seen.push(options!.current!()) })
+        return l
+      },
+    })
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([true])
+    let saved = false
+    const save = t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb').then(() => { saved = true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(saved).toBe(false)
+    expect(t.ctl.getSettings().url).toBe(A.url)
+    finish()
+    await save; await first
+    expect(seen).toEqual([true, false])
+    expect(t.applied).toHaveLength(0)
     t.ctl.dispose()
   })
 
@@ -425,7 +458,7 @@ describe('automatic sync triggers', () => {
 describe('sync results', () => {
   it('runs the library sync once when only the API Key part failed and shows the key error', async () => {
     const t = await setup({ auto: false })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     t.run.mockImplementation(async (p: Platform, _c: unknown, l: Library) => {
       await p.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'error', updated: Date.now(), message: 'bad secrets file' }))
       return l
@@ -442,7 +475,7 @@ describe('sync results', () => {
 
   it('reports a library failure as the sync error without retrying or applying', async () => {
     const t = await setup({ auto: false, run: async () => { throw new Error('503') } })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'ok', updated: 1, message: '' }))
     await t.ctl.start()
     await t.ctl.sync()
@@ -473,7 +506,7 @@ describe('sync results', () => {
 describe('suspending API Key baselines on passphrase changes', () => {
   async function withPassphrase() {
     const t = await setup({ auto: false })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     await t.ctl.start()
     return t
   }
@@ -554,7 +587,7 @@ describe('suspending API Key baselines on passphrase changes', () => {
   it('a passphrase change during a sync makes that sync stale; the next one uses the new passphrase', async () => {
     let release!: () => void
     const t = await setup({ auto: true, run: (_p, _c, l) => new Promise(r => { release = () => r(l) }) })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
     await t.ctl.start()
     await vi.advanceTimersByTimeAsync(0)
     expect(t.run).toHaveBeenCalledTimes(1)
@@ -568,6 +601,88 @@ describe('suspending API Key baselines on passphrase changes', () => {
     release()
     await vi.advanceTimersByTimeAsync(0)
     expect(t.applied).toHaveLength(1)
+    t.ctl.dispose()
+  })
+})
+
+describe('secrets stored by older versions without a target', () => {
+  // Older versions stored both secrets as plain values and kept them when the address changed,
+  // so a plain value may belong to a server other than the saved one.
+  async function legacy(opts: { password?: string; passphrase?: string; settings?: object } = {}) {
+    const t = await setup({ auto: true })
+    if (opts.settings) t.platform.values.set(SYNC_SETTINGS, JSON.stringify(opts.settings))
+    t.platform.secrets.clear()
+    if (opts.password !== undefined) t.platform.secrets.set(SYNC_PASSWORD, opts.password)
+    if (opts.passphrase !== undefined) t.platform.secrets.set(SYNC_PASSPHRASE, opts.passphrase)
+    t.platform.values.set('api:p', 'unrelated')
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    return t
+  }
+
+  it('keeps a plain password unused, never sends it and asks for it again', async () => {
+    const t = await legacy({ password: 'old-pw', passphrase: 'old-phrase' })
+    expect(t.platform.secrets.get(SYNC_PASSWORD)).toBe('old-pw')
+    expect(t.platform.secrets.get(SYNC_PASSPHRASE)).toBe('old-phrase')
+    expect(t.platform.values.get('api:p')).toBe('unrelated')
+    expect(await t.ctl.credentials()).toEqual({ password: false, passphrase: false, legacyPassword: true, legacyPassphrase: true })
+    expect(t.run).not.toHaveBeenCalled()
+    expect(t.ctl.getStatus()).toMatchObject({ state: 'error', error: expect.stringContaining('重新填写密码') })
+    await t.ctl.sync()
+    expect(t.run).not.toHaveBeenCalled()
+    // Saving other settings keeps both values unconfirmed and unused.
+    await t.ctl.save({ ...A, auto: false })
+    await t.ctl.sync()
+    expect(t.run).not.toHaveBeenCalled()
+    expect(t.platform.secrets.get(SYNC_PASSWORD)).toBe('old-pw')
+    expect(t.keys.suspend).not.toHaveBeenCalled()
+    t.ctl.dispose()
+  })
+
+  it('a new password replaces it and is the only one sent; the plain passphrase is never used', async () => {
+    const t = await legacy({ password: 'old-pw', passphrase: 'old-phrase' })
+    await t.ctl.save({ ...A, auto: false }, 'new-pw')
+    await t.ctl.sync()
+    expect(t.run).toHaveBeenCalledTimes(1)
+    expect(t.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'u', password: 'new-pw' })
+    expect(JSON.stringify(t.run.mock.calls)).not.toContain('old-')
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: false, legacyPassphrase: true })
+    t.ctl.dispose()
+  })
+
+  it('clearing removes it, and entering the passphrase again suspends the key baselines', async () => {
+    const t = await legacy({ password: 'old-pw', passphrase: 'old-phrase' })
+    await t.ctl.save({ ...A, auto: false }, null, 'phrase')
+    expect(t.keys.suspend).toHaveBeenCalledTimes(1)
+    expect(await t.ctl.credentials()).toEqual({ password: false, passphrase: true })
+    await t.ctl.sync()
+    expect(t.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'u', password: '', passphrase: 'phrase' })
+    expect(t.platform.values.get('api:p')).toBe('unrelated')
+    t.ctl.dispose()
+  })
+
+  it('a plain passphrase alone does not block the library sync, which skips the keys', async () => {
+    const t = await legacy({ passphrase: 'old-phrase' })
+    expect(t.run).toHaveBeenCalledTimes(1)
+    expect(t.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'u', password: '' })
+    expect(await t.ctl.credentials()).toEqual({ password: false, passphrase: false, legacyPassphrase: true })
+    t.ctl.dispose()
+  })
+
+  it('is kept while sync is off and dropped only when the user saves another target', async () => {
+    const t = await legacy({ password: 'old-pw', settings: { ...A, url: '' } })
+    expect(t.platform.secrets.get(SYNC_PASSWORD)).toBe('old-pw')
+    await t.ctl.save({ ...A, auto: false })
+    expect(t.platform.secrets.has(SYNC_PASSWORD)).toBe(false)
+    await t.ctl.sync()
+    expect(t.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'u', password: '' })
+    t.ctl.dispose()
+  })
+
+  it('an empty plain value is removed', async () => {
+    const t = await legacy({ password: '' })
+    expect(t.platform.secrets.has(SYNC_PASSWORD)).toBe(false)
+    expect(t.run).toHaveBeenCalledTimes(1)
     t.ctl.dispose()
   })
 })

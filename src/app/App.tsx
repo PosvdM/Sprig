@@ -22,7 +22,7 @@ async function start(): Promise<Boot> {
   const { createPlatform } = await import('../platform')
   const platform = await createPlatform()
   const engine = await createEngine(platform)
-  const sync = new SyncController(platform, engine, async (p, config, library) => (await import('../sync')).syncDav(p, config, library))
+  const sync = new SyncController(platform, engine, async (p, config, library, options) => (await import('../sync')).syncDav(p, config, library, options))
   void sync.start()
   return { engine, platform, sync, demo: false }
 }

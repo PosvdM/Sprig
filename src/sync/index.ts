@@ -10,7 +10,7 @@ import {
   sanitizeLibraryLenient,
   serializeLibraryDocument,
 } from './schema'
-import { computeKeyScope, syncSecrets } from './secrets'
+import { computeKeyScope, syncSecrets, type IsCurrent } from './secrets'
 
 export { mergeLibraries } from './merge'
 export {
@@ -19,6 +19,7 @@ export {
   suspendKeyBaselines,
   KEY_SYNC_STATUS_KEY,
   type KeySyncState,
+  type IsCurrent,
   type KeySyncStatus,
 } from './secrets'
 export { DavError } from './dav'
@@ -28,6 +29,13 @@ export { SecretsFormatError, WrongPassphraseError } from './crypto'
 const MAX_CONFLICT_RETRIES = 4
 
 /**
+ * `current`: returns false once the target of this run is no longer the saved sync target. From then
+ * on the run writes nothing on this device (API Keys, key baselines, key status) and no secrets
+ * file; see `IsCurrent`. The caller still has to discard the returned library.
+ */
+export type SyncRunOptions = { current?: IsCurrent }
+
+/**
  * Synchronize plaintext Library data and optional passphrase-encrypted API keys
  * with a WebDAV directory using conditional GET/PUT optimistic concurrency control.
  */
@@ -35,6 +43,7 @@ export async function syncDav(
   platform: Platform,
   config: Dav,
   library: Library,
+  options: SyncRunOptions = {},
 ): Promise<Library> {
   const resolved = resolveDavConfig(config)
   const sanitizedLocal = sanitizeLibraryLenient(library)
@@ -93,6 +102,7 @@ export async function syncDav(
       resolved.passphrase,
       mergedUploaded,
       scope,
+      options.current,
     )
   } catch {
     // syncSecrets records its own failures; nothing here may block the plaintext result.

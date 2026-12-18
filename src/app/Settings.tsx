@@ -450,13 +450,14 @@ function Sync({ sync, status, providers }: { sync: SyncController; status: SyncS
   const [password, setPassword] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [clearPassphrase, setClearPassphrase] = useState(false)
+  const [clearPassword, setClearPassword] = useState(false)
   const [stored, setStored] = useState<SyncCredentials>({ password: false, passphrase: false })
   const [keyStatus, setKeyStatus] = useState<KeySyncStatus | null>(null)
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
 
   async function reload() {
-    const credentials = await sync.credentials().catch(() => ({ password: false, passphrase: false }))
+    const credentials = await sync.credentials().catch((): SyncCredentials => ({ password: false, passphrase: false }))
     setSaved(sync.getSettings())
     setStored(credentials)
     return credentials
@@ -488,7 +489,10 @@ function Sync({ sync, status, providers }: { sync: SyncController; status: SyncS
   const problem = form.url.trim() ? checkAddress(form.url) : null
   const savedTarget = syncTarget(saved)
   const target = problem ? null : syncTarget(form)
-  const anyStored = stored.password || stored.passphrase
+  const anyStored = stored.password || stored.passphrase || !!stored.legacyPassword || !!stored.legacyPassphrase
+  const storedPassword = stored.password || !!stored.legacyPassword
+  const storedPassphrase = stored.passphrase || !!stored.legacyPassphrase
+  const legacyNames = [stored.legacyPassword && 'WebDAV 密码', stored.legacyPassphrase && '同步密码'].filter(Boolean).join('和')
   // Secrets are bound to the WebDAV origin and user name; see syncTarget in src/app/sync.ts.
   const closing = !!savedTarget && !form.url.trim()
   const moved = !!savedTarget && !!form.url.trim() && target !== savedTarget
@@ -502,17 +506,18 @@ function Sync({ sync, status, providers }: { sync: SyncController; status: SyncS
     if (!form) return
     if (problem) return setNote({ kind: 'error', text: problem })
     setSaving(true)
-    const hadPassphrase = stored.passphrase
+    const hadPassphrase = storedPassphrase
     try {
-      await sync.save(form, password || undefined, clearPassphrase ? null : passphrase || undefined)
-      setPassword(''); setPassphrase(''); setClearPassphrase(false)
+      await sync.save(form, clearPassword ? null : password || undefined, clearPassphrase ? null : passphrase || undefined)
+      setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
       const next = sync.getSettings()
       setForm(next)
       const credentials = await reload()
       if (!next.url) setNote({ kind: 'ok', text: anyStored ? '已关闭同步，并清除了本机保存的 WebDAV 密码和同步密码' : '已关闭同步' })
       else {
         const parts = ['已保存']
-        if (!credentials.password) parts.push('没有保存 WebDAV 密码，服务器需要密码时同步会失败')
+        if (credentials.legacyPassword) parts.push('旧版本保存的 WebDAV 密码仍未确认，同步前请重新填写或清除')
+        else if (!credentials.password) parts.push('没有保存 WebDAV 密码，服务器需要密码时同步会失败')
         if (moved && hadPassphrase && !credentials.passphrase) parts.push('同步密码已清除，需要同步 API Key 时请重新填写')
         setNote({ kind: 'ok', text: parts.length > 1 ? `${parts.join('。')}。` : parts[0] })
       }
@@ -533,19 +538,23 @@ function Sync({ sync, status, providers }: { sync: SyncController; status: SyncS
         {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
       </div>
       {keyNote && <p className={`sp-note is-${keyState === 'ok' ? 'ok' : 'error'}`} role="status">{keyNote}</p>}
+      {legacyNames && keep && <p className="sp-note is-error" role="status">本机的{legacyNames}由旧版本保存，没有记录所属的服务器，为避免发往其他服务器暂不使用。请重新填写，或勾选「清除」后保存。</p>}
       <Field label="WebDAV 地址" hint={urlHint}>
         <input value={form.url} inputMode="url" spellCheck={false} aria-invalid={!!problem} onChange={e => setForm({ ...form, url: e.target.value })} />
       </Field>
       <div className="sp-grid">
         <Field label="用户名"><input value={form.username} autoComplete="off" onChange={e => setForm({ ...form, username: e.target.value })} /></Field>
         <Field label="密码" hint="只保存在本机的安全存储中，只用于这个地址和用户名">
-          <input type="password" autoComplete="off" disabled={!form.url.trim()} placeholder={keep && stored.password ? '已保存，留空不修改' : moved && stored.password ? '请重新填写' : ''} value={password} onChange={e => setPassword(e.target.value)} />
+          <div className="sp-row">
+            <input type="password" autoComplete="off" disabled={clearPassword || !form.url.trim()} placeholder={keep && stored.legacyPassword ? '旧版本保存的密码暂不使用，请重新填写' : keep && stored.password ? '已保存，留空不修改' : moved && storedPassword ? '请重新填写' : ''} value={password} onChange={e => setPassword(e.target.value)} />
+            {keep && storedPassword && <label className="sp-check"><input type="checkbox" checked={clearPassword} onChange={e => setClearPassword(e.target.checked)} />清除</label>}
+          </div>
         </Field>
       </div>
       <Field label="同步密码（可选）" hint="只用于加密同步的 API Key，与 WebDAV 密码无关，其他数据不加密。各设备填写相同的同步密码；未填写或填错时，其他数据照常同步，API Key 不同步。">
         <div className="sp-row">
-          <input type="password" autoComplete="off" disabled={clearPassphrase || !form.url.trim()} placeholder={keep && stored.passphrase ? '已保存，留空不修改' : moved && stored.passphrase ? '请重新填写，留空则不同步 API Key' : '不加密'} value={passphrase} onChange={e => setPassphrase(e.target.value)} />
-          {keep && stored.passphrase && <label className="sp-check"><input type="checkbox" checked={clearPassphrase} onChange={e => setClearPassphrase(e.target.checked)} />清除</label>}
+          <input type="password" autoComplete="off" disabled={clearPassphrase || !form.url.trim()} placeholder={keep && stored.legacyPassphrase ? '旧版本保存的同步密码暂不使用，请重新填写' : keep && stored.passphrase ? '已保存，留空不修改' : moved && storedPassphrase ? '请重新填写，留空则不同步 API Key' : '不加密'} value={passphrase} onChange={e => setPassphrase(e.target.value)} />
+          {keep && storedPassphrase && <label className="sp-check"><input type="checkbox" checked={clearPassphrase} onChange={e => setClearPassphrase(e.target.checked)} />清除</label>}
         </div>
       </Field>
       <label className="sp-switch">

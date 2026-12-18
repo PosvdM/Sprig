@@ -1,18 +1,24 @@
 import type { Dav, Engine, Library, Platform, Row, Snapshot } from '../contracts'
-import type { KeySyncStatus } from '../sync'
+import { withKeyAccess } from '../keyAccess'
+import type { KeySyncStatus, SyncRunOptions } from '../sync'
 import { checkAddress, originOf, pickLibrary } from './library'
 
 export type SyncSettings = { url: string; username: string; auto: boolean }
 export type SyncStatus = { state: 'off' | 'syncing' | 'ok' | 'error'; error?: string; at?: number; waiting?: boolean }
-export type SyncFn = (platform: Platform, config: Dav, library: Library) => Promise<Library>
+/** `options.current` turns false once the run's target is no longer the saved one; see `syncDav`. */
+export type SyncFn = (platform: Platform, config: Dav, library: Library, options?: SyncRunOptions) => Promise<Library>
 /** The parts of the sync module the controller uses besides `SyncFn`. */
 export type KeyFns = {
   status(platform: Platform): Promise<KeySyncStatus>
   suspend(platform: Platform): Promise<void>
 }
 export type SyncOptions = { configDelay: number; idleDelay: number; errorPause: number; disabled: boolean; keys: KeyFns }
-/** Which of the two sync secrets this device holds for the saved sync target. */
-export type SyncCredentials = { password: boolean; passphrase: boolean }
+/**
+ * Which of the two sync secrets this device holds for the saved sync target. `legacyPassword` and
+ * `legacyPassphrase` mark a value stored by an older version without its target; such a value is
+ * kept but never used until the user enters a new one or clears it.
+ */
+export type SyncCredentials = { password: boolean; passphrase: boolean; legacyPassword?: boolean; legacyPassphrase?: boolean }
 
 // Storage names. Address and user name are plain device-local settings; the WebDAV password
 // and the optional sync passphrase are platform secrets. None of them enter the Library.
@@ -42,6 +48,7 @@ export function syncTarget(settings: Pick<SyncSettings, 'url' | 'username'>): st
 }
 
 const BOUND = 'sprig.sync-secret'
+const LEGACY_PASSWORD_ERROR = '本机的 WebDAV 密码由旧版本保存，没有记录所属的服务器，为避免发往其他服务器暂不使用。请在「设置 → 同步」中重新填写密码，或勾选「清除」后保存。'
 type Bound = { target: string; value: string }
 
 function encodeBound(target: string, value: string) {
@@ -83,7 +90,7 @@ function tableSignature(rows: Row[]) {
  * revision. Only computed while the engine is idle, so streamed tokens cost nothing; message
  * text is never read.
  */
-export function changeSignature(s: Snapshot & { keyRevision?: number }) {
+export function changeSignature(s: Snapshot) {
   return [s.providers, s.assistants, s.presets, s.topics, s.messages].map(tableSignature).join('|') + `|k${s.keyRevision ?? 0}`
 }
 
@@ -102,8 +109,8 @@ function describe(error: unknown) {
  *   schedules another sync.
  * - After an error, automatic triggers pause for `errorPause` ms; manual sync still runs.
  * - Changing the sync target (see `syncTarget`), a password, or turning sync off makes a running
- *   sync stale: it never reads the secrets saved afterwards, and its library and API Key results
- *   are neither applied nor shown.
+ *   sync stale: it never reads the secrets saved afterwards, its library result is neither applied
+ *   nor shown, and its API Key part stops writing on this device (see `save`).
  */
 export class SyncController {
   private status: SyncStatus = { state: 'off' }
@@ -159,8 +166,12 @@ export class SyncController {
 
   /**
    * Loads the settings and repairs the stored secrets: a secret bound to another target, or
-   * any secret while sync is off, is removed; a plain value from before binding is bound to
-   * the saved target. Removal is best effort, as a secret for another target is never used.
+   * any bound secret while sync is off, is removed. Removal is best effort, as a secret for
+   * another target is never used.
+   *
+   * A plain value stored by an older version carries no target. Older versions kept it when the
+   * address changed, so it may belong to another server; it is kept but not used until the user
+   * enters a new value or clears it (see `SyncCredentials`). An empty plain value is removed.
    */
   private async load() {
     try {
@@ -173,8 +184,9 @@ export class SyncController {
         const raw = await this.platform.getSecret(name)
         if (raw === null) continue
         const stored = decodeBound(raw)
-        if ('legacy' in stored) await this.platform.setSecret(name, target && stored.legacy ? encodeBound(target, stored.legacy) : null)
-        else if (stored.target !== target) await this.platform.setSecret(name, null)
+        if ('legacy' in stored) {
+          if (!stored.legacy) await this.platform.setSecret(name, null)
+        } else if (stored.target !== target) await this.platform.setSecret(name, null)
       } catch { /* left for the next start */ }
     }
   }
@@ -219,9 +231,17 @@ export class SyncController {
     const raw = await this.platform.getSecret(name)
     if (raw === null || !target) return null
     const stored = decodeBound(raw)
-    // A plain value is only trusted after `load` bound it, which happens before any sync.
+    // A plain value from an older version has no trusted target; see `load`.
     if ('legacy' in stored) return null
     return stored.target === target && stored.value ? stored.value : null
+  }
+
+  /** Whether the stored secret is a non-empty plain value from an older version. */
+  private async isLegacy(name: SecretName): Promise<boolean> {
+    const raw = await this.platform.getSecret(name)
+    if (raw === null) return false
+    const stored = decodeBound(raw)
+    return 'legacy' in stored && !!stored.legacy
   }
 
   /** Which secrets are stored for the saved target. */
@@ -230,14 +250,25 @@ export class SyncController {
     await this.ready()
     const target = syncTarget(this.settings)
     const [password, passphrase] = await Promise.all(SECRET_NAMES.map(name => this.readBound(name, target).catch(() => null)))
-    return { password: !!password, passphrase: !!passphrase }
+    const [legacyPassword, legacyPassphrase] = await Promise.all(SECRET_NAMES.map(name => this.isLegacy(name).catch(() => false)))
+    return {
+      password: !!password,
+      passphrase: !!passphrase,
+      ...(legacyPassword ? { legacyPassword } : {}),
+      ...(legacyPassphrase ? { legacyPassphrase } : {}),
+    }
   }
 
   /**
    * Saves the settings. `password` / `passphrase`: a string replaces the stored value, '' or
    * null clears it, undefined keeps it only while the target (WebDAV origin and user name)
    * stays the same. Changing the target or turning sync off clears every secret not given
-   * here, so the old password and passphrase never reach the new server.
+   * here, so the old password and passphrase never reach the new server. A kept plain value
+   * from an older version stays unused.
+   *
+   * A sync running for the previous credentials becomes stale before anything is saved. The
+   * switch happens under the API Key lock, so a key write that run already started finishes
+   * first, and the run writes no API Key, baseline or key status afterwards.
    *
    * When the sync passphrase in effect changes (cleared, replaced, entered again, or cleared with
    * the target), the API Key sync baselines are suspended first, before anything is written: a key
@@ -271,6 +302,15 @@ export class SyncController {
     const after = !target ? null : passphrase === undefined ? (moved ? null : previous) : passphrase || null
     // An unreadable stored passphrase counts as changed whenever this save could change it.
     const passphraseChanged = previous === undefined ? moved || passphrase !== undefined : moved ? previous !== null || after !== null : after !== previous
+    const credentialsChanged = moved || password !== undefined || passphrase !== undefined
+    if (credentialsChanged) {
+      // A running sync and pending triggers belong to the previous credentials. The epoch changes
+      // before the baselines are suspended, so a stale run cannot rebuild them afterwards.
+      await withKeyAccess(this.platform, async () => { this.epoch++ })
+      clearTimeout(this.timer)
+      this.waitIdle = false
+      this.again = false
+    }
     if (passphraseChanged) {
       try {
         await this.options.keys.suspend(this.platform)
@@ -282,15 +322,7 @@ export class SyncController {
     await this.platform.set(SYNC_SETTINGS, JSON.stringify(settings))
     this.settings = settings
     this.pausedUntil = 0
-    if (moved || password !== undefined || passphrase !== undefined) {
-      // A running sync and pending triggers belong to the previous credentials.
-      this.epoch++
-      clearTimeout(this.timer)
-      this.waitIdle = false
-      this.again = false
-    } else if (!settings.auto) {
-      clearTimeout(this.timer)
-    }
+    if (!credentialsChanged && !settings.auto) clearTimeout(this.timer)
     if (moved) {
       this.key = null
       this.publish(target ? { state: 'ok' } : { state: 'off' })
@@ -377,10 +409,13 @@ export class SyncController {
       const target = syncTarget(settings)
       const password = (await this.readBound(SYNC_PASSWORD, target)) ?? ''
       const passphrase = await this.readBound(SYNC_PASSPHRASE, target)
+      // Without a password of its own the request would fail anyway; the user has to confirm the old one first.
+      const legacy = !password && (await this.isLegacy(SYNC_PASSWORD))
       if (stale()) return
+      if (legacy) throw new Error(LEGACY_PASSWORD_ERROR)
       const config: Dav = { url: settings.url, username: settings.username, password, ...(passphrase ? { passphrase } : {}) }
       // syncDav throws only for the library part; the API Key part reports through its key status.
-      const merged = await this.run(this.platform, config, pickLibrary(this.engine.getSnapshot()))
+      const merged = await this.run(this.platform, config, pickLibrary(this.engine.getSnapshot()), { current: () => !stale() })
       if (stale()) return
       this.applying = true
       try {
