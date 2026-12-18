@@ -57,9 +57,10 @@ npm run tauri build                                # 发布版 EXE 和 NSIS 安�
 - `tests/native/native.mjs` 用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9339` 启动测试版，通过 `playwright-core` 的 `connectOverCDP` 操作窗口。运行前需先手动启动 `fake.mjs`。它从空数据开始配置服务商和助手，覆盖流式对话、编辑和重试、出错重试、取消、涩涩模式、两种界面、WebDAV 同步和同步密码，并三次启动应用，检查重启后的数据、凭据和生成中关闭的恢复。结果写入 `<日志目录>/native-results.json`，截图写入 `<截图目录>`；`tests/native/shot-window.ps1` 截取含标题栏的原生窗口。
 - `tests/native/single-instance.mjs` 验证桌面端单实例行为，自身负责启动和停止 `fake.mjs`（同样占用端口 `9339`、`18431`、`18432`）。覆盖首次配置与对话、再次启动退出并保持窗口可见、最小化后再次启动还原窗口、连续启动 3 个进程全部退出、后续对话与重启持久化，以及两个进程同时冷启动只保留一个实例。结果写入 `<日志目录>/single-instance-results.json`。
 - `tests/native/window-state.ps1` 供 `single-instance.mjs` 查询或最小化主窗口状态（`powershell -NoProfile -ExecutionPolicy Bypass -File tests/native/window-state.ps1 -ProcessId <PID> -Action state|minimize`），输出包含 `title`、`visible`、`minimized`、`foreground`、`foregroundOwner` 的单行 JSON。工作站锁屏时 Windows 会保持锁屏界面在前台（`foregroundOwner` 为 `LockApp`），此时 `single-instance.mjs` 只校验窗口可见且已取消最小化，不校验窗口回到前台。
+- `tests/native/secrets.mjs` 用无头 Chromium 模拟另一台设备，检查 WebView2 中来源不符的 Key、密钥冲突、旧版密码的提示和清除，以及聊天记录损坏时的启动保护。脚本自行在临时回环端口启动 Vite、WebDAV 和模型服务，结果写入 `<日志目录>/secrets-results.json`。
 - `tests/native/clean-test-data.sh` 删除测试版的数据目录和凭据，只匹配 `com.posvdm.sprig.e2etest`。
 
-`tests/native/native.mjs` 和 `tests/native/single-instance.mjs` 共用测试版应用标识 `com.posvdm.sprig.e2etest` 以及端口 `9339`、`18431`、`18432`，必须串行运行；切换脚本前需确认上一次的测试进程与 `fake.mjs` 均已退出并执行清理脚本：
+三组测试共用测试版标识 `com.posvdm.sprig.e2etest` 和调试端口 `9339`，必须串行运行。功能测试和单实例测试还共用 `18431`、`18432`。每次切换脚本前，先确认上一次的测试进程与 `fake.mjs` 均已退出，再清理测试数据。只传入以测试标识构建的 EXE。
 
 ```bash
 # 功能与重启测试（需手动启停 fake.mjs）
@@ -70,6 +71,10 @@ node tests/native/native.mjs <测试版 exe> <截图目录> <日志目录>
 # 单实例测试（停止上面的 fake.mjs 并清理后串行运行，脚本自带 fake.mjs 启停）
 bash tests/native/clean-test-data.sh
 node tests/native/single-instance.mjs <测试版 exe> <日志目录>
+
+# 凭据与启动保护测试
+bash tests/native/clean-test-data.sh
+node tests/native/secrets.mjs <测试版 exe> <截图目录> <日志目录>
 ```
 
 测试只在 Windows 上运行，测试结束后再次执行 `bash tests/native/clean-test-data.sh` 清理。

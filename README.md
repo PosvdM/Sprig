@@ -57,7 +57,7 @@ npm ci                      # 安装锁定的依赖
 npm run dev                 # 浏览器开发服务器 http://127.0.0.1:1420，?demo=1 打开内存中的演示数据
 npm run build               # 类型检查并构建前端
 npm test                    # Vitest 单元测试（src/**/*.test.ts）
-node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs tests/e2e/provider-keys.test.mjs  # 浏览器端到端测试，不属于 npm test
+node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs tests/e2e/provider-keys.test.mjs tests/e2e/sync-settings.test.mjs  # 浏览器端到端测试，不属于 npm test
 ```
 
 桌面版在 Git Bash 中构建：
