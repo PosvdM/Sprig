@@ -2,6 +2,12 @@
 
 `.github/workflows/package.yml` 是只能手动触发的 GitHub Actions 出包流程，供开发者自用，用于本机缺少 Android SDK 或 Xcode 时出包。每次运行只构建选中的一个平台，产物和 SHA-256 校验文件存为保留一天的 artifact，不发布 Release。本机出包步骤见 [`mobile.md`](mobile.md) 和 [`src-tauri/README.md`](../src-tauri/README.md)。
 
+## 发布到 GitHub Releases
+
+在 Release 草稿中指定新的版本号（如 `v0.1.0`）、构建时使用的完整提交 SHA 和发布说明，只上传核验过的四平台 ZIP。压缩包根目录与 ZIP 同名（去掉扩展名），包含五个程序文件和记录相对路径的 `SHA256SUMS`。
+
+在 main 分支手动运行 [Publish release](../.github/workflows/release.yml)，填写版本标签、完整提交 SHA 和本地 ZIP 的 SHA-256。流程使用标准 Ubuntu 运行器，核对草稿、提交和校验值，上传独立下载项，验证 GitHub 返回的全部七个文件摘要后发布。发布需要仓库内容写权限。已有标签会阻止发布。若上传中断，请先核对草稿中已有的文件，流程不会覆盖同名文件。
+
 ## 验证状态
 
 2026-12-18 在公开仓库的标准 runner 上为三个平台成功出包，下载的产物与校验文件一致。Android [首次构建](https://github.com/PosvdM/Sprig/actions/runs/50328766057)因找不到 `platforms;android-37` 失败，改用 `platforms;android-37.0` 后[重跑通过](https://github.com/PosvdM/Sprig/actions/runs/50331005718)。下表列出成功的构建。
