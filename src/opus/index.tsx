@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
@@ -8,7 +8,7 @@ import {
   Pencil, Plus, RefreshCw, RotateCcw, Search, Settings, Square, Trash2, X,
 } from 'lucide-react'
 import type { Assistant, Message, Mode, ViewProps } from '../contracts'
-import { conversation, layout, leafCount, parseTrace, preview, redactText } from './tree'
+import { conversation, hasTraceIssue, layout, leafCount, parseTrace, preview, redactText, traceSignature } from './tree'
 import type { Branch, BranchRow } from './tree'
 import './opus.css'
 
@@ -504,40 +504,14 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                       {pending && <span className="op-caret" aria-label="正在生成" />}
                     </div>
                   )}
-                  {(() => {
-                    const traceItems = parseTrace(m.trace)
-                    if (!traceItems.length) return null
-                    const hasIssue = m.status === 'error' || traceItems.some(item => item.tone === 'error')
-                    return (
-                      <details className="op-trace">
-                        <summary>
-                          <span>{m.mode === 'gemini' ? '涩涩模式工具明细' : '工具明细'} · {traceItems.length} 步</span>
-                          {hasIssue && <span className="op-trace-flag is-error">有异常</span>}
-                        </summary>
-                        {traceItems.map(item => {
-                          const hasDetails = Object.keys(item.details).length > 0
-                          const canOpen = Boolean(item.body || hasDetails)
-                          return (
-                            <details key={item.index} className={'op-trace-item is-' + item.tone}>
-                              <summary className={canOpen ? undefined : 'is-static'}>
-                                <span className="op-trace-idx">{item.index + 1}</span>
-                                <span className="op-trace-title">{item.title}</span>
-                                {item.status && <span className={'op-trace-status is-' + item.tone}>{item.status}</span>}
-                                {item.summary && <span className="op-trace-summary">{item.summary}</span>}
-                              </summary>
-                              {item.body && (
-                                <div className="op-trace-body">
-                                  {item.bodyLabel && <div className="op-trace-body-label">{item.bodyLabel}</div>}
-                                  <div className="op-trace-text">{item.body}</div>
-                                </div>
-                              )}
-                              {hasDetails && <pre>{JSON.stringify(item.details, null, 2)}</pre>}
-                            </details>
-                          )
-                        })}
-                      </details>
-                    )
-                  })()}
+                  {m.trace && m.trace.length > 0 && (
+                    <OpusTrace
+                      trace={m.trace}
+                      traceSig={traceSignature(m.trace)}
+                      isGeminiMode={m.mode === 'gemini'}
+                      hasError={m.status === 'error'}
+                    />
+                  )}
                   {m.status === 'error' && <p className="op-msg-err">{m.error ? redactText(m.error, 400) : '生成失败'}</p>}
                   {m.status === 'cancelled' && <p className="op-muted op-small">已停止</p>}
                   {editing !== m.id && (
@@ -602,6 +576,65 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     </div>
   )
 }
+
+/** 仅在展开时解析并脱敏明细，配合 traceSig 与 memo 避免流式输出期间重复解析历史记录。 */
+const OpusTrace = memo(function OpusTrace({
+  trace,
+  traceSig,
+  isGeminiMode,
+  hasError,
+}: {
+  trace: Record<string, unknown>[]
+  traceSig: string
+  isGeminiMode: boolean
+  hasError: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const count = trace.length
+  const hasIssue = useMemo(
+    () => (count > 0 ? hasError || hasTraceIssue(trace) : false),
+    [count, hasError, traceSig, trace],
+  )
+  const items = useMemo(
+    () => (open && count > 0 ? parseTrace(trace) : []),
+    [open, count, traceSig, trace],
+  )
+  if (count === 0) return null
+  return (
+    <details className="op-trace" open={open}>
+      <summary
+        onClick={e => {
+          e.preventDefault()
+          setOpen(v => !v)
+        }}
+      >
+        <span>{isGeminiMode ? '涩涩模式工具明细' : '工具明细'} · {count} 项</span>
+        {hasIssue && <span className="op-trace-flag is-error">有异常</span>}
+      </summary>
+      {open && items.map(item => {
+        const hasDetails = Object.keys(item.details).length > 0
+        const canOpen = Boolean(item.body || hasDetails)
+        return (
+          <details key={item.index} className={'op-trace-item is-' + item.tone}>
+            <summary className={canOpen ? undefined : 'is-static'}>
+              <span className="op-trace-idx">{item.index + 1}</span>
+              <span className="op-trace-title">{item.title}</span>
+              {item.status && <span className={'op-trace-status is-' + item.tone}>{item.status}</span>}
+              {item.summary && <span className="op-trace-summary">{item.summary}</span>}
+            </summary>
+            {item.body && (
+              <div className="op-trace-body">
+                {item.bodyLabel && <div className="op-trace-body-label">{item.bodyLabel}</div>}
+                <div className="op-trace-text">{item.body}</div>
+              </div>
+            )}
+            {hasDetails && <pre>{JSON.stringify(item.details, null, 2)}</pre>}
+          </details>
+        )
+      })}
+    </details>
+  )
+})
 
 function AutoText(props: { value: string; onChange: (v: string) => void; onKeyDown?: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void; placeholder?: string; disabled?: boolean; autoFocus?: boolean }) {
   const ref = useRef<HTMLTextAreaElement>(null)

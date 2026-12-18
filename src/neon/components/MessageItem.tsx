@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import type { Message } from '../../contracts'
 import { BranchTwigIcon, GeminiSparkIcon, SprigMark } from '../icons'
-import { formatRelativeTime, sanitizeText } from '../tree'
+import { formatRelativeTime, sanitizeText, traceSignature } from '../tree'
 import { MarkdownView } from './MarkdownView'
 import { TracePanel } from './TracePanel'
 
@@ -254,7 +254,12 @@ export function MessageItem({
       </div>
 
       <div className="sn-assistant-body">
-        <TracePanel trace={message.trace} isGeminiMode={isGeminiMode} hasError={isError} />
+        <TracePanel
+          trace={message.trace}
+          traceSig={traceSignature(message.trace)}
+          isGeminiMode={isGeminiMode}
+          hasError={isError}
+        />
 
         {message.text ? (
           <MarkdownView text={message.text} streaming={isPending} />

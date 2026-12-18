@@ -1,21 +1,37 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Wrench } from 'lucide-react'
-import { normalizeTrace } from '../tree'
+import { hasTraceIssue, normalizeTrace, traceSignature } from '../tree'
 
 interface TracePanelProps {
   trace?: Record<string, unknown>[]
+  traceSig?: string
   isGeminiMode: boolean
   hasError?: boolean
 }
 
-export function TracePanel({ trace, isGeminiMode, hasError }: TracePanelProps) {
-  const entries = normalizeTrace(trace)
+export const TracePanel = memo(function TracePanel({
+  trace,
+  traceSig,
+  isGeminiMode,
+  hasError,
+}: TracePanelProps) {
   const [open, setOpen] = useState(false)
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({})
 
-  if (entries.length === 0) return null
+  const count = Array.isArray(trace) ? trace.length : 0
+  const sig = traceSig ?? traceSignature(trace)
 
-  const hasIssue = Boolean(hasError) || entries.some((entry) => entry.tone === 'error')
+  const hasIssue = useMemo(
+    () => (count > 0 ? Boolean(hasError) || hasTraceIssue(trace) : false),
+    [count, hasError, sig, trace]
+  )
+
+  const entries = useMemo(
+    () => (open && count > 0 ? normalizeTrace(trace) : []),
+    [open, count, sig, trace]
+  )
+
+  if (count === 0) return null
 
   function toggleStep(index: number) {
     setExpandedSteps((prev) => ({ ...prev, [index]: !prev[index] }))
@@ -36,7 +52,7 @@ export function TracePanel({ trace, isGeminiMode, hasError }: TracePanelProps) {
         )}
         <Wrench size={13} strokeWidth={1.7} />
         <span>
-          {isGeminiMode ? '涩涩模式工具明细' : '工具明细'} · {entries.length} 步
+          {isGeminiMode ? '涩涩模式工具明细' : '工具明细'} · {count} 项
         </span>
         {hasIssue && <span className="sn-trace-flag is-error">有异常</span>}
       </button>
@@ -92,4 +108,4 @@ export function TracePanel({ trace, isGeminiMode, hasError }: TracePanelProps) {
       )}
     </div>
   )
-}
+})
