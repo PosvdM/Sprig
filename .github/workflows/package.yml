@@ -86,6 +86,10 @@ jobs:
       - name: Generate Android project
         run: npx tauri android init --ci --skip-targets-install
 
+      # init 生成的工程带 Tauri 默认图标，换成 src-tauri/icons/android/ 中的图标。
+      - name: Install app icons
+        run: node scripts/native-icon.mjs --install android
+
       - name: Install compile SDK platform
         run: |
           set -euo pipefail
@@ -219,6 +223,10 @@ jobs:
 
       - name: Generate Xcode project
         run: npx tauri ios init --ci --skip-targets-install
+
+      # init 生成的工程带 Tauri 默认图标，换成 src-tauri/icons/ios/ 中的图标。
+      - name: Install app icons
+        run: node scripts/native-icon.mjs --install ios
 
       - name: Build IPA
         run: npx tauri ios build --ci --no-sign --target aarch64

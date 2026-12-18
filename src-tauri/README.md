@@ -81,4 +81,42 @@ node tests/native/secrets.mjs <测试版 exe> <截图目录> <日志目录>
 
 ## 图标
 
-`icons/source.png` 由 `scripts/native-icon.mjs` 生成，其他尺寸由 `npx tauri icon src-tauri/icons/source.png` 生成。
+应用图标是一枝樱花：米白色（`#FFF6E6`）圆角方形底上，棕色枝杈开一朵粉色五瓣花，垂下一片绿叶。
+
+| 文件 | 来源 | 用途 |
+| --- | --- | --- |
+| `icons/source.png`（1024）、`icons/icon.png`（512）、`icons/128x128@2x.png`（256）、`icons/128x128.png`、`icons/64x64.png`、`icons/32x32.png`、`icons/icon.ico`、`icons/icon.icns` | 设计稿导出的原图，原样提交 | `tauri.conf.json` 的 `bundle.icon` 列出 32、128、128@2x、`icon.icns` 和 `icon.ico`，Windows 的 EXE 和安装包用 `icon.ico`，macOS 用 `icon.icns`；所有 PNG 也是生成脚本的输入 |
+| `icons/sizes/20x20.png`、`40x40.png`、`48x48.png`、`96x96.png` | 设计稿导出的原图 | 只供生成脚本使用 |
+| `icons/ios/`、`icons/android/` | `scripts/native-icon.mjs` 生成 | 移动端图标 |
+
+### 生成移动端图标
+
+```bash
+node scripts/native-icon.mjs           # 重新生成 icons/ios/ 和 icons/android/
+node scripts/native-icon.mjs --check   # 检查已提交的移动端图标与生成结果一致（XML 不计行尾）
+```
+
+脚本只用 Node.js 内置模块，只读取原图，不改写 `icons/` 根目录和 `icons/sizes/`。目标尺寸有同尺寸的原图时直接使用，否则从 `source.png` 用盒式滤波缩小。输出的 PNG 不含元数据，重复运行结果逐字节相同。
+
+- iOS：18 个文件，文件名与 tauri-cli 模板 `AppIcon.appiconset/Contents.json` 一致。原图铺在 `#FFF6E6` 底上，四角补满底色，存为不带 Alpha 通道的 RGB PNG。圆角由系统蒙版裁出，图标边缘只有一层底色。
+- Android，每个密度（`mdpi` 到 `xxxhdpi`）三个 PNG：
+  - `ic_launcher.png`（48dp）：原图缩小，保留透明圆角，供 Android 8.0 以下使用。
+  - `ic_launcher_foreground.png`（108dp）：自适应图标的前景层。原图连同底色缩到 66dp 放在正中，四周补 `#FFF6E6`。图案离中心最远约 32dp，落在系统保证可见的直径 66dp 圆内，圆形、方圆、水滴等蒙版都不会裁到图案；超出 33dp 时脚本报错。
+  - `ic_launcher_round.png`（48dp）：直径 44dp 的圆，内容与圆形蒙版下的自适应图标相同。
+- `mipmap-anydpi-v26/ic_launcher.xml` 和 `ic_launcher_round.xml` 以 `@color/ic_launcher_background`（`values/ic_launcher_background.xml`，`#FFF6E6`）为背景层。前景层不透明，与背景层同色：原图只有合成后的位图，抠成透明前景会在图案边缘留下米白色描边。
+
+更换图标时，用设计稿导出的文件替换 `icons/` 根目录的原图和 `icons/sizes/`，再运行生成脚本。`npx tauri icon` 会用 `source.png` 重新缩放并覆盖根目录的原图和 `icon.ico`、`icon.icns`，因此不使用。
+
+### 移动端工程中的图标
+
+`npx tauri android init` 和 `npx tauri ios init` 按 tauri-cli 模板生成 `gen/android/` 和 `gen/apple/`，其中是 Tauri 的默认图标，不读取 `icons/android/` 和 `icons/ios/`。init 之后、出包之前运行：
+
+```bash
+node scripts/native-icon.mjs --install android   # 复制到 gen/android/app/src/main/res/
+node scripts/native-icon.mjs --install ios       # 复制到 gen/apple/Assets.xcassets/AppIcon.appiconset/
+```
+
+- Android：复制 15 个 PNG、`mipmap-anydpi-v26/` 的两个 XML 和 `values/ic_launcher_background.xml`，不改动工程中的其他资源。模板的 `AndroidManifest.xml` 用 `android:icon="@mipmap/ic_launcher"`，Android 8.0 及以上读取 `mipmap-anydpi-v26/ic_launcher.xml`。
+- iOS：先核对 `Contents.json` 列出的 18 个文件名和像素尺寸与 `icons/ios/` 一致，再复制 PNG，不改 `Contents.json`。
+- 找不到生成的工程、缺少图标、`Contents.json` 不一致、工程中已有同名颜色 `ic_launcher_background`，或清单不用 `@mipmap/ic_launcher` 时，脚本报错退出。复制后逐字节核对，可重复运行。
+- 升级 `@tauri-apps/cli` 后，核对模板中的 AppIcon 文件名和 Android 清单的图标设置是否变化。
