@@ -265,5 +265,143 @@ describe('settings → local key → sync', () => {
     expect(await localKey(b)).toBeNull()
     expect((await b.ctl.keyStatus())?.state).toBe('ok')
     expect((await b.ctl.keyStatus())?.importedCount).toBe(0)
+    a.ctl.dispose(); b.ctl.dispose()
+  })
+
+  it('moving /a/ to /b/ on the same origin and account keeps secrets while invalidating a delayed library GET', async () => {
+    const folderA = `app-${++n}-a`
+    const folderB = `app-${++n}-b`
+    const a = await device()
+    a.engine.saveProvider(provider('只在旧目录'))
+    await a.engine.setKey(PROVIDER_ID, 'sk-fake-old-folder-lib')
+    await a.ctl.save(settings(folderA), USERS['user-one'], VAULT)
+    await a.ctl.sync()
+
+    const b = await device()
+    await b.ctl.save(settings(folderA), USERS['user-one'], VAULT)
+    let hit!: () => void
+    const reached = new Promise<void>(r => { hit = r })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    dav.hold = (user, method, path) => {
+      if (user !== 'user-one' || method !== 'GET' || path !== `/${folderA}/library.v1.json`) return undefined
+      hit()
+      return gate
+    }
+
+    const old = b.ctl.sync()
+    await reached
+    // Move to /b/ on the same origin and user without re-entering password or passphrase.
+    await b.ctl.save(settings(folderB))
+    expect(await b.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    const next = b.ctl.sync()
+
+    release()
+    dav.hold = null
+    await old; await next
+    for (let i = 0; i < 200 && !dav.files.has(`user-one/${folderB}/library.v1.json`); i++) await new Promise(r => setTimeout(r, 10))
+    await idle(b.ctl)
+
+    expect(b.ctl.getStatus().state).toBe('ok')
+    expect(b.engine.getSnapshot().providers.some(p => p.name === '只在旧目录')).toBe(false)
+    expect(await localKey(b)).toBeNull()
+    const libB = dav.files.get(`user-one/${folderB}/library.v1.json`)
+    expect(libB).toBeDefined()
+    expect(libB).not.toContain('只在旧目录')
+    expect(libB).not.toContain('sk-fake')
+    expect(dav.files.has(`user-one/${folderB}/secrets.v1.json`)).toBe(false)
+
+    // Both preserved secrets remain functional on /b/.
+    b.engine.saveProvider(provider('新目录服务'))
+    await b.engine.setKey(PROVIDER_ID, 'sk-fake-new-folder-key')
+    await b.ctl.sync()
+    expect(await cloudKeys(folderB)).toEqual(['sk-fake-new-folder-key'])
+    a.ctl.dispose(); b.ctl.dispose()
+  })
+
+  it('moving /a/ to /b/ on the same origin and account invalidates a delayed secrets GET without touching local state or /b/', async () => {
+    const folderA = `app-${++n}-a`
+    const folderB = `app-${++n}-b`
+    const a = await device()
+    a.engine.saveProvider(provider())
+    await a.engine.setKey(PROVIDER_ID, 'sk-fake-old-folder-secret')
+    await a.ctl.save(settings(folderA), USERS['user-one'], VAULT)
+    await a.ctl.sync()
+    expect(secretsFile(folderA)).toBeDefined()
+
+    const b = await device()
+    b.engine.saveProvider(provider())
+    await b.ctl.save(settings(folderA), USERS['user-one'], VAULT)
+    let hit!: () => void
+    const reached = new Promise<void>(r => { hit = r })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    dav.hold = (user, method, path) => {
+      if (user !== 'user-one' || method !== 'GET' || path !== `/${folderA}/secrets.v1.json`) return undefined
+      hit()
+      return gate
+    }
+
+    const old = b.ctl.sync()
+    await reached
+    await b.ctl.save(settings(folderB))
+    expect(await b.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    const next = b.ctl.sync()
+
+    const writes: string[] = []
+    const { set, setSecret } = b.platform
+    b.platform.set = (name, value) => { writes.push(name); return set.call(b.platform, name, value) }
+    b.platform.setSecret = (name, value) => { writes.push(name); return setSecret.call(b.platform, name, value) }
+    release()
+    dav.hold = null
+    await old; await next
+    b.platform.set = set
+    b.platform.setSecret = setSecret
+
+    expect(writes.filter(name => /^(api:|origin:|sync:key)/.test(name))).toEqual([])
+    expect(await localKey(b)).toBeNull()
+    expect(await b.platform.get('sync:keyMeta')).toBeNull()
+
+    for (let i = 0; i < 200 && !dav.files.has(`user-one/${folderB}/library.v1.json`); i++) await new Promise(r => setTimeout(r, 10))
+    await idle(b.ctl)
+    expect(b.ctl.getStatus().state).toBe('ok')
+    expect(dav.files.has(`user-one/${folderB}/secrets.v1.json`)).toBe(false)
+    expect(dav.files.get(`user-one/${folderB}/library.v1.json`)).not.toContain('sk-fake')
+    expect(await localKey(b)).toBeNull()
+    expect((await b.ctl.keyStatus())?.state).toBe('ok')
+    expect((await b.ctl.keyStatus())?.importedCount).toBe(0)
+    a.ctl.dispose(); b.ctl.dispose()
+  })
+
+  it('restarting after moving /a/ to /b/ does not show /a/ key status again and keeps old baselines unsuspended', async () => {
+    const folderA = `app-${++n}-a`
+    const folderB = `app-${++n}-b`
+    const a = await device()
+    a.engine.saveProvider(provider())
+    await a.engine.setKey(PROVIDER_ID, 'sk-fake-folder-a-key')
+    await a.ctl.save(settings(folderA), USERS['user-one'], VAULT)
+    await a.ctl.sync()
+
+    const b = await device()
+    b.engine.saveProvider(provider())
+    await b.ctl.save(settings(folderA), USERS['user-one'], VAULT)
+    await b.ctl.sync()
+    expect((await b.ctl.keyStatus())?.state).toBe('ok')
+    expect(await localKey(b)).toBe('sk-fake-folder-a-key')
+
+    // Move to /b/ on the same origin and account without syncing /b/, then simulate a restart.
+    await b.ctl.save(settings(folderB))
+    expect(await b.ctl.keyStatus()).toBeNull()
+    const metaRaw = await b.platform.get('sync:keyMeta')
+    expect(metaRaw).toBeTruthy()
+    expect(metaRaw).not.toContain('"suspended":true')
+
+    b.ctl.dispose()
+    const restarted = new SyncController(b.platform, b.engine, syncDav, { configDelay: 20, idleDelay: 20, errorPause: 1000 })
+    await restarted.start()
+    expect(await restarted.keyStatus()).toBeNull()
+    expect(await restarted.credentials()).toEqual({ password: true, passphrase: true })
+    restarted.dispose()
+    a.ctl.dispose()
   })
 })

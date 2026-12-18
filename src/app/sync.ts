@@ -25,6 +25,7 @@ export type SyncCredentials = { password: boolean; passphrase: boolean; legacyPa
 export const SYNC_SETTINGS = 'sync:settings'
 export const SYNC_PASSWORD = 'sync:password'
 export const SYNC_PASSPHRASE = 'sync:passphrase'
+const SYNC_KEY_STATUS_SCOPE = 'sync:keyStatusScope'
 type SecretName = typeof SYNC_PASSWORD | typeof SYNC_PASSPHRASE
 const SECRET_NAMES: SecretName[] = [SYNC_PASSWORD, SYNC_PASSPHRASE]
 // Loaded on first use, so the sync module stays out of the startup chunk.
@@ -47,9 +48,53 @@ export function syncTarget(settings: Pick<SyncSettings, 'url' | 'username'>): st
   return origin ? JSON.stringify([origin, settings.username.trim()]) : null
 }
 
+/**
+ * Normalized WebDAV directory URL (with a trailing slash on the path), or null when empty or
+ * invalid. Matches `resolveDavConfig` so host case, default port and trailing slash differences
+ * resolve to the same directory.
+ */
+export function syncDirectory(url: string): string | null {
+  const trimmed = url.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (!parsed.pathname.endsWith('/')) parsed.pathname = `${parsed.pathname}/`
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+function syncLocation(settings: Pick<SyncSettings, 'url' | 'username'>): string | null {
+  const dir = syncDirectory(settings.url)
+  return dir ? JSON.stringify([dir, settings.username.trim()]) : null
+}
+
 const BOUND = 'sprig.sync-secret'
 const LEGACY_PASSWORD_ERROR = '本机的 WebDAV 密码由旧版本保存，没有记录所属的服务器，为避免发往其他服务器暂不使用。请在「设置 → 同步」中重新填写密码，或勾选「清除」后保存。'
+const SETTINGS_READ_ERROR = '读取同步设置失败，已暂停同步并保留本机密码。请重试或重启应用。'
+const SETTINGS_CORRUPT_ERROR = '同步设置已损坏，已暂停同步并保留本机密码。请在「设置 → 同步」中重新填写并保存。'
+const SETTINGS_SAVE_READ_ERROR = '无法读取原有同步设置，已保留本机密码且未保存修改，请稍后重试'
 type Bound = { target: string; value: string }
+type LoadState = 'unloaded' | 'fresh' | 'off' | 'ok' | 'read_error' | 'corrupt'
+
+function parseStoredSettings(raw: string): { kind: 'ok' | 'off'; settings: SyncSettings } | { kind: 'corrupt' } {
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return { kind: 'corrupt' } }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'corrupt' }
+  const proto = Object.getPrototypeOf(parsed)
+  if (proto !== Object.prototype && proto !== null) return { kind: 'corrupt' }
+  const obj = parsed as Record<string, unknown>
+  if (typeof obj.url !== 'string') return { kind: 'corrupt' }
+  if (obj.username !== undefined && typeof obj.username !== 'string') return { kind: 'corrupt' }
+  if (obj.auto !== undefined && typeof obj.auto !== 'boolean') return { kind: 'corrupt' }
+  const url = obj.url.trim()
+  const username = (obj.username ?? '').trim()
+  const auto = !!obj.auto
+  if (!url) return { kind: 'off', settings: { url: '', username, auto } }
+  if (checkAddress(url) || !syncTarget({ url, username }) || !syncDirectory(url)) return { kind: 'corrupt' }
+  return { kind: 'ok', settings: { url, username, auto } }
+}
 
 function encodeBound(target: string, value: string) {
   return JSON.stringify({ kind: BOUND, target, value })
@@ -107,10 +152,13 @@ function describe(error: unknown) {
  *   `applyLibrary` rejects busy engines.
  * - The snapshot change caused by `applyLibrary` itself is not a local edit, so a sync never
  *   schedules another sync.
- * - After an error, automatic triggers pause for `errorPause` ms; manual sync still runs.
- * - Changing the sync target (see `syncTarget`), a password, or turning sync off makes a running
- *   sync stale: it never reads the secrets saved afterwards, its library result is neither applied
- *   nor shown, and its API Key part stops writing on this device (see `save`).
+ * - After an error, automatic triggers pause for `errorPause` ms; manual sync still runs. Local
+ *   edits arriving during a failed attempt or during the pause collapse into one automatic sync
+ *   once the pause ends and the engine is idle.
+ * - Changing the sync target (see `syncTarget`), the normalized WebDAV directory, a password, or
+ *   turning sync off makes a running sync stale: it never reads the secrets saved afterwards, its
+ *   library result is neither applied nor shown, and its API Key part stops writing on this device
+ *   (see `save`).
  */
 export class SyncController {
   private status: SyncStatus = { state: 'off' }
@@ -118,8 +166,9 @@ export class SyncController {
   private listeners = new Set<() => void>()
   private options: SyncOptions
   private running = false
-  private again = false
-  private waitIdle = false
+  private pending: 'none' | 'auto' | 'manual' = 'none'
+  private dirty = false
+  private waitIdle: 'none' | 'auto' | 'manual' = 'none'
   private applying = false
   private timer: ReturnType<typeof setTimeout> | undefined
   private signature = ''
@@ -128,8 +177,9 @@ export class SyncController {
   private disposed = false
   private started = false
   private epoch = 0
+  private loadState: LoadState = 'unloaded'
   private loading: Promise<void> | undefined
-  // Key status of the last sync of the current target; null after the target changed, undefined until read.
+  // Key status of the last sync of the current folder; null after the folder or target changed, undefined until read.
   private key: KeySyncStatus | null | undefined
   private saving: Promise<unknown> = Promise.resolve()
   private cleanups: (() => void)[] = []
@@ -145,8 +195,14 @@ export class SyncController {
     return () => { this.listeners.delete(fn) }
   }
 
+  private loadError(): string | null {
+    if (this.loadState === 'read_error') return SETTINGS_READ_ERROR
+    if (this.loadState === 'corrupt') return SETTINGS_CORRUPT_ERROR
+    return null
+  }
+
   get disabled() { return this.options.disabled }
-  configured() { return !this.options.disabled && !!this.settings.url }
+  configured() { return !this.options.disabled && !this.loadError() && !!this.settings.url }
 
   private publish(next: SyncStatus) {
     this.status = next
@@ -154,6 +210,8 @@ export class SyncController {
   }
 
   private idleStatus(): SyncStatus {
+    const error = this.loadError()
+    if (error) return { state: 'error', error }
     if (!this.configured()) return { state: 'off' }
     return this.status.state === 'syncing' || this.status.state === 'off' ? { state: 'ok', at: this.status.at } : this.status
   }
@@ -165,30 +223,82 @@ export class SyncController {
   }
 
   /**
-   * Loads the settings and repairs the stored secrets: a secret bound to another target, or
-   * any bound secret while sync is off, is removed. Removal is best effort, as a secret for
-   * another target is never used.
-   *
-   * A plain value stored by an older version carries no target. Older versions kept it when the
-   * address changed, so it may belong to another server; it is kept but not used until the user
-   * enters a new value or clears it (see `SyncCredentials`). An empty plain value is removed.
+   * Loads the settings and repairs the stored secrets only when the settings are valid:
+   * - A read failure or corrupt settings keep all stored secrets untouched and report a safe error,
+   *   so transient storage faults never delete passwords or send credentials to a wrong server.
+   * - A fresh install (no stored settings) leaves storage untouched and reports off.
+   * - Explicitly turned-off settings (`url: ''`) and valid configured settings remove bound secrets
+   *   that belong to another target, and empty legacy values; non-empty legacy values are kept
+   *   unused until the user enters a new value or clears them (see `SyncCredentials`).
    */
   private async load() {
+    const previousError = this.loadError()
     try {
-      const raw = JSON.parse((await this.platform.get(SYNC_SETTINGS)) ?? 'null') as Partial<SyncSettings> | null
-      if (raw) this.settings = { url: String(raw.url ?? ''), username: String(raw.username ?? ''), auto: !!raw.auto }
-    } catch { /* unreadable settings: treat as not configured */ }
-    const target = syncTarget(this.settings)
-    for (const name of SECRET_NAMES) {
+      let rawText: string | null
       try {
-        const raw = await this.platform.getSecret(name)
-        if (raw === null) continue
-        const stored = decodeBound(raw)
-        if ('legacy' in stored) {
-          if (!stored.legacy) await this.platform.setSecret(name, null)
-        } else if (stored.target !== target) await this.platform.setSecret(name, null)
-      } catch { /* left for the next start */ }
+        rawText = await this.platform.get(SYNC_SETTINGS)
+      } catch {
+        this.settings = { url: '', username: '', auto: false }
+        this.loadState = 'read_error'
+        return
+      }
+      if (rawText === null) {
+        this.settings = { url: '', username: '', auto: false }
+        this.loadState = 'fresh'
+        this.key = null
+        return
+      }
+      const parsed = parseStoredSettings(rawText)
+      if (parsed.kind === 'corrupt') {
+        this.settings = { url: '', username: '', auto: false }
+        this.loadState = 'corrupt'
+        return
+      }
+      this.settings = parsed.settings
+      this.loadState = parsed.kind
+
+      const target = syncTarget(this.settings)
+      for (const name of SECRET_NAMES) {
+        try {
+          const raw = await this.platform.getSecret(name)
+          if (raw === null) continue
+          const stored = decodeBound(raw)
+          if ('legacy' in stored) {
+            if (!stored.legacy) await this.platform.setSecret(name, null)
+          } else if (stored.target !== target) await this.platform.setSecret(name, null)
+        } catch { /* left for the next start */ }
+      }
+
+      const loc = syncLocation(this.settings)
+      if (!loc) {
+        this.key = null
+        await this.clearStoredKeyStatus()
+      } else {
+        try {
+          const storedScope = await this.platform.get(SYNC_KEY_STATUS_SCOPE)
+          if (storedScope !== null && storedScope !== loc) {
+            this.key = null
+            await this.clearStoredKeyStatus()
+          }
+        } catch {
+          // Scope could not be checked; keyStatus() re-checks and refuses to trust an unverified status.
+        }
+      }
+    } finally {
+      if (this.loadError()) {
+        this.loading = undefined
+      } else if (previousError && this.started && !this.disposed && this.status.state === 'error' && this.status.error === previousError) {
+        this.publish(this.configured() ? { state: 'ok', at: this.status.at } : { state: 'off' })
+      }
     }
+  }
+
+  private async clearStoredKeyStatus() {
+    const key = await import('../sync').then(m => m.KEY_SYNC_STATUS_KEY, () => null)
+    await withKeyAccess(this.platform, async () => {
+      await this.platform.set(SYNC_KEY_STATUS_SCOPE, '').catch(() => undefined)
+      if (key) await this.platform.set(key, '').catch(() => undefined)
+    }).catch(() => undefined)
   }
 
   async start() {
@@ -211,19 +321,34 @@ export class SyncController {
   dispose() {
     this.disposed = true
     clearTimeout(this.timer)
+    this.timer = undefined
+    this.waitIdle = 'none'
+    this.pending = 'none'
+    this.dirty = false
     this.cleanups.forEach(fn => fn())
     this.cleanups = []
   }
 
   /**
-   * Result of the API Key part of the last sync of the saved target, or null when there is none.
-   * Before the first sync in this session it is the status the sync module stored on this device.
+   * Result of the API Key part of the last sync of the saved directory, or null when there is none.
+   * Before the first sync in this session it is the status the sync module stored for this directory.
    */
   async keyStatus(): Promise<KeySyncStatus | null> {
     if (this.options.disabled) return null
+    await this.ready()
+    if (this.loadError() || !this.configured()) return null
     if (this.key !== undefined) return this.key
+    const loc = syncLocation(this.settings)
+    let storedScope: string | null
+    try {
+      storedScope = await this.platform.get(SYNC_KEY_STATUS_SCOPE)
+    } catch {
+      return null
+    }
+    if (storedScope !== null && storedScope !== loc) return null
     const stored = await this.options.keys.status(this.platform)
-    return this.key === undefined ? stored : this.key
+    if (this.key !== undefined) return this.key
+    return stored.state === 'idle' ? null : stored
   }
 
   /** Reads a secret only if it was saved for `target`. */
@@ -248,6 +373,7 @@ export class SyncController {
   async credentials(): Promise<SyncCredentials> {
     if (this.options.disabled) return { password: false, passphrase: false }
     await this.ready()
+    if (this.loadError()) return { password: false, passphrase: false }
     const target = syncTarget(this.settings)
     const [password, passphrase] = await Promise.all(SECRET_NAMES.map(name => this.readBound(name, target).catch(() => null)))
     const [legacyPassword, legacyPassphrase] = await Promise.all(SECRET_NAMES.map(name => this.isLegacy(name).catch(() => false)))
@@ -266,9 +392,13 @@ export class SyncController {
    * here, so the old password and passphrase never reach the new server. A kept plain value
    * from an older version stays unused.
    *
-   * A sync running for the previous credentials becomes stale before anything is saved. The
-   * switch happens under the API Key lock, so a key write that run already started finishes
-   * first, and the run writes no API Key, baseline or key status afterwards.
+   * Moving to another directory on the same origin and account keeps both secrets and the
+   * existing key baselines, while invalidating any in-flight sync and clearing the cached and
+   * stored key status so responses from the old directory cannot affect the new one.
+   *
+   * A sync running for the previous credentials or directory becomes stale before anything is
+   * saved. The switch happens under the API Key lock, so a key write that run already started
+   * finishes first, and the run writes no API Key, baseline or key status afterwards.
    *
    * When the sync passphrase in effect changes (cleared, replaced, entered again, or cleared with
    * the target), the API Key sync baselines are suspended first, before anything is written: a key
@@ -288,6 +418,8 @@ export class SyncController {
   private async saveNow(next: SyncSettings, password?: string | null, passphrase?: string | null) {
     if (this.options.disabled) throw new Error('演示模式不支持同步')
     await this.ready()
+    if (this.loadState === 'read_error') throw new Error(SETTINGS_SAVE_READ_ERROR)
+    const wasCorrupt = this.loadState === 'corrupt'
     const settings = { url: next.url.trim(), username: next.username.trim(), auto: next.auto }
     if (settings.url) {
       const problem = checkAddress(settings.url)
@@ -296,20 +428,28 @@ export class SyncController {
     const before = syncTarget(this.settings)
     const target = syncTarget(settings)
     const moved = before !== target
+    const urlChanged = syncDirectory(this.settings.url) !== syncDirectory(settings.url)
 
     let previous: string | null | undefined
     try { previous = await this.readBound(SYNC_PASSPHRASE, before) } catch { previous = undefined }
     const after = !target ? null : passphrase === undefined ? (moved ? null : previous) : passphrase || null
     // An unreadable stored passphrase counts as changed whenever this save could change it.
-    const passphraseChanged = previous === undefined ? moved || passphrase !== undefined : moved ? previous !== null || after !== null : after !== previous
+    const passphraseChanged = wasCorrupt
+      ? passphrase !== undefined || (await this.platform.getSecret(SYNC_PASSPHRASE).catch(() => 'unknown')) !== null
+      : previous === undefined
+        ? moved || passphrase !== undefined
+        : moved ? previous !== null || after !== null : after !== previous
     const credentialsChanged = moved || password !== undefined || passphrase !== undefined
-    if (credentialsChanged) {
-      // A running sync and pending triggers belong to the previous credentials. The epoch changes
-      // before the baselines are suspended, so a stale run cannot rebuild them afterwards.
+    const invalidate = credentialsChanged || urlChanged || wasCorrupt
+    if (invalidate) {
+      // A running sync and pending triggers belong to the previous credentials or directory. The
+      // epoch changes before the baselines are suspended, so a stale run cannot rebuild them afterwards.
       await withKeyAccess(this.platform, async () => { this.epoch++ })
       clearTimeout(this.timer)
-      this.waitIdle = false
-      this.again = false
+      this.timer = undefined
+      this.waitIdle = 'none'
+      this.pending = 'none'
+      this.dirty = false
     }
     if (passphraseChanged) {
       try {
@@ -321,10 +461,19 @@ export class SyncController {
 
     await this.platform.set(SYNC_SETTINGS, JSON.stringify(settings))
     this.settings = settings
+    this.loadState = target ? 'ok' : 'off'
+    this.loading = Promise.resolve()
     this.pausedUntil = 0
-    if (!credentialsChanged && !settings.auto) clearTimeout(this.timer)
-    if (moved) {
+    if (!invalidate && !settings.auto) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+      if (this.pending === 'auto') this.pending = 'none'
+      this.dirty = false
+      if (this.waitIdle === 'auto') this.waitIdle = 'none'
+    }
+    if (moved || urlChanged || wasCorrupt) {
       this.key = null
+      await this.clearStoredKeyStatus()
       this.publish(target ? { state: 'ok' } : { state: 'off' })
     } else {
       this.publish(target ? (this.status.state === 'off' ? { state: 'ok' } : this.status) : { state: 'off' })
@@ -333,7 +482,18 @@ export class SyncController {
     const failed: string[] = []
     const values: [SecretName, string | null | undefined, string][] = [[SYNC_PASSWORD, password, 'WebDAV 密码'], [SYNC_PASSPHRASE, passphrase, '同步密码']]
     for (const [name, value, label] of values) {
-      if (value === undefined && !moved) continue
+      if (value === undefined && !moved && !wasCorrupt) continue
+      if (value === undefined && wasCorrupt && target) {
+        // Recovering from corrupt settings keeps a secret only when it is already bound to this target.
+        try {
+          const raw = await this.platform.getSecret(name)
+          if (raw === null) continue
+          const stored = decodeBound(raw)
+          if (!('legacy' in stored) && stored.target === target && stored.value) continue
+          await this.platform.setSecret(name, null)
+        } catch { /* unreadable or leftover secret is never used for another target */ }
+        continue
+      }
       const stored = target && value ? encodeBound(target, value) : null
       try {
         await this.platform.setSecret(name, stored)
@@ -361,45 +521,81 @@ export class SyncController {
       this.applying = false
       return
     }
+    const autoReady = this.settings.auto && this.configured() && !this.disposed
+    if (changed && autoReady) this.dirty = true
     if (wasBusy) {
-      if (this.waitIdle) {
-        this.waitIdle = false
-        this.later(this.options.idleDelay, true)
-      } else {
-        this.schedule(this.options.idleDelay)
-      }
+      const waiting = this.waitIdle
+      this.waitIdle = 'none'
+      if (waiting === 'manual') this.later(this.options.idleDelay, true)
+      else if (waiting === 'auto' || changed || this.dirty) this.schedule(this.options.idleDelay, this.dirty)
     } else if (changed) {
-      this.schedule(this.options.configDelay)
+      this.schedule(this.options.configDelay, true)
     }
   }
 
   private onVisible = () => {
-    if (document.visibilityState === 'visible') this.schedule(0)
+    if (document.visibilityState === 'visible') this.schedule(0, false)
   }
 
-  /** Automatic trigger: only when auto sync is on and not paused after an error. */
-  private schedule(delay: number) {
+  /**
+   * Automatic trigger: only when auto sync is on. During an error pause, only local edits
+   * (`deferIfPaused`) are deferred until the pause ends; non-edit triggers do not retry a
+   * permanent error.
+   */
+  private schedule(delay: number, deferIfPaused = false) {
     if (!this.settings.auto || !this.configured() || this.disposed) return
-    if (Date.now() < this.pausedUntil) return
+    const remaining = this.pausedUntil - Date.now()
+    if (remaining > 0) {
+      if (!deferIfPaused) return
+      this.later(Math.max(delay, remaining), false)
+      return
+    }
     this.later(delay, false)
   }
 
   private later(delay: number, manual: boolean) {
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => { void this.sync(manual) }, delay)
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      void this.sync(manual)
+    }, delay)
   }
 
   /** Runs a sync now. Manual calls ignore the error pause. */
   async sync(manual = true): Promise<void> {
-    if (!this.configured() || this.disposed) return
-    if (!manual && (!this.settings.auto || Date.now() < this.pausedUntil)) return
-    if (this.running) { this.again = true; return }
-    if (this.engine.getSnapshot().busy) {
-      this.waitIdle = true
-      this.publish({ ...this.idleStatus(), waiting: true })
+    if (this.disposed) return
+    if (this.loadError()) {
+      await this.ready()
+      if (this.disposed) return
+    }
+    if (!this.configured()) return
+    if (!manual) {
+      if (!this.settings.auto) return
+      const remaining = this.pausedUntil - Date.now()
+      if (remaining > 0) {
+        if (this.dirty) this.later(remaining, false)
+        return
+      }
+    }
+    if (this.running) {
+      if (manual) this.pending = 'manual'
+      else if (this.pending === 'none') this.pending = 'auto'
       return
     }
+    if (this.engine.getSnapshot().busy) {
+      if (manual) {
+        this.waitIdle = 'manual'
+        this.publish({ ...this.idleStatus(), waiting: true })
+      } else if (this.waitIdle === 'none') {
+        this.waitIdle = 'auto'
+      }
+      return
+    }
+    clearTimeout(this.timer)
+    this.timer = undefined
     this.running = true
+    this.dirty = false
+    if (this.waitIdle === 'auto') this.waitIdle = 'none'
     const epoch = this.epoch
     const settings = this.settings
     const stale = () => this.disposed || epoch !== this.epoch
@@ -426,14 +622,21 @@ export class SyncController {
       if (stale()) return
       const key = await this.options.keys.status(this.platform).catch(() => null)
       if (stale()) return
-      this.key = key
+      const loc = syncLocation(settings)
+      if (loc) {
+        await withKeyAccess(this.platform, async () => {
+          if (!stale()) await this.platform.set(SYNC_KEY_STATUS_SCOPE, loc)
+        }).catch(() => undefined)
+      }
+      if (stale()) return
+      this.key = key && key.state !== 'idle' ? key : null
       this.pausedUntil = 0
       this.publish({ state: 'ok', at: Date.now() })
     } catch (error) {
       if (stale()) return
       if (this.engine.getSnapshot().busy) {
         // Generation started during the upload; retry once it finishes.
-        this.waitIdle = true
+        this.waitIdle = manual ? 'manual' : 'auto'
         this.publish({ ...previous, state: previous.state === 'error' ? 'error' : 'ok', waiting: true })
       } else {
         this.pausedUntil = Date.now() + this.options.errorPause
@@ -442,13 +645,24 @@ export class SyncController {
     } finally {
       this.running = false
       if (stale() && !this.disposed) {
-        // The target changed or sync was turned off meanwhile; save() already published the new state.
+        // The target or directory changed, or sync was turned off meanwhile; save() already published the new state.
         if (this.status.state === 'syncing') this.publish(this.idleStatus())
-        if (this.settings.auto) this.again = true
+        if (this.settings.auto && this.configured() && this.pending === 'none') this.pending = 'auto'
       }
-      if (this.again && !this.disposed) {
-        this.again = false
-        if (this.status.state !== 'error') this.later(0, true)
+      if (!this.disposed) {
+        const next = this.pending
+        this.pending = 'none'
+        if (next === 'manual' && this.status.state !== 'error') {
+          this.later(0, true)
+        } else if (this.status.state === 'error') {
+          if (this.dirty) this.schedule(0, true)
+        } else if (next === 'auto' || this.dirty) {
+          if (!this.engine.getSnapshot().busy) {
+            this.schedule(next === 'auto' ? 0 : this.options.configDelay, false)
+          } else if (this.waitIdle === 'none') {
+            this.waitIdle = 'auto'
+          }
+        }
       }
     }
   }

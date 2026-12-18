@@ -3,7 +3,7 @@ import type { Engine, Library, Message, Platform, Snapshot, Topic } from '../con
 import { withKeyAccess } from '../keyAccess'
 import { getKeySyncStatus, KEY_SYNC_STATUS_KEY } from '../sync'
 import { checkAddress, pickLibrary, providerNames } from './library'
-import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, syncTarget, type KeyFns, type SyncFn } from './sync'
+import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, syncDirectory, syncTarget, type KeyFns, type SyncFn } from './sync'
 
 function memory(): Platform & { values: Map<string, string>; secrets: Map<string, string> } {
   const values = new Map<string, string>()
@@ -684,6 +684,454 @@ describe('secrets stored by older versions without a target', () => {
     expect(t.platform.secrets.has(SYNC_PASSWORD)).toBe(false)
     expect(t.run).toHaveBeenCalledTimes(1)
     t.ctl.dispose()
+  })
+})
+
+describe('startup settings resilience', () => {
+  it('keeps both saved secrets on a settings read failure, reports a safe error and recovers when readable again', async () => {
+    const t = await setup({ auto: true })
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    const savedSecrets = new Map(t.platform.secrets)
+    const savedSettings = t.platform.values.get(SYNC_SETTINGS)!
+    const baseGet = t.platform.get
+    let failRead = true
+    t.platform.get = async n => {
+      if (n === SYNC_SETTINGS && failRead) throw new Error('SQLITE_BUSY: /fake/private/sprig.db')
+      return baseGet(n)
+    }
+
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.run).not.toHaveBeenCalled()
+    expect(t.ctl.configured()).toBe(false)
+    expect(t.platform.secrets).toEqual(savedSecrets)
+    expect(t.ctl.getStatus().state).toBe('error')
+    expect(t.ctl.getStatus().error).toContain('读取同步设置失败')
+    expect(t.ctl.getStatus().error).not.toContain('SQLITE_BUSY')
+    expect(t.ctl.getStatus().error).not.toContain('/fake/private')
+    expect(await t.ctl.credentials()).toEqual({ password: false, passphrase: false })
+    expect(await t.ctl.keyStatus()).toBeNull()
+
+    // While still unreadable, saving refuses to overwrite settings or delete secrets.
+    await expect(t.ctl.save({ url: '', username: '', auto: false })).rejects.toThrow('无法读取原有同步设置')
+    expect(t.platform.values.get(SYNC_SETTINGS)).toBe(savedSettings)
+    expect(t.platform.secrets).toEqual(savedSecrets)
+
+    // Once storage recovers, ready()/credentials()/sync() restore the saved settings and secrets.
+    failRead = false
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    expect(t.ctl.configured()).toBe(true)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    await t.ctl.sync()
+    expect(t.run).toHaveBeenCalledTimes(1)
+    expect(t.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'u', password: 'pw', passphrase: 'phrase' })
+    t.ctl.dispose()
+  })
+
+  it.each([
+    ['truncated JSON', '{"url":"https://dav.test/'],
+    ['empty string', ''],
+    ['null JSON', 'null'],
+    ['array JSON', '[]'],
+    ['non-string url', JSON.stringify({ url: 42, username: 'u', auto: true })],
+    ['non-string username', JSON.stringify({ url: A.url, username: 1, auto: true })],
+    ['non-boolean auto', JSON.stringify({ url: A.url, username: 'u', auto: 'yes' })],
+    ['insecure http url', JSON.stringify({ url: 'http://evil.test/dav/', username: 'u', auto: true })],
+    ['embedded credentials url', JSON.stringify({ url: 'https://user:secret@dav.test/dav/', username: 'u', auto: true })],
+    ['malformed url', JSON.stringify({ url: 'not-a-url', username: 'u', auto: true })],
+  ])('keeps saved secrets untouched when settings are corrupt (%s)', async (_label, raw) => {
+    const t = await setup({ auto: true })
+    t.platform.values.set(SYNC_SETTINGS, raw)
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'ok', updated: 1, message: '' }))
+    const savedSecrets = new Map(t.platform.secrets)
+
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.run).not.toHaveBeenCalled()
+    expect(t.ctl.configured()).toBe(false)
+    expect(t.platform.secrets).toEqual(savedSecrets)
+    expect(t.ctl.getStatus().state).toBe('error')
+    expect(t.ctl.getStatus().error).toContain('同步设置已损坏')
+    expect(t.ctl.getStatus().error).not.toContain('secret')
+    expect(t.ctl.getStatus().error).not.toContain('evil.test')
+    expect(await t.ctl.credentials()).toEqual({ password: false, passphrase: false })
+    expect(await t.ctl.keyStatus()).toBeNull()
+    t.ctl.dispose()
+  })
+
+  it('recovers from corrupt settings: saving the same target keeps matching secrets, saving another target drops them', async () => {
+    // Recovery path 1: re-entering the original target with blank password/passphrase restores both bound secrets.
+    const t1 = await setup({ auto: false })
+    t1.platform.values.set(SYNC_SETTINGS, '{corrupt')
+    t1.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    await t1.ctl.start()
+    expect(t1.ctl.getStatus().state).toBe('error')
+    await t1.ctl.save({ ...A, auto: false })
+    expect(t1.ctl.getStatus().state).toBe('ok')
+    expect(await t1.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    expect(t1.keys.suspend).toHaveBeenCalledTimes(1)
+    await t1.ctl.sync()
+    expect(t1.run).toHaveBeenCalledTimes(1)
+    expect(t1.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'u', password: 'pw', passphrase: 'phrase' })
+    t1.ctl.dispose()
+
+    // Recovery path 2: saving a different target clears the old bound secrets and never sends them there.
+    const t2 = await setup({ auto: false })
+    t2.platform.values.set(SYNC_SETTINGS, '{corrupt')
+    t2.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    await t2.ctl.start()
+    await t2.ctl.save({ url: 'https://other.test/sprig/', username: 'u', auto: false })
+    expect(t2.platform.secrets.size).toBe(0)
+    expect(await t2.ctl.credentials()).toEqual({ password: false, passphrase: false })
+    await t2.ctl.sync()
+    expect(t2.run.mock.calls[0][1]).toEqual({ url: 'https://other.test/sprig/', username: 'u', password: '' })
+    t2.ctl.dispose()
+
+    // Recovery path 3: saving an empty URL turns sync off cleanly.
+    const t3 = await setup({ auto: false })
+    t3.platform.values.set(SYNC_SETTINGS, '{corrupt')
+    t3.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    await t3.ctl.start()
+    await t3.ctl.save({ url: '', username: '', auto: false })
+    expect(t3.ctl.getStatus().state).toBe('off')
+    expect(t3.platform.secrets.size).toBe(0)
+    t3.ctl.dispose()
+  })
+
+  it('distinguishes a fresh install from explicitly turned-off settings', async () => {
+    // Fresh install (no SYNC_SETTINGS row): off with no error, does not delete secrets or send requests.
+    const fresh = await setup({ auto: true })
+    fresh.platform.values.delete(SYNC_SETTINGS)
+    fresh.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    const kept = new Map(fresh.platform.secrets)
+    await fresh.ctl.start()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fresh.ctl.getStatus().state).toBe('off')
+    expect(fresh.run).not.toHaveBeenCalled()
+    expect(fresh.platform.secrets).toEqual(kept)
+    expect(await fresh.ctl.credentials()).toEqual({ password: false, passphrase: false })
+    expect(await fresh.ctl.keyStatus()).toBeNull()
+    fresh.ctl.dispose()
+
+    // Explicitly turned off ({ url: '' }): off with no error, removes bound secrets and clears key status.
+    const off = await setup({ auto: true })
+    off.platform.values.set(SYNC_SETTINGS, JSON.stringify({ url: '', username: 'u', auto: false }))
+    off.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    off.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'ok', updated: 1, message: '' }))
+    await off.ctl.start()
+    expect(off.ctl.getStatus().state).toBe('off')
+    expect(off.platform.secrets.size).toBe(0)
+    expect(await off.ctl.keyStatus()).toBeNull()
+    off.ctl.dispose()
+  })
+})
+
+describe('error pause and deferred local edits', () => {
+  it('coalesces local edits made during the error pause into one sync once the pause ends', async () => {
+    let fail = true
+    const t = await setup({
+      run: async (_p, _c, l) => {
+        if (fail) throw new Error('temporary network error')
+        return l
+      },
+    })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    expect(t.ctl.getStatus().state).toBe('error')
+
+    // Multiple edits during the 1000ms error pause collapse into one follow-up sync at t=1000ms.
+    fail = false
+    await vi.advanceTimersByTimeAsync(200)
+    t.set({ providers: [provider('p1', 2)] })
+    await vi.advanceTimersByTimeAsync(300)
+    t.set({ providers: [provider('p1', 3), provider('p2', 4)] })
+    await vi.advanceTimersByTimeAsync(499)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    expect(t.applied).toHaveLength(1)
+
+    // Applying the merge does not trigger another sync.
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+
+  it('remembers local edits made while a failing sync is running and syncs once after the error pause', async () => {
+    let rejectRun!: (err: Error) => void
+    let call = 0
+    const t = await setup({
+      run: (_p, _c, l) => {
+        call++
+        if (call === 1) return new Promise<Library>((_res, rej) => { rejectRun = rej })
+        return Promise.resolve(l)
+      },
+    })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    // Edit during the in-flight attempt; let configDelay (100ms) expire so it queues behind the running attempt.
+    t.set({ topics: [topic('during-run', 5)] })
+    await vi.advanceTimersByTimeAsync(150)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    // The in-flight attempt fails; the edit must not be lost and must run once after errorPause (1000ms).
+    rejectRun(new Error('502'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.ctl.getStatus().state).toBe('error')
+    await vi.advanceTimersByTimeAsync(999)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+
+  it('also defers an in-flight local edit when the failing attempt finishes before configDelay elapses', async () => {
+    let rejectRun!: (err: Error) => void
+    let call = 0
+    const t = await setup({
+      run: (_p, _c, l) => {
+        call++
+        if (call === 1) return new Promise<Library>((_res, rej) => { rejectRun = rej })
+        return Promise.resolve(l)
+      },
+    })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.set({ topics: [topic('quick-edit', 5)] })
+    // Fail at t=20ms, before configDelay (100ms) fires.
+    await vi.advanceTimersByTimeAsync(20)
+    rejectRun(new Error('503'))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    t.ctl.dispose()
+  })
+
+  it('does not retry a permanent error after the pause when there are no new local edits', async () => {
+    const t = await setup({ run: async () => { throw new Error('401 未授权') } })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    // No edits: advancing well past errorPause never retries.
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    // An empty busy/idle toggle with no data change does not retry either.
+    t.set({ busy: true })
+    t.set({ busy: false })
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    // One local edit triggers exactly one retry after the pause; if that also fails with no further edits, it stops.
+    t.set({ providers: [provider('p', 2)] })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+
+  it('waits until the engine is idle when a deferred pause-end sync falls during generation', async () => {
+    let fail = true
+    const t = await setup({ run: async (_p, _c, l) => { if (fail) throw new Error('503'); return l } })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    fail = false
+    await vi.advanceTimersByTimeAsync(200)
+    t.set({ providers: [provider('p', 2)] })
+    await vi.advanceTimersByTimeAsync(700)
+    // Engine turns busy before the pause expires at t=1000ms.
+    t.set({ busy: true })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    // Once generation finishes, idleDelay (50ms) runs the single deferred sync.
+    t.set({ busy: false })
+    await vi.advanceTimersByTimeAsync(49)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+
+  it('cancels deferred pause-end syncs when auto sync is turned off, sync is disabled, or controller is disposed', async () => {
+    for (const action of ['auto-off', 'sync-off', 'dispose'] as const) {
+      const t = await setup({ run: async () => { throw new Error('503') } })
+      await t.ctl.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.run).toHaveBeenCalledTimes(1)
+      t.set({ providers: [provider('p', 2)] })
+      await vi.advanceTimersByTimeAsync(200)
+      if (action === 'auto-off') await t.ctl.save({ ...A, auto: false })
+      else if (action === 'sync-off') await t.ctl.save({ ...A, url: '' })
+      else t.ctl.dispose()
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(t.run).toHaveBeenCalledTimes(1)
+      t.ctl.dispose()
+    }
+
+    // Turning auto off while waiting for generation to finish after pause expiry also prevents requests.
+    const busyOff = await setup({ run: async () => { throw new Error('503') } })
+    await busyOff.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    busyOff.set({ providers: [provider('p', 2)] })
+    busyOff.set({ busy: true })
+    await vi.advanceTimersByTimeAsync(1200)
+    await busyOff.ctl.save({ ...A, auto: false })
+    busyOff.set({ busy: false })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(busyOff.run).toHaveBeenCalledTimes(1)
+    busyOff.ctl.dispose()
+  })
+
+  it('does not run an extra deferred sync after a manual sync already succeeded during the pause', async () => {
+    let fail = true
+    const t = await setup({ run: async (_p, _c, l) => { if (fail) throw new Error('503'); return l } })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+
+    fail = false
+    t.set({ providers: [provider('p', 2)] })
+    await vi.advanceTimersByTimeAsync(300)
+    await t.ctl.sync(true)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+})
+
+describe('moving folders on the same origin and account', () => {
+  it('normalizes trailing slash and host case when comparing WebDAV directories', async () => {
+    expect(syncDirectory('https://DAV.TEST:443/a')).toBe('https://dav.test/a/')
+    expect(syncDirectory('https://dav.test/a/')).toBe('https://dav.test/a/')
+    expect(syncDirectory('https://dav.test/b/')).toBe('https://dav.test/b/')
+    expect(syncDirectory('')).toBeNull()
+
+    // Saving an equivalent normalized directory URL does not invalidate an in-flight sync or clear key status.
+    let release!: () => void
+    const t = await setup({
+      auto: false,
+      run: (_p, _c, l) => new Promise(r => { release = () => r(l) }),
+    })
+    t.platform.values.set(SYNC_SETTINGS, JSON.stringify({ url: 'https://dav.test/a/', username: 'u', auto: false }))
+    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'ok', updated: 1, message: '' }))
+    await t.ctl.start()
+    const running = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    await t.ctl.save({ url: 'https://DAV.TEST:443/a', username: 'u', auto: false })
+    expect((await t.ctl.keyStatus())?.state).toBe('ok')
+    release()
+    await running
+    expect(t.applied).toHaveLength(1)
+    t.ctl.dispose()
+  })
+
+  it('keeps both secrets and baselines when moving /a/ to /b/, invalidates in-flight syncs and clears cached and restarted key status', async () => {
+    let release!: () => void
+    const seenCurrent: boolean[] = []
+    const t = await setup({
+      auto: false,
+      run: (p, _c, l, options) => new Promise(r => {
+        release = () => {
+          void withKeyAccess(p, async () => {
+            const ok = options!.current!()
+            seenCurrent.push(ok)
+            if (ok) await p.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'conflict', updated: Date.now(), message: '', conflicts: ['p'] }))
+          }).then(() => r(l))
+        }
+      }),
+    })
+    t.platform.values.set(SYNC_SETTINGS, JSON.stringify({ url: 'https://dav.test/a/', username: 'u', auto: false }))
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'conflict', updated: 1, message: '', conflicts: ['p'] }))
+    await t.ctl.start()
+    expect((await t.ctl.keyStatus())?.state).toBe('conflict')
+
+    const oldRun = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    await t.ctl.save({ url: 'https://dav.test/b/', username: 'u', auto: false })
+    expect(t.keys.suspend).not.toHaveBeenCalled()
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    expect(await t.ctl.keyStatus()).toBeNull()
+
+    release()
+    await oldRun
+    expect(seenCurrent).toEqual([false])
+    expect(t.applied).toHaveLength(0)
+    expect(await t.ctl.keyStatus()).toBeNull()
+
+    // Restarting on /b/ before syncing /b/ must not show /a/'s stored key status again.
+    t.ctl.dispose()
+    const restarted = new SyncController(t.platform, t.engine, t.run, { configDelay: 100, idleDelay: 50, errorPause: 1000, keys: t.keys })
+    await restarted.start()
+    expect(await restarted.keyStatus()).toBeNull()
+    expect(await restarted.credentials()).toEqual({ password: true, passphrase: true })
+
+    // Next sync uses /b/ with the preserved password and passphrase.
+    const nextRun = restarted.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    release()
+    await nextRun
+    expect(t.run.mock.calls[1][1]).toEqual({ url: 'https://dav.test/b/', username: 'u', password: 'pw', passphrase: 'phrase' })
+    restarted.dispose()
+  })
+
+  it('does not trust stored key status when reading its scope fails or mismatches after a partial clear', async () => {
+    const t = await setup({ auto: false })
+    t.platform.values.set(SYNC_SETTINGS, JSON.stringify({ url: 'https://dav.test/a/', username: 'u', auto: false }))
+    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'ok', updated: 1, message: '' }))
+    await t.ctl.start()
+    await t.ctl.sync()
+    expect((await t.ctl.keyStatus())?.state).toBe('ok')
+
+    // Simulate clearing KEY_SYNC_STATUS_KEY failing during folder switch while settings and scope update.
+    const baseSet = t.platform.set
+    t.platform.set = async (n, v) => {
+      if (n === KEY_SYNC_STATUS_KEY) throw new Error('write failed')
+      return baseSet(n, v)
+    }
+    await t.ctl.save({ url: 'https://dav.test/b/', username: 'u', auto: false })
+    t.platform.set = baseSet
+    t.ctl.dispose()
+
+    const restarted = new SyncController(t.platform, t.engine, t.run, { keys: t.keys })
+    await restarted.start()
+    expect(await restarted.keyStatus()).toBeNull()
+    restarted.dispose()
+
+    // Reading the scope key throwing an error must not fall back to trusting a potentially stale status.
+    const failing = new SyncController(t.platform, t.engine, t.run, { keys: t.keys })
+    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'ok', updated: 2, message: '' }))
+    const baseGet = t.platform.get
+    t.platform.get = async n => {
+      if (n === 'sync:keyStatusScope') throw new Error('io error')
+      return baseGet(n)
+    }
+    await failing.start()
+    expect(await failing.keyStatus()).toBeNull()
+    t.platform.get = baseGet
+    failing.dispose()
   })
 })
 
