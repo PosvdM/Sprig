@@ -454,3 +454,61 @@ describe('API Key access', () => {
     expect(ctx.engine.getSnapshot().providers[0].deleted).toBe(true)
   })
 })
+
+describe('tombstones record the version they deleted', () => {
+  const stored = (ctx: Ctx) => JSON.parse(ctx.store.get('library')!) as Library
+
+  it('stores base for deleted providers, assistants, presets, topics and their messages', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('A'))
+    await ctx.engine.send('Q')
+    const s = ctx.engine.getSnapshot()
+    const provider = s.providers[0]
+    const preset = s.presets[0]
+    const topic = current(ctx)
+    const live = s.messages.filter((m) => m.topicId === topic.id)
+    ctx.engine.saveAssistant({ ...s.assistants[0], id: 'a2', name: '第二个' })
+    const a2 = ctx.engine.getSnapshot().assistants.find((a) => a.id === 'a2')!
+
+    // A base passed in by the caller is ignored; the engine uses the row it holds.
+    ctx.engine.saveProvider({ ...provider, deleted: true, base: 1 })
+    ctx.engine.saveAssistant({ ...a2, deleted: true })
+    ctx.engine.savePreset({ ...preset, deleted: true })
+    ctx.engine.deleteTopic(topic.id)
+    await wait()
+    await wait()
+
+    const disk = stored(ctx)
+    const row = <T extends { id: string }>(rows: T[], id: string) => rows.find((r) => r.id === id)!
+    expect(row(disk.providers, provider.id)).toMatchObject({ deleted: true, base: provider.updated })
+    expect(row(disk.assistants, 'a2')).toMatchObject({ deleted: true, base: a2.updated })
+    expect(row(disk.presets, preset.id)).toMatchObject({ deleted: true, base: preset.updated })
+    expect(row(disk.topics, topic.id)).toMatchObject({ deleted: true, base: topic.updated })
+    for (const m of live) expect(row(disk.messages, m.id)).toMatchObject({ deleted: true, base: m.updated })
+    for (const key of ['providers', 'assistants', 'presets', 'topics', 'messages'] as const)
+      for (const r of disk[key]) if (r.deleted) expect(r.updated).toBeGreaterThan(r.base!)
+  })
+
+  it('keeps the known base when a tombstone is deleted again, and live rows carry none', async () => {
+    const ctx = await setup()
+    const preset = ctx.engine.getSnapshot().presets[0]
+    ctx.engine.savePreset({ ...preset, name: '改名', base: 5 })
+    const renamed = ctx.engine.getSnapshot().presets[0]
+    expect(renamed.base).toBeUndefined()
+    ctx.engine.savePreset({ ...renamed, deleted: true })
+    const dead = ctx.engine.getSnapshot().presets[0]
+    expect(dead.base).toBe(renamed.updated)
+    ctx.engine.savePreset({ ...dead, deleted: true, base: 999 })
+    expect(ctx.engine.getSnapshot().presets[0]).toMatchObject({ deleted: true, base: renamed.updated })
+
+    // A message already deleted keeps its base when its topic is deleted later.
+    const t = current(ctx)
+    const s = ctx.engine.getSnapshot()
+    await ctx.engine.applyLibrary({ ...s, messages: [msg({ id: 'old', topicId: t.id, deleted: true, base: 7, updated: 8 })] })
+    ctx.engine.deleteTopic(t.id)
+    await wait()
+    await wait()
+    expect(stored(ctx).messages.find((m) => m.id === 'old')).toMatchObject({ deleted: true, base: 7, updated: 8 })
+    expect(stored(ctx).presets[0]).toMatchObject({ deleted: true, base: renamed.updated })
+  })
+})

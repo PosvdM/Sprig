@@ -1,7 +1,7 @@
 // Public contract shared by the two views, local engine, platform and sync adapters.
 export type Mode = 'chat' | 'gemini'
 export type Theme = 'light' | 'dark' | 'system'
-export type Row = { id: string; updated: number; deleted?: boolean }
+export type Row = { id: string; updated: number; deleted?: boolean; base?: number }
 export type Provider = Row & { name: string; baseUrl: string; models: string[] }
 export type Assistant = Row & { name: string; system: string; providerId: string; model: string; mode: Mode; presetId: string; temperature?: number; maxTokens?: number }
 export type Preset = Row & { name: string; system: string; instruction: string; template: string; readDescription: string; writeDescription: string; textDescription: string; expected: string }

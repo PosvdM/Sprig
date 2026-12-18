@@ -1,5 +1,5 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
-import type { Assistant, Engine, Library, Message, Mode, Platform, Preset, Provider, Snapshot, Topic } from '../contracts'
+import type { Assistant, Engine, Library, Message, Mode, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
 import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, mergeLibrary, newTopicRow, normalize } from './library'
 import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
@@ -98,6 +98,19 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const rows = lib[key] as Library[K][number][]
     const at = rows.findIndex((r) => r.id === row.id)
     ;(lib as any)[key] = at >= 0 ? rows.map((r, i) => (i === at ? row : r)) : [...rows, row]
+  }
+  /**
+   * The row stored for a settings save. A tombstone records in `base` the `updated` of the live row
+   * this device deleted; deleting a tombstone again keeps its base. Live rows carry no base, and a
+   * base passed in by the caller is ignored.
+   */
+  const settingsRow = <K extends 'providers' | 'assistants' | 'presets'>(key: K, value: Library[K][number]): Library[K][number] => {
+    const stored = (lib[key] as Row[]).find((r) => r.id === value.id)
+    const { base: _ignored, ...row } = value
+    const next = { ...row, updated: now() } as Library[K][number]
+    if (!value.deleted || !stored) return next
+    const base = stored.deleted ? stored.base : stored.updated
+    return base === undefined ? next : { ...next, base }
   }
   const patchMessage = (messageId: string, patch: Partial<Message>) => {
     const m = lib.messages.find((r) => r.id === messageId)
@@ -510,8 +523,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (!t) return
       if (busy && activeTopicId === tid) return fail('这个话题正在生成回复，请先停止')
       const stamp = now()
-      upsert('topics', { ...t, deleted: true, updated: stamp })
-      lib.messages = lib.messages.map((m) => (m.topicId === tid && !m.deleted ? { ...m, deleted: true, updated: stamp } : m))
+      upsert('topics', { ...t, deleted: true, base: t.updated, updated: stamp })
+      lib.messages = lib.messages.map((m) => (m.topicId === tid && !m.deleted ? { ...m, deleted: true, base: m.updated, updated: stamp } : m))
       if (topicId === tid) topicId = openTopicFor(assistantId)
       emit()
       save()
@@ -591,14 +604,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     },
     saveAssistant(value) {
       if (value.deleted && busy && find('topics', activeTopicId)?.assistantId === value.id) return fail('这个助手正在生成回复，请先停止')
-      upsert('assistants', { ...value, updated: now() })
+      upsert('assistants', settingsRow('assistants', value))
       fixSelection()
       emit()
       save()
     },
     saveProvider(value) {
       const before = find('providers', value.id)
-      upsert('providers', { ...value, updated: now() })
+      upsert('providers', settingsRow('providers', value))
       emit()
       save()
       // A key is bound to the origin it was entered for; a new origin or a deleted provider drops it.
@@ -608,7 +621,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       }
     },
     savePreset(value) {
-      upsert('presets', { ...value, updated: now() })
+      upsert('presets', settingsRow('presets', value))
       emit()
       save()
     },
