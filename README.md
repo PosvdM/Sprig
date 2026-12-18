@@ -1,6 +1,6 @@
 # Sprig
 
-Sprig 是一个轻量的中文 LLM 聊天客户端，连接 OpenAI 兼容的接口，供个人在 Windows、Android 和 iPhone/iPad 上使用。数据保存在本机，可以通过自己的 WebDAV 在设备之间同步。
+Sprig 是一个轻量的中文 LLM 聊天客户端，连接 OpenAI 兼容的接口，可构建 Windows、macOS、Android 和 iOS/iPadOS 版本。数据保存在本机，可以通过自己的 WebDAV 在设备之间同步。
 
 ## 主要功能
 
@@ -14,12 +14,22 @@ Sprig 是一个轻量的中文 LLM 聊天客户端，连接 OpenAI 兼容的接�
 
 ## 安装
 
-目前提供 Windows 版，桌面端每个应用标识只运行一个实例（再次启动会退出新进程并唤起已有窗口）。构建产物有两种：
+### Windows x64
+
+Windows 版有两种构建产物，均未签名。
 
 - `Sprig_<版本>_x64-setup.exe`：NSIS 安装包，安装到当前用户，不需要管理员权限。若系统未安装 WebView2 运行时，安装程序会自动下载安装。
 - `sprig.exe`：免安装的单文件程序，需要系统已有 WebView2 运行时（Windows 10/11 通常已自带）。
 
-Android 和 iOS 版本暂未打包，见[当前限制](#当前限制)。
+### Android、iPhone、iPad 和 Mac
+
+这些平台可通过 [GitHub Actions 手动构建](docs/packaging.md#运行和下载)。下载后先核对随包提供的 SHA-256 校验文件。
+
+- Android ARM64 的 APK 未签名。安装前需[在本地签名](docs/mobile.md#生成-apk)，更新时请使用同一把密钥。
+- iPhone 和 iPad 共用一个未签名 IPA。可用自己的 Apple ID 通过 Sideloadly 或 AltStore 签名安装。
+- Apple Silicon Mac 使用 DMG。把 `Sprig.app` 拖入“应用程序”。应用采用 ad-hoc 签名，未经公证。从浏览器下载后，macOS 默认会阻止首次打开。核实来源后，可[在系统设置中允许打开](docs/packaging.md#apple-silicon-dmg)。
+
+桌面版再次启动时会唤起已有窗口。
 
 ## 配置
 
@@ -41,16 +51,16 @@ Android 和 iOS 版本暂未打包，见[当前限制](#当前限制)。
 
 ## 当前限制
 
-- Windows 版已在实际的 WebView2 窗口中完成功能与单实例测试（工作站锁屏时不校验窗口回到前台）。安装包已能构建，安装和卸载步骤尚未在干净系统上测试。
-- Android 和 iOS 的秘密存储已实现，只通过 Rust 类型检查，尚未用目标 SDK 链接、出包或在真机上运行。macOS 未测试。
+- Windows 版在隔离的 WebView2 测试环境中通过了聊天、重启、凭据和单实例检查。[单实例测试](src-tauri/README.md#原生窗口测试)在工作站锁屏时不检查窗口能否回到前台。正式安装包尚未在干净系统上测试安装和卸载。
+- Android、iOS 和 macOS 均已完成[构建与产物检查](docs/packaging.md#验证状态)，尚未在真机上验证安装和运行。
 - 本机聊天记录读取失败或无法识别时，应用会停止启动并保留原文件，避免空库覆盖已有数据。
 - 同步的普通数据在 WebDAV 上为明文，且需先在服务端创建目标目录。两台设备离线同时修改同一条服务商、助手、预设或话题元数据时，按较新的修改时间保留一份；冲突恢复规则和细节见 [`docs/app.md`](docs/app.md#数据合并与冲突恢复)。
 - 不支持 IPv6 回环地址（`http://[::1]`）。
-- 没有自动更新和代码签名。
+- 应用不支持自动更新。
 
 ## 开发
 
-需要 Node 24、npm，构建桌面版还需要 Rust 和 Visual Studio 2022 Build Tools（MSVC）。
+前端开发需要 Node 24 和 npm。构建 Windows 版还需要 Rust 和 Visual Studio 2022 Build Tools（MSVC）。
 
 ```sh
 npm ci                      # 安装锁定的依赖
@@ -60,7 +70,7 @@ npm test                    # Vitest 单元测试（src/**/*.test.ts）
 node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs tests/e2e/provider-keys.test.mjs tests/e2e/sync-settings.test.mjs  # 浏览器端到端测试，不属于 npm test
 ```
 
-桌面版在 Git Bash 中构建：
+在 Windows 上使用 Git Bash 构建桌面版。
 
 ```sh
 source scripts/native-env.sh                     # 使用项目内的 Rust 工具链

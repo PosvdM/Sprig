@@ -4,19 +4,23 @@
 
 ## 验证状态
 
-这个流程没有在 GitHub 上运行过，也没有用它出过包。目前只做了本地检查：
+2026-12-18 在公开仓库的标准 runner 上为三个平台成功出包，下载的产物与校验文件一致。Android [首次构建](https://github.com/PosvdM/Sprig/actions/runs/50328766057)因找不到 `platforms;android-37` 失败，改用 `platforms;android-37.0` 后[重跑通过](https://github.com/PosvdM/Sprig/actions/runs/50331005718)。下表列出成功的构建。
 
-| 检查 | 结果 |
-| --- | --- |
-| actionlint 1.7.12，同时用 shellcheck 0.12.0 检查各步骤的脚本 | 无报错 |
-| 对每个 `run` 脚本执行 `bash -n`，以及 shellcheck `-S style` | 无报错 |
-| 用桩命令代替 Tauri CLI、Xcode、Android SDK、`codesign`、`hdiutil` 等工具，按步骤执行三个平台的脚本 | 正确产物通过核对，暂存目录只有产物和校验文件，校验文件可用 `sha256sum -c` 验证；缺少产物、文件名不符、多出文件、多出 ABI 或架构、已签名、设备族不含 iPad、签名不是 ad-hoc、NDK 低于 28 时，流程在对应步骤失败 |
+| 平台 | 提交 | 用时 | 运行环境 | 下载后核对 |
+| --- | --- | --- | --- | --- |
+| `android-apk` | `ed740bf` | 约 6 分钟 | `ubuntu-24.04` 镜像 20261129.29.1、JDK 17、NDK 30.0.16248370、预装的 `android-37.0`、AGP 9.5.2、rustc 1.100.1 | 只含 `arm64-v8a` 的 `libsprig_lib.so`，该库为 AArch64，LOAD 段按 16 KB 对齐；包名 `com.posvdm.sprig`，`minSdkVersion` 24，`targetSdkVersion` 37；没有 v1 签名文件，也没有 APK Signing Block |
+| `ios-ipa` | `6d3d476` | 约 6 分钟 | `macos-15-arm64` 镜像 20261215.0602.1、Xcode 16.4、iPhoneOS 18.5 SDK、rustc 1.100.1；XcodeGen 和 `libimobiledevice` 未预装，由流程用 Homebrew 安装 | `DTPlatformName` 为 `iphoneos`，`UIDeviceFamily` 为 `[1,2]`，`MinimumOSVersion` 为 15.0；可执行文件只含 `arm64`，没有代码签名加载命令，`.app` 中没有 `_CodeSignature` 和 `embedded.mobileprovision` |
+| `macos-dmg` | `6d3d476` | 约 6 分钟 | 同 `ios-ipa` | HFS+ 卷内 `Sprig.app` 的可执行文件只含 `arm64`，CodeDirectory 带 adhoc 和 hardened runtime 标志，不含证书；DMG 本身没有签名。构建日志显示 Tauri 以身份 `-` 签名 `.app` 并跳过公证，核对步骤中 `codesign --verify --strict` 通过 |
 
-模拟测试只检查流程自身的脚本和步骤之间的衔接，不能代替实际构建。runner 镜像中的工具版本、Tauri CLI 生成的工程和 Xcode、Gradle 的实际行为，要在第一次运行时确认。
+下载后的核对在 Windows 上完成：用 `sha256sum -c` 核对校验文件，离线解析 `AndroidManifest.xml`、`Info.plist`、ELF 和 Mach-O 头部以及代码签名数据。DMG 没有挂载，按卷内容找到可执行文件。产物没有在设备上安装或运行过；安装前要做的签名和 Gatekeeper 处理见下文各平台小节。
+
+调整 SDK Platform 包名后，重新运行 actionlint 1.7.12 和 shellcheck 未发现错误。另用模拟的 SDK 目录和 `sdkmanager` 检查了安装步骤的六种情况。
+
+调整前还用桩命令代替 Tauri CLI、Xcode、Android SDK、`codesign`、`hdiutil` 等工具按步骤执行了三个平台的脚本。缺少产物、文件名不符、多出文件、多出 ABI 或架构、已签名、设备族不含 iPad、签名不是 ad-hoc、NDK 低于 28 时，流程在对应步骤失败。
 
 ## 费用
 
-在私有仓库运行会消耗账户的 Actions 分钟额度，artifact 占用存储额度。macOS runner 的分钟单价高于 Linux runner，iOS 和 macOS 每次从头编译 Rust，耗时较长。超出免费额度后是扣费还是停止运行，取决于账户的预算和支出上限设置，运行前在仓库所有者的 Billing 页面确认，计费规则以 [GitHub 的说明](https://docs.github.com/en/billing/concepts/product-billing/github-actions) 为准。公开仓库使用标准 runner 不计费。
+在私有仓库运行会消耗账户的 Actions 分钟额度，artifact 占用存储额度。macOS runner 的分钟单价高于 Linux runner。三个平台都不使用缓存，每次从头编译 Rust，2026-12-18 的运行各用约 6 分钟。超出免费额度后是扣费还是停止运行，取决于账户的预算和支出上限设置，运行前在仓库所有者的 Billing 页面确认，计费规则以 [GitHub 的说明](https://docs.github.com/en/billing/concepts/product-billing/github-actions) 为准。公开仓库使用标准 runner 不计费。
 
 ## 运行和下载
 
@@ -44,7 +48,8 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 
 - JDK 用 runner 预装的 JDK 17（`JAVA_HOME_17_X64`），Android SDK 用预装的 `ANDROID_HOME`，NDK 用 `ANDROID_NDK_LATEST_HOME`，版本低于 28 时失败。
 - Rust 只安装 `aarch64-linux-android` 目标，`tauri android init` 带 `--skip-targets-install`，不安装其他三个 Android 目标。
-- `src-tauri/gen/android/` 不在仓库中，每次运行由 `npx tauri android init --ci` 生成。之后读取生成的 `app/build.gradle.kts` 中的 `compileSdk`（`@tauri-apps/cli` 2.13.1 的模板为 37），对应的 SDK Platform 未预装时用 `sdkmanager` 安装。
+- `src-tauri/gen/android/` 不在仓库中，每次运行由 `npx tauri android init --ci` 生成。之后读取生成的 `app/build.gradle.kts` 中的 `compileSdk`（`@tauri-apps/cli` 2.13.1 的模板为 37，使用 AGP 9.5.2），对应的 SDK Platform 未预装时用 `sdkmanager` 安装。
+- API 37 起 SDK Platform 的包名带次版本号，没有 `platforms;android-37`，AGP 把整数 `compileSdk = 37` 对应到 `platforms;android-37.0`。因此 `compileSdk` 为 37 或更高时安装 `platforms;android-<N>.0`，36 及以下安装 `platforms;android-<N>`。`compileSdk` 不是整数赋值（如 `release(37) { minorApiLevel = 1 }`）时，该步骤失败，需要同步修改。本次仅实测了 API 37，`ubuntu-24.04` 镜像 20261129.29.1 已预装 `android-37.0`。升级 `compileSdk` 时需核对 SDK 仓库的实际包名。
 - 出包命令为 `npx tauri android build --ci --apk --target aarch64`。release 构建类型没有签名配置，产物是 `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk`。
 - 核对条件：该目录下只有这一个 APK；APK 内只有 `arm64-v8a` 一种 ABI，且包含 `lib/arm64-v8a/libsprig_lib.so`；`META-INF/` 下没有 v1 签名文件，`apksigner verify` 不通过。
 
@@ -67,7 +72,7 @@ IPA 下载后在 Windows 上用 Sideloadly、AltStore 等工具以自己的 Appl
 - GitHub Actions 设置了 `CI=true`，Tauri 调用 `bundle_dmg.sh` 时加 `--skip-jenkins`，不通过 Finder 设置 DMG 窗口布局，因此不需要图形界面的自动化权限。
 - 产物为 `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Sprig_<版本>_aarch64.dmg`。核对条件：该目录下只有这一个 DMG；挂载后 `Sprig.app` 通过 `codesign --verify --strict`，签名类型为 `adhoc`，可执行文件只含 `arm64`。
 
-DMG 未公证，从浏览器下载后 Gatekeeper 会阻止打开。把 `Sprig.app` 拖进“应用程序”后，在“系统设置 > 隐私与安全性”中选择仍要打开，或执行 `xattr -dr com.apple.quarantine /Applications/Sprig.app`。ad-hoc 签名每次构建都不同，更新后第一次读取秘密时，系统可能询问是否允许访问钥匙串条目。
+应用未公证，从浏览器下载后 Gatekeeper 默认会阻止首次打开。先核实下载来源和校验值，把 `Sprig.app` 拖进“应用程序”并尝试打开。如果系统拦截了应用，可在“系统设置 > 隐私与安全性”中选择“仍要打开”。ad-hoc 签名每次构建都不同，更新后第一次读取秘密时，系统可能询问是否允许访问钥匙串条目。
 
 ## 安全约束
 
@@ -81,5 +86,5 @@ DMG 未公证，从浏览器下载后 Gatekeeper 会阻止打开。把 `Sprig.ap
 
 ## 修改约定
 
-- 修改 `productName`、`version`、`Cargo.toml` 中的库名 `sprig_lib`，或升级 `@tauri-apps/cli` 后，检查核对步骤中的产物路径和文件名。目前的路径按 `@tauri-apps/cli` 2.13.1 的源码核对过。
+- 修改 `productName`、`version`、`Cargo.toml` 中的库名 `sprig_lib`，或升级 `@tauri-apps/cli` 后，检查核对步骤中的产物路径和文件名。目前的路径与 `@tauri-apps/cli` 2.13.1 的源码和实际运行时生成的路径一致。
 - runner 标签固定为 `ubuntu-24.04` 和 `macos-15`。GitHub 停用这些镜像时改用新的标签，并重新确认 JDK、NDK、Xcode 的环境变量和版本。

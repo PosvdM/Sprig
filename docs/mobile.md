@@ -41,7 +41,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 ## 已验证的范围
 
-本仓库的开发机是 Windows，没有安装 Android SDK、NDK、JDK，也没有 macOS 和 Xcode，因此只做了单元测试和 Rust 类型检查，没有出过 APK 或 IPA，也没有在设备上运行过。
+本仓库的开发机是 Windows，没有安装 Android SDK、NDK、JDK，也没有 macOS 和 Xcode，本机只做了单元测试和 Rust 类型检查。未签名的 ARM64 APK 和 IPA 已用 GitHub Actions 出过包，结果见 [`packaging.md` 的“验证状态”](packaging.md#验证状态)，但没有在设备上安装或运行过。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -51,7 +51,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 没有 NDK 和 Xcode 时，整包检查用 zig 代替 C 编译器：把 `CC_<目标>`、`CXX_<目标>`、`AR_<目标>` 指向包装脚本，脚本去掉 `--target` 参数后调用 `zig cc`、`zig c++` 和 `zig ar`，Android 用 `-target aarch64-linux-musl`，iOS 用 `-target aarch64-macos`。iOS 还要设置 `CRATE_CC_NO_DEFAULTS=1`，并把 `SDKROOT` 指向任意空目录，否则 `cc` 会调用 `xcrun` 查找 iOS SDK。zig 只是临时代替 NDK 和 Xcode 的 C 编译器，编译出的 C 目标文件不能链接或出包。这项检查只确认 Rust 代码能针对两个平台通过类型检查，不能代替出包和真机验证。`tauri::generate_context!` 要求 `dist/` 存在，检查前先执行 `npm run build`。
 
-以下事项仍需出包后在真机上确认：
+以下事项仍需在真机上确认：
 
 - Android：JNI 调用的类名和方法签名、Keystore 密钥生成、加解密和 `noBackupFilesDir` 读写。可在真机上填写 API Key、退出应用后重新打开，确认 Key 仍在；再清除应用数据，确认 Key 消失且应用不报错。
 - iOS：钥匙串读写，以及重新签名后读不到旧条目时的表现。
@@ -60,7 +60,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 需要在 Windows 上安装以下工具。它们都要接受 Android SDK 的许可协议，由开发者本人安装和同意：
 
-- Android Studio，或 Android SDK Command-line Tools。用 SDK Manager 安装 Platform（版本与 `tauri android init` 生成工程的 `compileSdk` 一致）、Platform-Tools、Build-Tools、NDK（Side by side，28 或更高，满足 16 KB 页大小要求）。
+- Android Studio，或 Android SDK Command-line Tools。用 SDK Manager 安装 Platform（版本与 `tauri android init` 生成工程的 `compileSdk` 一致；`compileSdk = 37` 对应 `Android SDK Platform 37.0`，包名 `platforms;android-37.0`）、Platform-Tools、Build-Tools、NDK（Side by side，28 或更高，满足 16 KB 页大小要求）。
 - JDK 17 或更高。Android Studio 自带的 `jbr` 可直接使用。
 - Rust 的 Android 目标：`rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`。只给真机出包时 `aarch64-linux-android` 就够了。
 
