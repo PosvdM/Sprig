@@ -1,11 +1,16 @@
 import type { Dav, Engine, Library, Platform, Row, Snapshot } from '../contracts'
-import type { KeySyncState } from '../sync'
+import type { KeySyncStatus } from '../sync'
 import { checkAddress, originOf, pickLibrary } from './library'
 
 export type SyncSettings = { url: string; username: string; auto: boolean }
 export type SyncStatus = { state: 'off' | 'syncing' | 'ok' | 'error'; error?: string; at?: number; waiting?: boolean }
 export type SyncFn = (platform: Platform, config: Dav, library: Library) => Promise<Library>
-export type SyncOptions = { configDelay: number; idleDelay: number; errorPause: number; disabled: boolean }
+/** The parts of the sync module the controller uses besides `SyncFn`. */
+export type KeyFns = {
+  status(platform: Platform): Promise<KeySyncStatus>
+  suspend(platform: Platform): Promise<void>
+}
+export type SyncOptions = { configDelay: number; idleDelay: number; errorPause: number; disabled: boolean; keys: KeyFns }
 /** Which of the two sync secrets this device holds for the saved sync target. */
 export type SyncCredentials = { password: boolean; passphrase: boolean }
 
@@ -16,10 +21,13 @@ export const SYNC_PASSWORD = 'sync:password'
 export const SYNC_PASSPHRASE = 'sync:passphrase'
 type SecretName = typeof SYNC_PASSWORD | typeof SYNC_PASSPHRASE
 const SECRET_NAMES: SecretName[] = [SYNC_PASSWORD, SYNC_PASSPHRASE]
-// Same name as KEY_SYNC_STATUS_KEY in src/sync/secrets.ts; kept here so the controller does not load the sync module eagerly.
-const KEY_STATUS = 'sync:keyStatus'
+// Loaded on first use, so the sync module stays out of the startup chunk.
+const lazyKeys: KeyFns = {
+  status: async platform => (await import('../sync')).getKeySyncStatus(platform),
+  suspend: async platform => (await import('../sync')).suspendKeyBaselines(platform),
+}
 
-const defaults: SyncOptions = { configDelay: 3000, idleDelay: 1500, errorPause: 60000, disabled: false }
+const defaults: SyncOptions = { configDelay: 3000, idleDelay: 1500, errorPause: 60000, disabled: false, keys: lazyKeys }
 
 /**
  * The server account the sync secrets belong to: WebDAV origin plus user name, or null when
@@ -93,8 +101,9 @@ function describe(error: unknown) {
  * - The snapshot change caused by `applyLibrary` itself is not a local edit, so a sync never
  *   schedules another sync.
  * - After an error, automatic triggers pause for `errorPause` ms; manual sync still runs.
- * - Changing the sync target (see `syncTarget`) or turning sync off makes a running sync stale:
- *   its result is dropped and it never reads the secrets saved for the new target.
+ * - Changing the sync target (see `syncTarget`), a password, or turning sync off makes a running
+ *   sync stale: it never reads the secrets saved afterwards, and its library and API Key results
+ *   are neither applied nor shown.
  */
 export class SyncController {
   private status: SyncStatus = { state: 'off' }
@@ -113,6 +122,8 @@ export class SyncController {
   private started = false
   private epoch = 0
   private loading: Promise<void> | undefined
+  // Key status of the last sync of the current target; null after the target changed, undefined until read.
+  private key: KeySyncStatus | null | undefined
   private saving: Promise<unknown> = Promise.resolve()
   private cleanups: (() => void)[] = []
 
@@ -192,11 +203,15 @@ export class SyncController {
     this.cleanups = []
   }
 
-  /** Result of the API Key part of the last sync, stored by the sync module on this device. */
-  async keyStatus(): Promise<KeySyncState> {
-    if (this.options.disabled) return 'idle'
-    const { getKeySyncStatus } = await import('../sync')
-    return (await getKeySyncStatus(this.platform)).state
+  /**
+   * Result of the API Key part of the last sync of the saved target, or null when there is none.
+   * Before the first sync in this session it is the status the sync module stored on this device.
+   */
+  async keyStatus(): Promise<KeySyncStatus | null> {
+    if (this.options.disabled) return null
+    if (this.key !== undefined) return this.key
+    const stored = await this.options.keys.status(this.platform)
+    return this.key === undefined ? stored : this.key
   }
 
   /** Reads a secret only if it was saved for `target`. */
@@ -224,7 +239,13 @@ export class SyncController {
    * stays the same. Changing the target or turning sync off clears every secret not given
    * here, so the old password and passphrase never reach the new server.
    *
-   * The settings are written first. If a secret write then fails, the settings stay saved and
+   * When the sync passphrase in effect changes (cleared, replaced, entered again, or cleared with
+   * the target), the API Key sync baselines are suspended first, before anything is written: a key
+   * typed in while no passphrase was in effect is then never uploaded as a one-sided rotation,
+   * even if no sync runs before the passphrase returns. If suspending fails, nothing is saved.
+   * Toggling auto sync or saving the same passphrase again leaves the baselines alone.
+   *
+   * The settings are written next. If a secret write then fails, the settings stay saved and
    * the error is thrown; the target check still keeps an old secret away from the new target.
    */
   save(next: SyncSettings, password?: string | null, passphrase?: string | null): Promise<void> {
@@ -244,18 +265,36 @@ export class SyncController {
     const before = syncTarget(this.settings)
     const target = syncTarget(settings)
     const moved = before !== target
+
+    let previous: string | null | undefined
+    try { previous = await this.readBound(SYNC_PASSPHRASE, before) } catch { previous = undefined }
+    const after = !target ? null : passphrase === undefined ? (moved ? null : previous) : passphrase || null
+    // An unreadable stored passphrase counts as changed whenever this save could change it.
+    const passphraseChanged = previous === undefined ? moved || passphrase !== undefined : moved ? previous !== null || after !== null : after !== previous
+    if (passphraseChanged) {
+      try {
+        await this.options.keys.suspend(this.platform)
+      } catch {
+        throw new Error('同步设置没有保存：无法更新 API Key 的同步记录，请重试')
+      }
+    }
+
     await this.platform.set(SYNC_SETTINGS, JSON.stringify(settings))
     this.settings = settings
     this.pausedUntil = 0
-    if (moved) {
-      // Drop a running sync and every pending trigger made for the previous target.
+    if (moved || password !== undefined || passphrase !== undefined) {
+      // A running sync and pending triggers belong to the previous credentials.
       this.epoch++
       clearTimeout(this.timer)
       this.waitIdle = false
       this.again = false
+    } else if (!settings.auto) {
+      clearTimeout(this.timer)
+    }
+    if (moved) {
+      this.key = null
       this.publish(target ? { state: 'ok' } : { state: 'off' })
     } else {
-      if (!settings.auto) clearTimeout(this.timer)
       this.publish(target ? (this.status.state === 'off' ? { state: 'ok' } : this.status) : { state: 'off' })
     }
 
@@ -271,6 +310,8 @@ export class SyncController {
         if (value !== undefined) failed.push(label)
       }
     }
+    // Auto sync picks up the new settings; local edits whose trigger was dropped above are included.
+    this.schedule(this.options.configDelay)
     if (failed.length) throw new Error(`同步设置已保存，但${failed.join('和')}没有保存，请重新填写`)
   }
 
@@ -316,22 +357,6 @@ export class SyncController {
     this.timer = setTimeout(() => { void this.sync(manual) }, delay)
   }
 
-  /**
-   * The library part of `syncDav` finishes before the API Key part. When only the API Key part
-   * failed (the sync module stored an error key status during this run), the library is synced
-   * again without the passphrase and the key status of the failed run is kept, so a broken
-   * secrets file never blocks the other data.
-   */
-  private async keyFailure(since: number): Promise<string | null> {
-    try {
-      const raw = await this.platform.get(KEY_STATUS)
-      const parsed = raw ? JSON.parse(raw) as { state?: unknown; updated?: unknown } : null
-      return parsed && parsed.state === 'error' && typeof parsed.updated === 'number' && parsed.updated >= since ? raw : null
-    } catch {
-      return null
-    }
-  }
-
   /** Runs a sync now. Manual calls ignore the error pause. */
   async sync(manual = true): Promise<void> {
     if (!this.configured() || this.disposed) return
@@ -347,7 +372,6 @@ export class SyncController {
     const settings = this.settings
     const stale = () => this.disposed || epoch !== this.epoch
     const previous = this.status
-    const startedAt = Date.now()
     this.publish({ state: 'syncing', at: previous.at })
     try {
       const target = syncTarget(settings)
@@ -355,15 +379,8 @@ export class SyncController {
       const passphrase = await this.readBound(SYNC_PASSPHRASE, target)
       if (stale()) return
       const config: Dav = { url: settings.url, username: settings.username, password, ...(passphrase ? { passphrase } : {}) }
-      let merged: Library
-      try {
-        merged = await this.run(this.platform, config, pickLibrary(this.engine.getSnapshot()))
-      } catch (error) {
-        const keyError = passphrase && !stale() ? await this.keyFailure(startedAt) : null
-        if (!keyError) throw error
-        merged = await this.run(this.platform, { url: config.url, username: config.username, password }, pickLibrary(this.engine.getSnapshot()))
-        await this.platform.set(KEY_STATUS, keyError).catch(() => undefined)
-      }
+      // syncDav throws only for the library part; the API Key part reports through its key status.
+      const merged = await this.run(this.platform, config, pickLibrary(this.engine.getSnapshot()))
       if (stale()) return
       this.applying = true
       try {
@@ -372,6 +389,9 @@ export class SyncController {
         this.applying = false
       }
       if (stale()) return
+      const key = await this.options.keys.status(this.platform).catch(() => null)
+      if (stale()) return
+      this.key = key
       this.pausedUntil = 0
       this.publish({ state: 'ok', at: Date.now() })
     } catch (error) {

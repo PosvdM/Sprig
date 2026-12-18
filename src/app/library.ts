@@ -1,4 +1,4 @@
-import type { Library, Row } from '../contracts'
+import type { Library, Provider, Row } from '../contracts'
 
 // Copies only the five synced Library fields, dropping Snapshot-only state such as
 // assistantId, topicId, busy and error.
@@ -9,6 +9,11 @@ export function pickLibrary(source: Library): Library {
 
 export function live<T extends Row>(rows: T[]): T[] {
   return rows.filter(row => !row.deleted)
+}
+
+/** Names of the live providers among `ids`. Unknown ids and unnamed providers are left out, so no id reaches the screen. */
+export function providerNames(ids: string[] | undefined, providers: Provider[]): string[] {
+  return (ids ?? []).map(id => providers.find(p => p.id === id && !p.deleted)?.name.trim()).filter((name): name is string => !!name)
 }
 
 export function uid() {

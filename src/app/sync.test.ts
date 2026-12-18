@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Engine, Library, Message, Platform, Snapshot, Topic } from '../contracts'
-import { KEY_SYNC_STATUS_KEY } from '../sync'
-import { checkAddress, pickLibrary } from './library'
-import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, type SyncFn } from './sync'
+import { getKeySyncStatus, KEY_SYNC_STATUS_KEY } from '../sync'
+import { checkAddress, pickLibrary, providerNames } from './library'
+import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, type KeyFns, type SyncFn } from './sync'
 
 function memory(): Platform & { values: Map<string, string>; secrets: Map<string, string> } {
   const values = new Map<string, string>()
@@ -44,8 +44,14 @@ async function setup(opts: { auto?: boolean; run?: SyncFn } = {}) {
   platform.secrets.set(SYNC_PASSWORD, 'pw')
   const e = fakeEngine()
   const run = vi.fn(opts.run ?? (async (_p, _c, l) => l))
-  const ctl = new SyncController(platform, e.engine, run, { configDelay: 100, idleDelay: 50, errorPause: 1000 })
-  return { platform, ...e, run, ctl }
+  // Records the passphrase stored when baselines are suspended, to check the call comes before any write.
+  const suspendedWith: (string | null)[] = []
+  const keys = {
+    status: vi.fn<KeyFns['status']>(p => getKeySyncStatus(p)),
+    suspend: vi.fn<KeyFns['suspend']>(async () => { suspendedWith.push(platform.secrets.get(SYNC_PASSPHRASE) ?? null) }),
+  }
+  const ctl = new SyncController(platform, e.engine, run, { configDelay: 100, idleDelay: 50, errorPause: 1000, keys })
+  return { platform, ...e, run, ctl, keys, suspendedWith }
 }
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -416,31 +422,152 @@ describe('automatic sync triggers', () => {
   })
 })
 
-describe('API Key failures', () => {
-  it('applies the library when only the API Key part failed and keeps the key error', async () => {
+describe('sync results', () => {
+  it('runs the library sync once when only the API Key part failed and shows the key error', async () => {
     const t = await setup({ auto: false })
     t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
-    const keyError = JSON.stringify({ state: 'error', updated: Date.now(), message: 'bad secrets file' })
-    t.run.mockImplementationOnce(async (p: Platform) => { await p.set(KEY_SYNC_STATUS_KEY, keyError); throw new Error('bad secrets file') })
-    t.run.mockImplementationOnce(async (p: Platform, _c: unknown, l: Library) => { await p.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'skipped', updated: Date.now(), message: '' })); return l })
-    await t.ctl.start()
-    await t.ctl.sync()
-    expect(t.run).toHaveBeenCalledTimes(2)
-    expect(t.run.mock.calls[1][1]).not.toHaveProperty('passphrase')
-    expect(t.applied).toHaveLength(1)
-    expect(t.ctl.getStatus().state).toBe('ok')
-    expect(await t.ctl.keyStatus()).toBe('error')
-    t.ctl.dispose()
-  })
-
-  it('a library failure is reported without a second attempt', async () => {
-    const t = await setup({ auto: false, run: async () => { throw new Error('503') } })
-    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
-    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'error', updated: 0, message: 'old' }))
+    t.run.mockImplementation(async (p: Platform, _c: unknown, l: Library) => {
+      await p.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'error', updated: Date.now(), message: 'bad secrets file' }))
+      return l
+    })
     await t.ctl.start()
     await t.ctl.sync()
     expect(t.run).toHaveBeenCalledTimes(1)
+    expect(t.run.mock.calls[0][1]).toMatchObject({ passphrase: 'phrase' })
+    expect(t.applied).toHaveLength(1)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    expect((await t.ctl.keyStatus())?.state).toBe('error')
+    t.ctl.dispose()
+  })
+
+  it('reports a library failure as the sync error without retrying or applying', async () => {
+    const t = await setup({ auto: false, run: async () => { throw new Error('503') } })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'ok', updated: 1, message: '' }))
+    await t.ctl.start()
+    await t.ctl.sync()
+    expect(t.run).toHaveBeenCalledTimes(1)
+    expect(t.applied).toHaveLength(0)
     expect(t.ctl.getStatus()).toMatchObject({ state: 'error', error: '503' })
+    expect((await t.ctl.keyStatus())?.state).toBe('ok')
+    t.ctl.dispose()
+  })
+
+  it('does not show the key status a stale run of the previous target wrote', async () => {
+    let release!: () => void
+    const t = await setup({ auto: false })
+    t.run.mockImplementation((p: Platform, _c: unknown, l: Library) => new Promise(r => {
+      release = () => { void p.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'conflict', updated: Date.now(), message: '', conflicts: ['p'] })).then(() => r(l)) }
+    }))
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    await t.ctl.save({ ...A, username: 'v', auto: false }, 'pv')
+    release(); await first
+    expect(await t.ctl.keyStatus()).toBeNull()
+    expect(t.applied).toHaveLength(0)
+    t.ctl.dispose()
+  })
+})
+
+describe('suspending API Key baselines on passphrase changes', () => {
+  async function withPassphrase() {
+    const t = await setup({ auto: false })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    await t.ctl.start()
+    return t
+  }
+
+  it.each([
+    ['clearing the passphrase', { passphrase: null }],
+    ['replacing the passphrase', { passphrase: 'other' }],
+    ['moving to another origin', { url: 'https://b.test/' }],
+    ['changing the user name', { username: 'v' }],
+    ['turning sync off', { url: '' }],
+  ] as const)('suspends before writing anything when %s', async (_name, change) => {
+    const t = await withPassphrase()
+    const { passphrase, ...settings } = { passphrase: undefined, ...change } as { passphrase?: string | null; url?: string; username?: string }
+    await t.ctl.save({ ...A, auto: false, ...settings }, undefined, passphrase)
+    expect(t.keys.suspend).toHaveBeenCalledTimes(1)
+    expect(t.suspendedWith[0]).toContain('phrase')
+    t.ctl.dispose()
+  })
+
+  it.each([
+    ['toggling auto sync', {}, undefined, undefined],
+    ['saving the same passphrase again', {}, undefined, 'phrase'],
+    ['changing only the WebDAV password', {}, 'pw2', undefined],
+    ['moving to another folder on the same server', { url: 'https://dav.test/elsewhere/' }, undefined, undefined],
+  ] as const)('keeps the baselines when %s', async (_name, settings, password, passphrase) => {
+    const t = await withPassphrase()
+    await t.ctl.save({ ...A, ...settings }, password, passphrase)
+    expect(t.keys.suspend).not.toHaveBeenCalled()
+    t.ctl.dispose()
+  })
+
+  it('suspends again when the passphrase returns, even with no sync in between', async () => {
+    const t = await withPassphrase()
+    await t.ctl.save({ ...A, auto: false }, undefined, null)
+    await t.ctl.save({ ...A, auto: false }, undefined, 'phrase')
+    expect(t.keys.suspend).toHaveBeenCalledTimes(2)
+    expect(t.suspendedWith).toEqual([expect.stringContaining('phrase'), null])
+    expect(t.run).not.toHaveBeenCalled()
+    t.ctl.dispose()
+  })
+
+  it('a failed suspension saves nothing and reports the error', async () => {
+    const t = await withPassphrase()
+    const settings = t.platform.values.get(SYNC_SETTINGS)
+    const secrets = new Map(t.platform.secrets)
+    t.keys.suspend.mockRejectedValueOnce(new Error('disk full'))
+    await expect(t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb', null)).rejects.toThrow('同步设置没有保存')
+    expect(t.platform.values.get(SYNC_SETTINGS)).toBe(settings)
+    expect(t.platform.secrets).toEqual(secrets)
+    expect(t.ctl.getSettings().url).toBe(A.url)
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    t.ctl.dispose()
+  })
+
+  it('serializes quick saves, so each one sees the passphrase the previous one left', async () => {
+    const t = await withPassphrase()
+    let active = 0
+    let overlap = false
+    t.keys.suspend.mockImplementation(async () => {
+      active++
+      if (active > 1) overlap = true
+      await new Promise(r => setTimeout(r, 10))
+      active--
+    })
+    const saves = [
+      t.ctl.save({ ...A, auto: false }, undefined, null),
+      t.ctl.save({ ...A, auto: false }, undefined, 'phrase'),
+      t.ctl.save({ ...A, auto: false }, undefined, 'phrase'),
+    ]
+    await vi.advanceTimersByTimeAsync(100)
+    await Promise.all(saves)
+    expect(overlap).toBe(false)
+    expect(t.keys.suspend).toHaveBeenCalledTimes(2)
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    t.ctl.dispose()
+  })
+
+  it('a passphrase change during a sync makes that sync stale; the next one uses the new passphrase', async () => {
+    let release!: () => void
+    const t = await setup({ auto: true, run: (_p, _c, l) => new Promise(r => { release = () => r(l) }) })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    await t.ctl.save(A, undefined, 'new phrase')
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.applied).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.run.mock.calls[1][1]).toMatchObject({ passphrase: 'new phrase' })
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.applied).toHaveLength(1)
     t.ctl.dispose()
   })
 })
@@ -449,6 +576,11 @@ describe('library helpers', () => {
   it('pickLibrary drops snapshot-only fields', () => {
     const s = fakeEngine().snap()
     expect(Object.keys(pickLibrary(s)).sort()).toEqual(['assistants', 'messages', 'presets', 'providers', 'topics'])
+  })
+  it('providerNames shows names of live providers only and never an id', () => {
+    const rows = [{ ...provider('p1'), name: '甲' }, { ...provider('p2'), name: '乙', deleted: true }, { ...provider('p3'), name: '  ' }]
+    expect(providerNames(['p1', 'p2', 'p3', 'p-unknown'], rows)).toEqual(['甲'])
+    expect(providerNames(undefined, rows)).toEqual([])
   })
   it('checkAddress allows HTTPS and loopback HTTP only', () => {
     expect(checkAddress('https://a.test/v1')).toBeNull()

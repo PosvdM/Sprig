@@ -2,13 +2,12 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
 import { defaultPreset } from '../engine'
 import { follow, isDirty } from './draft'
-import { checkAddress, live, originOf, uid } from './library'
+import { checkAddress, live, originOf, providerNames, uid } from './library'
 import { prefsStore, uiNames, type Prefs, type Ui } from './prefs'
-import type { KeySyncState } from '../sync'
+import type { KeySyncState, KeySyncStatus } from '../sync'
 import { syncTarget, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
 
-// 'conflict' is listed ahead of the sync module: once KeySyncState includes it, keyStatus() returns it.
-const keyNotes: Record<KeySyncState | 'conflict', string> = {
+const keyNotes: Record<KeySyncState, string> = {
   idle: '',
   ok: 'API Key 已用同步密码加密同步。',
   skipped: '未填写同步密码，API Key 没有同步，需在每台设备上分别填写。',
@@ -67,7 +66,7 @@ export function Settings({ tab, onTab, onClose, state, engine, sync, status, pre
           {tab === 'models' && <Providers state={state} engine={engine} />}
           {tab === 'assistants' && <Assistants state={state} engine={engine} />}
           {tab === 'presets' && <Presets state={state} engine={engine} />}
-          {tab === 'sync' && <Sync sync={sync} status={status} />}
+          {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} />}
           {tab === 'appearance' && <Appearance prefs={prefs} />}
         </main>
       </div>
@@ -444,7 +443,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 
 const statusText: Record<SyncStatus['state'], string> = { off: '未设置', syncing: '正在同步…', ok: '已同步', error: '同步失败' }
 
-function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
+function Sync({ sync, status, providers }: { sync: SyncController; status: SyncStatus; providers: Provider[] }) {
   // The form waits for the stored settings: saving an empty form would turn sync off and clear the secrets.
   const [form, setForm] = useState<SyncSettings | null>(null)
   const [saved, setSaved] = useState<SyncSettings>(sync.getSettings())
@@ -452,7 +451,7 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
   const [passphrase, setPassphrase] = useState('')
   const [clearPassphrase, setClearPassphrase] = useState(false)
   const [stored, setStored] = useState<SyncCredentials>({ password: false, passphrase: false })
-  const [keyState, setKeyState] = useState<KeySyncState | 'conflict'>('idle')
+  const [keyStatus, setKeyStatus] = useState<KeySyncStatus | null>(null)
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
 
@@ -476,13 +475,16 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
   useEffect(() => {
     if (sync.disabled || status.state === 'syncing') return
     let alive = true
-    sync.keyStatus().then(s => { if (alive) setKeyState(s) }, () => {})
+    sync.keyStatus().then(s => { if (alive) setKeyStatus(s) }, () => {})
     return () => { alive = false }
   }, [sync, status.state, status.at])
 
   if (sync.disabled) return <p className="sp-empty">演示模式不支持同步。</p>
   if (!form) return <p className="sp-empty">正在读取同步设置…</p>
 
+  const keyState = keyStatus?.state ?? 'idle'
+  const conflicted = keyState === 'conflict' ? providerNames(keyStatus?.conflicts, providers) : []
+  const keyNote = keyNotes[keyState] + (conflicted.length ? `涉及的服务商：${conflicted.join('、')}。` : '')
   const problem = form.url.trim() ? checkAddress(form.url) : null
   const savedTarget = syncTarget(saved)
   const target = problem ? null : syncTarget(form)
@@ -530,7 +532,7 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
         {status.at && status.state !== 'syncing' && <span>· {new Date(status.at).toLocaleString('zh-CN', { hour12: false })}</span>}
         {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
       </div>
-      {keyNotes[keyState] && <p className={`sp-note is-${keyState === 'ok' ? 'ok' : 'error'}`} role="status">{keyNotes[keyState]}</p>}
+      {keyNote && <p className={`sp-note is-${keyState === 'ok' ? 'ok' : 'error'}`} role="status">{keyNote}</p>}
       <Field label="WebDAV 地址" hint={urlHint}>
         <input value={form.url} inputMode="url" spellCheck={false} aria-invalid={!!problem} onChange={e => setForm({ ...form, url: e.target.value })} />
       </Field>
