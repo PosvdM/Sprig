@@ -1,0 +1,82 @@
+name: Publish release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft version (vX.Y.Z)
+        required: true
+        type: string
+      commit:
+        description: Full commit SHA used for the four builds
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the verified delivery ZIP
+        required: true
+        type: string
+
+permissions:
+  contents: write
+concurrency: release-${{ inputs.tag }}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      COMMIT: ${{ inputs.commit }}
+      SHA256: ${{ inputs.sha256 }}
+    steps:
+      - name: Verify draft and download delivery ZIP
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $COMMIT =~ ^[a-f0-9]{40}$ && $SHA256 =~ ^[a-f0-9]{64}$ ]]
+          gh release view "$TAG" --json isDraft,targetCommitish,tagName,assets > draft.json
+          jq -e '.isDraft and .targetCommitish == env.COMMIT and .tagName == env.TAG' draft.json
+          gh api "repos/$GH_REPO/compare/$COMMIT...$GITHUB_SHA" --jq .merge_base_commit.sha | grep -Fx "$COMMIT"
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" | jq -e 'all(.[]; .ref != ("refs/tags/" + env.TAG))'
+          gh release download "$TAG" --pattern '*.zip'
+      - name: Check archive and prepare individual downloads
+        shell: python
+        run: |
+          import hashlib, os, pathlib, zipfile
+          archive, = pathlib.Path('.').glob('*.zip')
+          version = os.environ['TAG'][1:]
+          digest = lambda b: hashlib.sha256(b).hexdigest()
+          if digest(archive.read_bytes()) != os.environ['SHA256']:
+              raise SystemExit('Delivery archive digest mismatch')
+          prefix = f'Sprig_{version}_'
+          paths = ['Windows/sprig.exe', 'Windows/' + prefix + 'x64-setup.exe',
+                   'Android/' + prefix + 'android_arm64_unsigned.apk',
+                   'iOS/' + prefix + 'ios_arm64_unsigned.ipa',
+                   'macOS/' + prefix + 'macos_aarch64_adhoc.dmg']
+          sums = [os.environ['SHA256'] + '  ' + archive.name]
+          out = pathlib.Path('downloads')
+          out.mkdir()
+          with zipfile.ZipFile(archive) as z:
+              root = archive.stem + '/'
+              checks = z.read(root + 'SHA256SUMS').decode().splitlines()
+              for path in paths:
+                  data = z.read(root + path)
+                  sha = digest(data)
+                  if sha + '  ' + path not in checks:
+                      raise SystemExit('Digest mismatch for ' + path)
+                  name = pathlib.Path(path).name
+                  (out / name).write_bytes(data)
+                  sums.append(sha + '  ' + name)
+          (out / 'SHA256SUMS').write_text('\n'.join(sums) + '\n')
+      - name: Upload, verify GitHub asset digests and publish
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" downloads/*
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$id" > final.json
+          jq -e '.draft and .target_commitish == env.COMMIT and (.assets | length == 7)' final.json
+          for f in *.zip downloads/*; do
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            jq -e --arg file "${f##*/}" --arg hash "sha256:$sha" 'any(.assets[]; .name == $file and .digest == $hash)' final.json
+          done
+          gh release edit "$TAG" --draft=false --target "$COMMIT" --latest
