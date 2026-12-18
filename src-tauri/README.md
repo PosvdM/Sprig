@@ -48,7 +48,7 @@ npm run tauri build                                # 发布版 EXE 和 NSIS 安�
 
 - 测试版只改应用标识：`npm run tauri build -- --no-bundle --config '{"identifier":"com.posvdm.sprig.e2etest"}'`。数据目录、WebView2 数据和凭据的服务名都随标识变为 `com.posvdm.sprig.e2etest`。构建后把 `sprig.exe` 复制出来再测，之后重新构建正式版，因为两者共用 `$CARGO_TARGET_DIR`。
 - `tests/native/fake.mjs` 在 `127.0.0.1:18431` 提供 OpenAI 兼容的假接口（Key 为 `sk-loopback-e2e-0000`），在 `127.0.0.1:18432` 提供只支持 GET 和 PUT 的 WebDAV（用户 `e2e`、密码 `dav-pass`）。
-- `tests/native/native.mjs` 用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9339` 启动测试版，通过 `playwright-core` 的 `connectOverCDP` 操作窗口。它从空数据开始配置服务商和助手，覆盖流式对话、编辑和重试、出错重试、取消、Gemini 模式、两种界面、WebDAV 同步和同步密码，并三次启动应用，检查重启后的数据、凭据和生成中关闭的恢复。结果写入 `<logDir>/native-results.json`，截图写入 `<shotDir>`；`tests/native/shot-window.ps1` 截取含标题栏的原生窗口。
+- `tests/native/native.mjs` 用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9339` 启动测试版，通过 `playwright-core` 的 `connectOverCDP` 操作窗口。它从空数据开始配置服务商和助手，覆盖流式对话、编辑和重试、出错重试、取消、涩涩模式、两种界面、WebDAV 同步和同步密码，并三次启动应用，检查重启后的数据、凭据和生成中关闭的恢复。结果写入 `<logDir>/native-results.json`，截图写入 `<shotDir>`；`tests/native/shot-window.ps1` 截取含标题栏的原生窗口。
 - `tests/native/clean-test-data.sh` 删除测试版的数据目录和凭据，只匹配 `com.posvdm.sprig.e2etest`。
 
 ```bash

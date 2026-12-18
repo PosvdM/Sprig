@@ -379,7 +379,7 @@ export default function NeonView({
         onClick={() => handleModeChange('gemini')}
       >
         <GeminiSparkIcon width={12} height={12} />
-        <span>Gemini 模式</span>
+        <span>涩涩</span>
       </button>
     </div>
   )
@@ -431,7 +431,7 @@ export default function NeonView({
                   aria-selected={selected}
                   className={`sn-rail-item${selected ? ' is-active' : ''}`}
                   onClick={() => handleSelectAssistant(assistant.id)}
-                  title={`${assistant.name}（${assistant.mode === 'gemini' ? 'Gemini 模式' : '普通'}）`}
+                  title={`${assistant.name}（${assistant.mode === 'gemini' ? '涩涩模式' : '普通'}）`}
                   aria-label={assistant.name}
                 >
                   <span className="sn-rail-indicator" aria-hidden="true" />
@@ -492,7 +492,7 @@ export default function NeonView({
               </span>
               {activeAssistant && (
                 <span className="sn-sidebar-assistant-sub">
-                  {activeAssistant.mode === 'gemini' ? 'Gemini 模式' : '普通对话'}
+                  {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
                 </span>
               )}
             </div>
@@ -732,7 +732,7 @@ export default function NeonView({
                     <p className="sn-empty-heading">{activeAssistant.name}</p>
                     <p className="sn-empty-sub">
                       {activeAssistant.model || '未选择模型'} ·{' '}
-                      {activeAssistant.mode === 'gemini' ? 'Gemini 模式' : '普通对话'}
+                      {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
                     </p>
                   </div>
                 ) : (

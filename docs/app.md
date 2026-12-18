@@ -26,8 +26,8 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 `ViewProps.settings(tab)` 打开 `src/app/Settings.tsx`，标签页与 `Tab` 类型一一对应：
 
 - `models`：服务商的增删改、拉取或手填模型、填写 API Key。Key 只通过 `engine.setKey` / `engine.hasKey` 读写。接口地址只接受 HTTPS 或本机回环地址的 HTTP。
-- `assistants`：助手的增删改和复制，可切换普通对话和 Gemini 模式，选择服务商、模型、预设，设置温度和最大输出 tokens。
-- `presets`：Gemini 预设的增删改、复制和恢复默认。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。
+- `assistants`：助手的增删改和复制，可切换普通对话和涩涩模式，选择服务商、模型、预设，设置温度和最大输出 tokens。
+- `presets`：涩涩预设的增删改、复制和恢复默认。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。
 - `sync`：WebDAV 设置、自动同步开关和同步状态，以及上次同步中 API Key 部分的结果（`SyncController.keyStatus()` 读取同步模块保存的 `sync:keyStatus`）：已加密同步、未填写同步密码而跳过、同步密码与云端不一致或失败。
 - `appearance`：界面风格和主题。
 

@@ -36,7 +36,7 @@ function makePreset(overrides: Partial<Preset> = {}): Preset {
   return {
     id: 'pre1',
     updated: 100,
-    name: 'Gemini 模式预设',
+    name: '涩涩预设',
     system: 'sys',
     instruction: 'inst',
     template: '{{text}}',

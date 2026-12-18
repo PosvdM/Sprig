@@ -33,7 +33,7 @@ export function TracePanel({ trace, isGeminiMode }: TracePanelProps) {
         )}
         <Wrench size={13} strokeWidth={1.7} />
         <span>
-          {isGeminiMode ? 'Gemini 模式工具明细' : '工具明细'} · {entries.length} 步
+          {isGeminiMode ? '涩涩模式工具明细' : '工具明细'} · {entries.length} 步
         </span>
       </button>
 

@@ -54,7 +54,7 @@ async function setupProviderAndAssistant(page, {
   await dialog.getByRole('button', { name: /添加助手/ }).click()
 
   await dialog.getByRole('group', { name: '名称' }).locator('input').fill(assistantName)
-  const modeLabel = mode === 'gemini' ? 'Gemini 模式' : '普通对话'
+  const modeLabel = mode === 'gemini' ? '涩涩模式' : '普通对话'
   await dialog.getByRole('radio', { name: modeLabel }).click()
   await dialog.getByRole('group', { name: '服务商' }).locator('select').selectOption({ label: providerName })
   await dialog.getByRole('group', { name: '模型' }).locator('input').fill(model)
@@ -321,7 +321,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
     }
   })
 
-  it('3. 切换 Gemini 模式完成 read_document → write_document → OK 三段往返，且假 OK 必须报错', async () => {
+  it('3. 切换涩涩模式完成 read_document → write_document → OK 三段往返，且假 OK 必须报错', async () => {
     mock.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
@@ -336,8 +336,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
         mode: 'chat',
       })
 
-      // 在界面顶栏切换到「Gemini 模式」
-      const geminiRadio = page.locator('.op-mode').getByRole('radio', { name: 'Gemini 模式' })
+      // 在界面顶栏切换到「涩涩」
+      const geminiRadio = page.locator('.op-mode').getByRole('radio', { name: '涩涩', exact: true })
       await geminiRadio.click()
       assert.equal(await geminiRadio.getAttribute('aria-checked'), 'true')
 
@@ -350,14 +350,14 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       // 气泡呈现 write_document 写入的正文，而非最后的 OK
       assert.equal((await firstReply.locator('.op-md').innerText()).trim(), docText1)
       assert.equal(await firstReply.locator('.op-msg-err').count(), 0)
-      await firstReply.locator('.op-meta-mode', { hasText: 'Gemini 模式' }).waitFor({ state: 'visible' })
+      await firstReply.locator('.op-meta-mode', { hasText: '涩涩' }).waitFor({ state: 'visible' })
 
       // 展开外层与内层工具明细，验证 trace 内容可读且包含 read_document / write_document
       const traceDetails = firstReply.locator('details.op-trace')
       await traceDetails.locator('> summary').click()
       const traceItems = traceDetails.locator('details.op-trace-item')
       const itemCount = await traceItems.count()
-      assert.equal(itemCount, 6, 'Gemini 三段成功往返应产生 6 项 trace 记录')
+      assert.equal(itemCount, 6, '涩涩模式三段成功往返应产生 6 项 trace 记录')
       for (let i = 0; i < itemCount; i++) {
         await traceItems.nth(i).locator('> summary').click()
       }
@@ -368,7 +368,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 严格断言三段请求体
       let chats = mock.chatRequests()
-      assert.equal(chats.length, 3, 'Gemini 模式单轮成功必须包含精确 3 次模型往返')
+      assert.equal(chats.length, 3, '涩涩模式单轮成功必须包含精确 3 次模型往返')
 
       const toolNames = (chats[0].body.tools || []).map((t) => t.function?.name)
       assert.deepEqual(toolNames, ['read_document', 'write_document'])
@@ -393,7 +393,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.equal(chats.length, 6)
       assert.ok(
         JSON.stringify(chats[3].body.messages).includes(docText1),
-        '第 2 轮 Gemini 请求上下文应当携带第 1 轮写入的正文轨迹',
+        '第 2 轮涩涩模式请求上下文应当携带第 1 轮写入的正文轨迹',
       )
 
       // 3c. 假 OK 场景一：调用 read_document 后不调用 write_document，直接回 OK -> 必须报错
@@ -502,17 +502,17 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       await neonTree.locator('button[aria-label="收起分支树"]').click()
       await neonTree.waitFor({ state: 'hidden' })
 
-      // Neon 中新建话题、切换 Gemini 模式并完成一轮三段工具往返
+      // Neon 中新建话题、切换涩涩模式并完成一轮三段工具往返
       await page.locator('button[aria-label="新建话题"]').click()
-      await page.locator('.sn-header-controls .sn-mode-btn', { hasText: 'Gemini 模式' }).click()
+      await page.locator('.sn-header-controls .sn-mode-btn', { hasText: '涩涩' }).click()
       assert.equal(
-        await page.locator('.sn-header-controls .sn-mode-btn', { hasText: 'Gemini 模式' }).getAttribute('aria-pressed'),
+        await page.locator('.sn-header-controls .sn-mode-btn', { hasText: '涩涩' }).getAttribute('aria-pressed'),
         'true',
       )
 
-      const neonGeminiDoc = '霓光视图下的 Gemini 模式正文输出。'
+      const neonGeminiDoc = '霓光视图下的涩涩模式正文输出。'
       mock.enqueueGeminiSuccess({ writeText: neonGeminiDoc, expected: 'OK', readId: 'call_nr1', writeId: 'call_nw1' })
-      await sendInNeon(page, '在 Neon 下执行 Gemini 写作')
+      await sendInNeon(page, '在 Neon 下用涩涩模式写作')
       const neonAssistant = page.locator('article.sn-msg-assistant').nth(0)
       assert.ok((await neonAssistant.innerText()).includes(neonGeminiDoc), 'Neon 视图应呈现 write_document 写入正文')
       await neonAssistant.locator('.sn-trace-toggle').click()

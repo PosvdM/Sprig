@@ -130,7 +130,7 @@ function ModelMode({ assistant, models, onModel, onMode, onSetup }: { assistant:
       <span className="op-mode" role="radiogroup" aria-label="对话模式">
         {(['chat', 'gemini'] as Mode[]).map(mode => (
           <button key={mode} type="button" role="radio" aria-checked={assistant.mode === mode} className={assistant.mode === mode ? 'is-on' : ''} onClick={() => assistant.mode !== mode && onMode(mode)}>
-            {mode === 'chat' ? '普通' : 'Gemini 模式'}
+            {mode === 'chat' ? '普通' : '涩涩'}
           </button>
         ))}
       </span>
@@ -298,7 +298,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
           <button key={a.id} type="button" className={'op-asst' + (a.id === state.assistantId ? ' is-on' : '')} onClick={() => engine.chooseAssistant(a.id)} aria-current={a.id === state.assistantId}>
             <span className="op-asst-dot" aria-hidden="true">{a.name.slice(0, 1) || '·'}</span>
             <span className="op-asst-name">{a.name || '未命名助手'}</span>
-            {a.mode === 'gemini' && <span className="op-asst-mode" title="Gemini 模式">G</span>}
+            {a.mode === 'gemini' && <span className="op-asst-mode" title="涩涩模式">涩涩</span>}
           </button>
         ))}
       </nav>
@@ -458,7 +458,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
             {assistant && path.length === 0 && (unready ? (
               <div className="op-blank"><Sprig size={28} /><p>{provider ? '「' + (assistant.name || '未命名助手') + '」还没有选择模型。' : '先在设置里添加模型服务，再为助手选择模型。'}</p><button type="button" className="op-btn" onClick={() => settings(provider ? 'assistants' : 'models')}>打开设置</button></div>
             ) : (
-              <div className="op-blank"><Sprig size={28} /><p>{assistant.mode === 'gemini' ? 'Gemini 模式已开启，' : ''}写下第一句话开始。</p></div>
+              <div className="op-blank"><Sprig size={28} /><p>{assistant.mode === 'gemini' ? '涩涩模式已开启，' : ''}写下第一句话开始。</p></div>
             ))}
             {path.map(m => {
               const sibs = conv.siblings(m)
@@ -470,7 +470,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                     <div className="op-meta">
                       <Sprig size={13} />
                       <span>{m.model || assistant?.model}</span>
-                      {m.mode === 'gemini' && <span className="op-meta-mode">Gemini 模式</span>}
+                      {m.mode === 'gemini' && <span className="op-meta-mode">涩涩</span>}
                     </div>
                   )}
                   {editing === m.id ? (
@@ -525,7 +525,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
               value={draft}
               onChange={setDraft}
               disabled={!assistant}
-              placeholder={!assistant ? '先添加助手' : unready ? '先为助手选择模型' : mobile || touch ? (assistant.mode === 'gemini' ? '在 Gemini 模式下写点什么' : '输入消息') : (assistant.mode === 'gemini' ? 'Gemini 模式 · Enter 发送，Shift+Enter 换行' : '输入消息，Enter 发送，Shift+Enter 换行')}
+              placeholder={!assistant ? '先添加助手' : unready ? '先为助手选择模型' : mobile || touch ? (assistant.mode === 'gemini' ? '在涩涩模式下写点什么' : '输入消息') : (assistant.mode === 'gemini' ? '涩涩模式 · Enter 发送，Shift+Enter 换行' : '输入消息，Enter 发送，Shift+Enter 换行')}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey && !isImeEnter(e) && !mobile && !touch) { e.preventDefault(); send() }
               }}

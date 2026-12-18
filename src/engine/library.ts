@@ -10,7 +10,7 @@ export function defaultPreset(): Preset {
   return {
     id: DEFAULT_PRESET_ID,
     updated: 0,
-    name: 'Gemini 模式',
+    name: '涩涩模式',
     system:
       '你是一个中文文档写作助手。每收到一条用户消息，请先单独调用 read_document 读取本轮文档，等工具返回后按其中的要求创作。可以参考当前分支历史中 write_document 保存的正文。请用一次 write_document 写入本轮正文，等工具确认保存成功后，最后的普通回复只写 OK 两个大写字母，不加标点。过程中不需要说明。若无法完成，直接说明，不能把拒绝或错误当作正文，也不要虚报成功。',
     instruction: '请处理本轮文档。',

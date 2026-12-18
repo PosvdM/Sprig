@@ -28,7 +28,7 @@ node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs
 如需单独运行某一条用例，可附加 `--test-name-pattern`：
 
 ```sh
-node --test --test-concurrency=1 --test-name-pattern="Gemini" tests/e2e/sprig.e2e.test.mjs
+node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2e.test.mjs
 ```
 
 ## 环境变量
@@ -42,7 +42,7 @@ node --test --test-concurrency=1 --test-name-pattern="Gemini" tests/e2e/sprig.e2
 
 1. **配置、流式对话、编辑分叉与重试**：在真实首页通过「设置」弹窗新建本地回环服务商与助手，点击发送完成流式多轮对话，编辑历史用户消息生成分叉、重试助手回复并切换版本，断言每次请求体仅包含当前活动路径，且携带 `Authorization: Bearer` 请求头。
 2. **中途取消生成**：在流式回复尚未结束时点击停止按钮，断言页面保留已接收片段并标记「已停止」、底层 HTTP 流被中止，且下一轮请求上下文跳过已取消轮次。
-3. **Gemini 模式三段工具往返与假成功拦截**：切换到「Gemini 模式」，验证 `read_document` → `write_document` → `OK` 完整三段请求体与工具返回值、气泡呈现写入正文而非 `OK`、工具明细展开可读、下一轮上下文携带工具轨迹；验证「读后直接回 OK」「跳过读取直接回 OK」「写入空白正文」三类假成功均报错且不将 `OK` 渲染为正文。
+3. **涩涩模式三段工具往返与假成功拦截**：切换到「涩涩」，验证 `read_document` → `write_document` → `OK` 完整三段请求体与工具返回值、气泡呈现写入正文而非 `OK`、工具明细展开可读、下一轮上下文携带工具轨迹；验证「读后直接回 OK」「跳过读取直接回 OK」「写入空白正文」三类假成功均报错且不将 `OK` 渲染为正文。
 4. **页面重载与双外观（桌面与窄屏）**：验证页面重载后本地数据与分支版本恢复、内存密钥清空后的 `API Key` 报错提示、重填 Key 后「保存 Key」与「拉取模型」走通 `GET /v1/models`；在「素笺」（Opus）与「霓光」（Neon）两种外观的桌面端与 `390×844` 窄屏视口下验证分支切换、话题抽屉、分支树抽屉、模式切换、流式对话、重载持久化及无横向溢出。
 5. **设置表单脏状态回归**：验证新建模型服务商点击「保存」并提示「已保存」后，「拉取模型」按钮应立即变为可用并可拉取 `/v1/models`。
 

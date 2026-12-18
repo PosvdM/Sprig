@@ -149,8 +149,8 @@ export function redact(value: unknown, depth = 0): unknown {
 export function traceLabel(entry: Record<string, unknown>): string {
   const raw = [entry.name, entry.tool, entry.type, entry.kind, entry.action].find(v => typeof v === 'string') as string | undefined
   if (!raw) return '工具调用'
-  if (/write|save|put/i.test(raw)) return 'Gemini 模式 · 写入'
-  if (/read|get|load|fetch/i.test(raw)) return 'Gemini 模式 · 读取'
+  if (/write|save|put/i.test(raw)) return '涩涩模式 · 写入'
+  if (/read|get|load|fetch/i.test(raw)) return '涩涩模式 · 读取'
   return raw.length > 40 ? raw.slice(0, 40) + '…' : raw
 }
 

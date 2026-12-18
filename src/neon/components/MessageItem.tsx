@@ -245,9 +245,9 @@ export function MessageItem({
         </span>
         <span className="sn-assistant-model">{message.model || '助手'}</span>
         {isGeminiMode && (
-          <span className="sn-mode-pill" title="使用 Gemini 模式生成">
+          <span className="sn-mode-pill" title="使用涩涩模式生成">
             <GeminiSparkIcon width={11} height={11} />
-            <span>Gemini 模式</span>
+            <span>涩涩</span>
           </span>
         )}
         {timeLabel && <span className="sn-assistant-time">{timeLabel}</span>}

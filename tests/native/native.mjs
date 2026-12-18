@@ -216,8 +216,8 @@ async function run1() {
     check(!text.includes('请求已取消') && !text.includes('AbortError'), 'cancel shown as error')
     return `${(await a.locator('.op-md').innerText()).length} chars kept`
   })
-  await step('gemini mode: read → write → OK shows document text', async () => {
-    await page.getByRole('radiogroup', { name: '对话模式' }).getByRole('radio', { name: 'Gemini 模式' }).click()
+  await step('涩涩模式 · read → write → OK shows document text', async () => {
+    await page.getByRole('radiogroup', { name: '对话模式' }).getByRole('radio', { name: '涩涩', exact: true }).click()
     await opusSend('写一段春天')
     const a = lastAssistant()
     const t = await a.locator('.op-md').innerText()
@@ -228,7 +228,7 @@ async function run1() {
     return sum
   })
   await shot('03-opus-gemini.png')
-  await step('gemini mode: OK without write is an error', async () => {
+  await step('涩涩模式 · OK without write is an error', async () => {
     await opusSend('跳过写入的请求')
     const err = await lastAssistant().locator('.op-msg-err').innerText()
     check(err.includes('模型没有写入正文'), err)

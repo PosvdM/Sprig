@@ -30,12 +30,12 @@ type Props = {
 const tabs: { id: Tab; label: string }[] = [
   { id: 'models', label: '模型服务' },
   { id: 'assistants', label: '助手' },
-  { id: 'presets', label: 'Gemini 预设' },
+  { id: 'presets', label: '涩涩预设' },
   { id: 'sync', label: '同步' },
   { id: 'appearance', label: '外观' },
 ]
 
-const modeNames: Record<Mode, string> = { chat: '普通对话', gemini: 'Gemini 模式' }
+const modeNames: Record<Mode, string> = { chat: '普通对话', gemini: '涩涩模式' }
 
 function message(error: unknown) {
   return error instanceof Error && error.message ? error.message : '操作失败'
@@ -285,7 +285,7 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
     if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
     if (!draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
     if (!draft.model.trim()) return d.setNote({ kind: 'error', text: '请选择或填写模型' })
-    if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: 'Gemini 模式需要选择预设' })
+    if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '涩涩模式需要选择预设' })
     try {
       engine.saveAssistant({ ...draft, name: draft.name.trim(), model: draft.model.trim() })
       d.saved()
@@ -303,11 +303,11 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
 
   return (
     <Layout items={assistants} selected={d.selected} onSelect={d.select} addLabel="添加助手" empty="还没有助手。" onAdd={() => d.create(blank())}
-      badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">Gemini</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
+      badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">涩涩</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
       {draft && (
         <div className="sp-form">
           <Field label="名称"><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
-          <Field label="模式" hint={draft.mode === 'gemini' ? 'Gemini 模式让模型通过工具读写正文，按预设中的模板和工具说明工作。' : '普通的多轮对话。'}>
+          <Field label="模式" hint={draft.mode === 'gemini' ? '涩涩模式让模型通过工具读写正文，按预设中的模板和工具说明工作。' : '普通的多轮对话。'}>
             <div className="sp-seg" role="radiogroup">
               {(Object.keys(modeNames) as Mode[]).map(m => (
                 <button key={m} role="radio" aria-checked={draft.mode === m} className={draft.mode === m ? 'is-on' : ''} onClick={() => update({ mode: m })}>{modeNames[m]}</button>
@@ -327,7 +327,7 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
             </Field>
           </div>
           {draft.mode === 'gemini' && (
-            <Field label="Gemini 预设" hint={!presets.length ? '请先在「Gemini 预设」中添加预设' : undefined}>
+            <Field label="涩涩预设" hint={!presets.length ? '请先在「涩涩预设」中添加预设' : undefined}>
               <select value={draft.presetId} onChange={e => update({ presetId: e.target.value })}>
                 {!presets.some(p => p.id === draft.presetId) && <option value={draft.presetId}>{draft.presetId ? '（已删除的预设）' : '请选择'}</option>}
                 {presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -356,11 +356,11 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
   )
 }
 
-/* ---------- Gemini 预设 ---------- */
+/* ---------- 涩涩预设 ---------- */
 
 type PresetText = Exclude<keyof Preset, 'id' | 'updated' | 'deleted' | 'name'>
 const presetFields: { key: PresetText; label: string; hint: string; rows: number }[] = [
-  { key: 'system', label: '系统提示词', hint: 'Gemini 模式下发送给模型的系统提示词。', rows: 6 },
+  { key: 'system', label: '系统提示词', hint: '涩涩模式下发送给模型的系统提示词。', rows: 6 },
   { key: 'instruction', label: '指令', hint: '每轮附加给模型的工作指令。', rows: 5 },
   { key: 'template', label: '消息模板', hint: '组装发送内容的模板。', rows: 5 },
   { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3 },
@@ -399,13 +399,13 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 
   function remove() {
     if (!draft || d.isNew) { d.select(presets[0]?.id ?? ''); return }
-    const extra = users.length ? `，${users.length} 个 Gemini 模式助手正在使用它` : ''
+    const extra = users.length ? `，${users.length} 个使用涩涩模式的助手正在使用它` : ''
     if (!confirm(`删除预设「${draft.name}」${extra}？`)) return
     engine.savePreset({ ...draft, ...d.source, deleted: true })
   }
 
   return (
-    <Layout items={presets} selected={d.selected} onSelect={d.select} addLabel="添加预设" empty="还没有 Gemini 预设。添加后可在 Gemini 模式助手中选用。" onAdd={() => d.create(fresh('新预设'))}>
+    <Layout items={presets} selected={d.selected} onSelect={d.select} addLabel="添加预设" empty="还没有涩涩预设。添加后可为使用涩涩模式的助手选用。" onAdd={() => d.create(fresh('新预设'))}>
       {draft && (
         <div className="sp-form">
           <Field label="名称" hint={users.length ? `${users.length} 个助手正在使用` : undefined}><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
@@ -502,7 +502,7 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
         <span><strong>自动同步</strong><br /><small>启动、回到前台、回复生成完毕和修改设置后自动同步。同步失败后暂停 1 分钟。</small></span>
       </label>
       <div className="sp-info">
-        <p>同步内容：模型服务商、助手、Gemini 预设、话题和消息。界面风格、主题和同步设置只保存在本机。</p>
+        <p>同步内容：模型服务商、助手、涩涩预设、话题和消息。界面风格、主题和同步设置只保存在本机。</p>
         <p>API Key 不随普通数据同步。未设置同步密码时同步会跳过 API Key，需要在每台设备的「模型服务」中手动填写；服务商地址被修改后，也需要重新填写 Key。</p>
       </div>
       <Feedback note={note} />
