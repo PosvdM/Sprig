@@ -67,7 +67,7 @@ export function Settings({ tab, onTab, onClose, state, engine, sync, status, pre
         </nav>
         <main className="sp-body">
           {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
-          {tab === 'models' && <Providers state={state} engine={engine} />}
+          {tab === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
           {tab === 'assistants' && <Assistants state={state} engine={engine} />}
           {tab === 'presets' && <Presets state={state} engine={engine} />}
           {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
@@ -146,6 +146,29 @@ function useDraft<T extends { id: string }>(rows: T[]) {
 
 /** `usable`: a key bound to the current address. `stored`: any key this device keeps for the provider. */
 type KeyInfo = { usable: boolean; stored: boolean }
+type KeyState = { providerId: string; origin: string | null; info: KeyInfo }
+
+/** Unsaved API Key input isolated to the provider and origin visible when it was entered. */
+export type ProviderKeyDraft = { providerId: string; origin: string | null; value: string }
+
+/**
+ * Evaluates whether an unsaved API Key input still belongs to the visible provider and origin.
+ * Returns the active input value (empty when mismatched or for another provider) and whether the
+ * input crossed to a different origin on an existing provider so the UI clears it and asks the
+ * user to re-enter. New providers are exempt so entering a Key before finishing the URL works.
+ */
+export function resolveProviderKeyDraft(
+  keyDraft: ProviderKeyDraft | null,
+  ctx: { providerId: string | null; draftOrigin: string | null; savedOrigin: string | null; isNew: boolean; dirty: boolean },
+): { value: string; mismatch: boolean } {
+  if (!keyDraft || !ctx.providerId || keyDraft.providerId !== ctx.providerId) return { value: '', mismatch: false }
+  if (!ctx.isNew && keyDraft.origin !== null && (keyDraft.origin !== ctx.draftOrigin || (!ctx.dirty && keyDraft.origin !== ctx.savedOrigin))) {
+    return { value: '', mismatch: true }
+  }
+  return { value: keyDraft.value, mismatch: false }
+}
+
+const KEY_ORIGIN_CHANGED_NOTE = '服务地址已变更，已清空尚未保存的 API Key，请重新填写。'
 
 async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
   const usable = await engine.hasKey(providerId).catch(() => false)
@@ -154,34 +177,95 @@ async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
   return { usable, stored }
 }
 
-function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
+function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine; syncAt?: number }) {
   const providers = useMemo(() => live(state.providers), [state.providers])
   const d = useDraft<Provider>(providers)
-  const [key, setKey] = useState('')
-  const [keyInfo, setKeyInfo] = useState<KeyInfo | null>(null)
+  const [keyDraft, setKeyDraft] = useState<ProviderKeyDraft | null>(null)
+  const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [modelInput, setModelInput] = useState('')
   const [busy, setBusy] = useState(false)
   const listId = useId()
+  const keyReadSeq = useRef(0)
+  const mountedRef = useRef(true)
+
+  const draft = d.draft
+  const savedBaseUrl = d.source && !d.isNew ? d.source.baseUrl : null
+  const savedOrigin = savedBaseUrl ? originOf(savedBaseUrl) : null
+  const draftOrigin = draft ? originOf(draft.baseUrl) : null
+  const dirty = d.dirty
 
   useEffect(() => {
-    setKey(''); setModelInput(''); setKeyInfo(null)
-    if (d.selected && !d.isNew) {
-      let alive = true
-      readKey(engine, d.selected).then(v => { if (alive) setKeyInfo(v) })
-      return () => { alive = false }
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      keyReadSeq.current++
     }
-  }, [d.selected, d.isNew, engine])
+  }, [])
+
+  async function refreshKeyInfo(providerId: string, origin: string | null): Promise<KeyInfo> {
+    const seq = ++keyReadSeq.current
+    const info = await readKey(engine, providerId)
+    if (mountedRef.current && seq === keyReadSeq.current) {
+      setKeyState({ providerId, origin, info })
+    }
+    return info
+  }
+
+  // Reset transient inputs only when switching providers or creating a new one;
+  // same-origin background updates keep unsaved Key, model input and draft edits intact.
+  useEffect(() => {
+    setKeyDraft(null)
+    setModelInput('')
+    setKeyState(null)
+  }, [d.selected, d.isNew])
+
+  // Refresh key status when selection, saved baseUrl, local keyRevision or sync completion changes.
+  // Stale out-of-order reads are ignored via keyReadSeq.
+  useEffect(() => {
+    if (!d.selected || d.isNew) {
+      keyReadSeq.current++
+      return
+    }
+    void refreshKeyInfo(d.selected, savedOrigin)
+    return () => { keyReadSeq.current++ }
+  }, [d.selected, d.isNew, savedBaseUrl, state.keyRevision, syncAt, engine]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { value: key, mismatch: keyOriginMismatch } = resolveProviderKeyDraft(keyDraft, {
+    providerId: draft?.id ?? null,
+    draftOrigin,
+    savedOrigin,
+    isNew: d.isNew,
+    dirty,
+  })
+
+  useEffect(() => {
+    if (!keyOriginMismatch) return
+    const hadValue = !!keyDraft?.value.trim()
+    setKeyDraft(null)
+    if (hadValue) d.setNote({ kind: 'error', text: KEY_ORIGIN_CHANGED_NOTE })
+  }, [keyOriginMismatch]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Only a key bound to the current origin is usable; a stale one can be removed but is never sent.
+  const keyInfo = keyState && !d.isNew && keyState.providerId === d.selected && keyState.origin === savedOrigin ? keyState.info : null
   const hasKey = keyInfo ? keyInfo.usable : null
   const staleKey = !!keyInfo && !keyInfo.usable && keyInfo.stored
-  const draft = d.draft
   const addressProblem = draft ? checkAddress(draft.baseUrl) : null
   const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
-  const dirty = d.dirty
   const users = draft ? live(state.assistants).filter(a => a.providerId === draft.id) : []
 
   function update(patch: Partial<Provider>) { if (draft) d.setDraft({ ...draft, ...patch }) }
+  function updateKey(value: string) {
+    if (!draft) return
+    setKeyDraft(value ? { providerId: draft.id, origin: originOf(draft.baseUrl), value } : null)
+  }
+  function currentProviderOrigin(providerId: string): string | null {
+    const liveProvider = engine.getSnapshot().providers.find(p => p.id === providerId && !p.deleted)
+    return liveProvider ? originOf(liveProvider.baseUrl) : null
+  }
+  function rejectStaleKeyDraft() {
+    setKeyDraft(null)
+    d.setNote({ kind: 'error', text: KEY_ORIGIN_CHANGED_NOTE })
+  }
   function addModel(name: string) {
     const value = name.trim()
     if (!draft || !value || draft.models.includes(value)) return
@@ -193,13 +277,30 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
     if (!draft) return
     if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
     if (addressProblem) return d.setNote({ kind: 'error', text: addressProblem })
+    const trimmedKey = key.trim()
+    const nextBaseUrl = draft.baseUrl.trim()
+    const nextOrigin = originOf(nextBaseUrl)
+    if (trimmedKey && !d.isNew) {
+      if (keyDraft && keyDraft.origin !== null && keyDraft.origin !== nextOrigin) {
+        rejectStaleKeyDraft()
+        return
+      }
+      if (!dirty) {
+        const liveOrigin = currentProviderOrigin(draft.id)
+        if (!liveOrigin || liveOrigin !== nextOrigin) {
+          rejectStaleKeyDraft()
+          return
+        }
+      }
+    }
     setBusy(true)
     try {
-      engine.saveProvider({ ...draft, name: draft.name.trim(), baseUrl: draft.baseUrl.trim() })
-      if (key.trim()) await engine.setKey(draft.id, key.trim())
-      d.saved(); setKey('')
-      const info = await readKey(engine, draft.id)
-      setKeyInfo(info)
+      if (d.isNew || dirty) {
+        engine.saveProvider({ ...draft, name: draft.name.trim(), baseUrl: nextBaseUrl })
+      }
+      if (trimmedKey) await engine.setKey(draft.id, trimmedKey)
+      d.saved(); setKeyDraft(null)
+      const info = await refreshKeyInfo(draft.id, nextOrigin)
       d.setNote({ kind: 'ok', text: info.usable ? '已保存' : '已保存。还没有可用的 API Key，请填写后再使用。' })
     } catch (e) {
       d.setNote({ kind: 'error', text: message(e) })
@@ -211,17 +312,25 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
     setBusy(true)
     try {
       await engine.setKey(draft.id, '')
-      setKey(''); setKeyInfo(await readKey(engine, draft.id))
+      setKeyDraft(null)
+      await refreshKeyInfo(draft.id, currentProviderOrigin(draft.id))
       d.setNote({ kind: 'ok', text: '已清除本机的 API Key' })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
 
   async function saveKey() {
     if (!draft || !key.trim()) return
+    const trimmed = key.trim()
+    const liveOrigin = currentProviderOrigin(draft.id)
+    if (!liveOrigin || liveOrigin !== draftOrigin || (keyDraft && keyDraft.origin !== null && keyDraft.origin !== liveOrigin)) {
+      rejectStaleKeyDraft()
+      return
+    }
     setBusy(true)
     try {
-      await engine.setKey(draft.id, key.trim())
-      setKey(''); setKeyInfo(await readKey(engine, draft.id))
+      await engine.setKey(draft.id, trimmed)
+      setKeyDraft(null)
+      await refreshKeyInfo(draft.id, liveOrigin)
       d.setNote({ kind: 'ok', text: 'API Key 已保存在本机' })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
@@ -255,7 +364,7 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
           </Field>
           <Field label="API Key" hint={d.isNew ? '保存服务商时一并保存。Key 只保存在本机的安全存储中。' : hasKey === null ? '正在检查…' : hasKey ? '已保存在本机。填写新的 Key 可替换。' : staleKey ? '本机保存的 Key 属于原来的服务地址，不会发往当前地址。请填写新的 Key；如需改用云端同步的 Key，点「清除 Key」后再同步一次。' : '未设置，或地址变更后需要重新填写。'}>
             <div className="sp-row">
-              <input type="password" autoComplete="off" spellCheck={false} placeholder={hasKey ? '••••••••（已保存）' : '粘贴 API Key'} value={key} onChange={e => setKey(e.target.value)} />
+              <input type="password" autoComplete="off" spellCheck={false} placeholder={hasKey ? '••••••••（已保存）' : '粘贴 API Key'} value={key} onChange={e => updateKey(e.target.value)} />
               {!d.isNew && <button className="sp-btn" disabled={busy || !key.trim() || dirty} title={dirty ? '请先保存服务商' : undefined} onClick={saveKey}>保存 Key</button>}
               {!d.isNew && (hasKey || staleKey) && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
             </div>

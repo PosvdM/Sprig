@@ -10,6 +10,7 @@ import { createEngine } from '../engine'
 import { createBrowserPlatform } from '../platform/browser'
 import { syncDav } from '../sync'
 import { SyncController, type SyncSettings } from './sync'
+import { resolveProviderKeyDraft } from './Settings'
 
 const USER = 'user-keys'
 const DAV_PASSWORD = 'FAKE-DAV-PASS-KEYS'
@@ -142,5 +143,63 @@ describe('provider address changed on another device', () => {
     // The library on the server carries no key.
     for (const [path, file] of dav.files) if (!path.endsWith('secrets.v1.json')) expect(file.body).not.toMatch(/sk-fake/)
     a.ctl.dispose(); b.ctl.dispose()
+  })
+})
+
+describe('resolveProviderKeyDraft', () => {
+  const A = 'http://127.0.0.1:4001'
+  const B = 'http://127.0.0.1:4002'
+
+  it('keeps unsaved Key on same-origin refreshes and isolates it across providers', () => {
+    const draft = { providerId: 'p1', origin: A, value: 'sk-fake-a' }
+    expect(resolveProviderKeyDraft(draft, { providerId: 'p1', draftOrigin: A, savedOrigin: A, isNew: false, dirty: false })).toEqual({
+      value: 'sk-fake-a',
+      mismatch: false,
+    })
+    expect(resolveProviderKeyDraft(draft, { providerId: 'p2', draftOrigin: A, savedOrigin: A, isNew: false, dirty: false })).toEqual({
+      value: '',
+      mismatch: false,
+    })
+  })
+
+  it('flags cross-origin changes on existing providers so stale input cannot bind to a new origin', () => {
+    const draft = { providerId: 'p1', origin: A, value: 'sk-fake-a' }
+    // Background sync updated both saved and draft origin from A to B.
+    expect(resolveProviderKeyDraft(draft, { providerId: 'p1', draftOrigin: B, savedOrigin: B, isNew: false, dirty: false })).toEqual({
+      value: '',
+      mismatch: true,
+    })
+    // Background sync already updated saved origin to B while form is clean.
+    expect(resolveProviderKeyDraft(draft, { providerId: 'p1', draftOrigin: A, savedOrigin: B, isNew: false, dirty: false })).toEqual({
+      value: '',
+      mismatch: true,
+    })
+  })
+
+  it('allows new providers (even Key entered before URL) and user-edited URL followed by Key', () => {
+    // New provider: Key pasted before finishing baseUrl.
+    expect(resolveProviderKeyDraft(
+      { providerId: 'p_new', origin: null, value: 'sk-fake-new' },
+      { providerId: 'p_new', draftOrigin: B, savedOrigin: null, isNew: true, dirty: true },
+    )).toEqual({ value: 'sk-fake-new', mismatch: false })
+
+    // New provider: Key pasted while URL was partially typed, then URL completed.
+    expect(resolveProviderKeyDraft(
+      { providerId: 'p_new', origin: A, value: 'sk-fake-new' },
+      { providerId: 'p_new', draftOrigin: B, savedOrigin: null, isNew: true, dirty: true },
+    )).toEqual({ value: 'sk-fake-new', mismatch: false })
+
+    // Existing provider: user manually changed URL to B first, then typed Key for B.
+    expect(resolveProviderKeyDraft(
+      { providerId: 'p1', origin: B, value: 'sk-fake-b' },
+      { providerId: 'p1', draftOrigin: B, savedOrigin: A, isNew: false, dirty: true },
+    )).toEqual({ value: 'sk-fake-b', mismatch: false })
+
+    // Existing provider: user edited name (dirty) while baseUrl stays A and entered Key for A;
+    // saving will save baseUrl A (never B), so Key for A remains valid for the draft's origin.
+    expect(resolveProviderKeyDraft(
+      { providerId: 'p1', origin: A, value: 'sk-fake-a' },
+      { providerId: 'p1', draftOrigin: A, savedOrigin: B, isNew: false, dirty: true },
+    )).toEqual({ value: 'sk-fake-a', mismatch: false })
   })
 })

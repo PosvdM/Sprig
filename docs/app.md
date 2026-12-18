@@ -40,7 +40,8 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 - `models`（「模型服务」）：服务商的增删改、拉取或手填模型、管理 API Key。接口地址只接受 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，拒绝内嵌用户名或密码的 URL（`src/engine/net.ts` 的 `checkUrl` 与 `src/app/library.ts` 的 `checkAddress` 均校验）。
   - 本机 API Key 存为平台秘密 `api:<providerId>`，填写时的来源（`origin`）存为 `origin:<providerId>`。所有本机 Key、origin、同步基线和同步状态的读写都通过 `withKeyAccess(platform, ...)`（`src/keyAccess.ts`）按平台实例串行排队，锁内不等待网络请求。
   - `engine.hasKey(providerId)` 严格要求 `api:<id>` 存在且 `origin:<id>` 与服务商当前地址的 `origin` 一致；发请求前 `credentials()` 同样核对来源，不匹配时绝不发送旧 Key。
-  - `engine.hasStoredKey(providerId)` 检查本机是否存有该服务商的任意 Key（包括属于原地址的旧 Key）。服务商地址在另一台设备上变更后，`hasKey` 为假而 `hasStoredKey` 为真，「模型服务」页会提示本机 Key 属于原地址并提供「清除 Key」按钮；清除旧 Key 后，用正确的同步密码再次同步即可取回云端为新地址保存的 Key。
+  - `engine.hasStoredKey(providerId)` 检查本机是否存有该服务商的任意 Key（包括属于原地址的旧 Key）。服务商地址在另一台设备上变更后，`hasKey` 为假而 `hasStoredKey` 为真，「模型服务」页会随已保存地址、`Snapshot.keyRevision` 及同步完成即时刷新 Key 状态（忽略过期异步结果），提示本机 Key 属于原地址并提供「清除 Key」按钮；清除旧 Key 后，用正确的同步密码再次同步即可取回云端为新地址保存的 Key。
+  - 「模型服务」页尚未保存的 Key 输入按输入时的服务商与地址来源隔离：同源刷新保留未保存的 Key、模型输入和草稿；已有服务商的地址变更为异源时清空未保存的 Key 并提示重新填写，提交前再次核对当前引擎来源，避免旧输入跨来源绑定。新建服务商及先改地址再填 Key 的流程不受限制。
   - 本机修改服务商来源或删除服务商时，`saveProvider` 会排队解绑（先清 `origin:<id>` 再删 `api:<id>`）。每次本机成功写入或清除 Key 后，引擎递增内存字段 `Snapshot.keyRevision`（不落盘、不同步），供同步调度触发同步。
 - `assistants`（「助手」）：助手的增删改和复制，可切换普通对话和涩涩模式，选择服务商、模型、涩涩预设，设置温度和最大输出 tokens。
 - `presets`（「涩涩预设」）：涩涩预设的增删改、复制和恢复默认。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。

@@ -12,6 +12,7 @@ const USER = 'e2e-keys-user'
 const DAV_PASSWORD = 'FAKE-E2E-DAV-PASSWORD'
 const VAULT = 'FAKE-E2E-VAULT-PASSPHRASE'
 const OLD_KEY = 'sk-fake-e2e-old-address'
+const TEMP_KEY_A = 'sk-fake-e2e-unsaved-for-old-origin'
 const NEW_KEY = 'sk-fake-e2e-new-address'
 const OTHER_KEY = 'sk-fake-e2e-other-provider'
 const MOVED = '迁移的服务'
@@ -143,7 +144,7 @@ async function keyHint(dialog, expected) {
 }
 
 /** 在同步页填写设置后点「保存并立即同步」。 */
-async function saveAndSync(dialog, { url, passphrase } = {}) {
+async function saveAndSync(dialog, { url, passphrase, auto } = {}) {
   await dialog.getByRole('tab', { name: '同步' }).click()
   const address = dialog.getByRole('group', { name: 'WebDAV 地址' }).locator('input')
   await address.waitFor()
@@ -153,6 +154,7 @@ async function saveAndSync(dialog, { url, passphrase } = {}) {
     await dialog.getByRole('group', { name: '密码', exact: true }).locator('input[type="password"]').fill(DAV_PASSWORD)
   }
   if (passphrase) await dialog.getByRole('group', { name: '同步密码（可选）' }).locator('input[type="password"]').fill(passphrase)
+  if (auto !== undefined) await dialog.locator('.sp-switch input').setChecked(auto)
   await dialog.getByRole('button', { name: '保存并立即同步' }).click()
 }
 
@@ -250,6 +252,113 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       assert.deepEqual(newApi.keys, [NEW_KEY])
       assert.deepEqual(oldApi.keys, [])
       for (const [path, file] of dav.files) if (path !== secretsPath) assert.ok(!file.body.includes('sk-fake'), path)
+      a.assertClean()
+      b.assertClean()
+    } finally {
+      await a.context.close()
+      await b.context.close()
+    }
+  })
+
+  it('保持模型服务页打开时：同源后台刷新保留输入；异源后台变更即时刷新提示并清空旧 Key 输入，不误绑定到新来源', async () => {
+    const davUrl = `${dav.base}/sprig-e2e-live-open/`
+    const beforeNewKeys = newApi.keys.length
+    const beforeOldKeys = oldApi.keys.length
+    const b = await openDevice(browser, vite.url)
+    const a = await openDevice(browser, vite.url)
+    try {
+      // 设备 B 新建服务商（故意先填 API Key 再填地址，确认新建不受限制），并开启自动同步。
+      await b.dialog.getByRole('tab', { name: '模型服务' }).click()
+      await b.dialog.getByRole('button', { name: /添加服务商/ }).click()
+      await b.dialog.getByRole('group', { name: '名称' }).locator('input').fill(MOVED)
+      await b.dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(OLD_KEY)
+      await b.dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(`${oldApi.base}/v1`)
+      await b.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await keyHint(b.dialog, '已保存在本机')
+
+      // 设备 B 先不填同步密码并开启自动同步（不建立密钥基线，后续异源变更时保留本机旧 Key 供不匹配提示验证）。
+      await saveAndSync(b.dialog, { url: davUrl, auto: true })
+      await synced(b.dialog)
+      await saveAndSync(a.dialog, { url: davUrl, passphrase: VAULT })
+      await synced(a.dialog)
+
+      // 设备 B 回到「模型服务」选中该服务商并保持页面打开，输入尚未保存的新 Key（面向 oldApi）和模型草稿。
+      await openProvider(b.dialog, MOVED, '已保存在本机')
+      const urlInput = b.dialog.getByRole('group', { name: '接口地址' }).locator('input')
+      const keyInput = b.dialog.getByRole('group', { name: 'API Key' }).locator('input')
+      const modelInput = b.dialog.getByRole('group', { name: '模型' }).locator('input')
+      const saveKeyBtn = b.dialog.getByRole('button', { name: '保存 Key' })
+      const saveBtn = b.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' })
+
+      await keyInput.fill(TEMP_KEY_A)
+      await modelInput.fill('draft-model-keep')
+
+      // 阶段 1：设备 A 在同源下把路径改为 /v2 并同步；设备 B 保持「模型服务」打开并通过 visibilitychange 后台同步。
+      await openProvider(a.dialog, MOVED, /已保存在本机|未设置/)
+      await a.dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(`${oldApi.base}/v2`)
+      await a.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await a.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+
+      await b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await waitFor(async () => (await urlInput.inputValue()) === `${oldApi.base}/v2`, '同源路径更新同步到设备 B')
+
+      // 同源刷新后：未保存的 Key、模型输入和 Key 可用提示全部保留。
+      assert.equal(await keyInput.inputValue(), TEMP_KEY_A)
+      assert.equal(await modelInput.inputValue(), 'draft-model-keep')
+      await keyHint(b.dialog, '已保存在本机')
+      assert.equal(await b.dialog.locator('.sp-note.is-error').count(), 0)
+
+      // 阶段 2：设备 A 把服务商地址改为异源 newApi 并保存 NEW_KEY 后同步；
+      // 设备 B 仍停留在「模型服务」且输入框里还有为 oldApi 填写的 TEMP_KEY_A。
+      await openProvider(a.dialog, MOVED, /已保存在本机|未设置/)
+      await a.dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(`${newApi.base}/v1`)
+      await a.dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(NEW_KEY)
+      await a.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await a.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+
+      await b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await waitFor(async () => (await urlInput.inputValue()) === `${newApi.base}/v1`, '异源地址更新同步到设备 B')
+
+      // 页面未切换：Key 状态立即刷新为「属于原来的服务地址」，旧输入 TEMP_KEY_A 已清空并提示重新填写，两个保存按钮均禁用。
+      await keyHint(b.dialog, '属于原来的服务地址')
+      assert.equal(await keyInput.getAttribute('placeholder'), '粘贴 API Key')
+      assert.equal(await keyInput.inputValue(), '')
+      await b.dialog.locator('.sp-note.is-error', { hasText: '服务地址已变更，已清空尚未保存的 API Key，请重新填写。' }).waitFor()
+      assert.equal(await saveKeyBtn.isDisabled(), true)
+      assert.equal(await saveBtn.isDisabled(), true)
+
+      // 此时拉取模型必须被拦截，oldApi/newApi 均未收到 TEMP_KEY_A 或错源 Key。
+      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
+      await b.dialog.locator('.sp-note.is-error', { hasText: '服务地址已变更，请重新填写 API Key' }).waitFor()
+      assert.deepEqual(newApi.keys.slice(beforeNewKeys), [])
+      assert.deepEqual(oldApi.keys.slice(beforeOldKeys), [])
+
+      // 阶段 3：清除旧 Key，填入同步密码后回到「模型服务」保持打开，由后台自动同步取回云端 NEW_KEY，提示实时刷新为「已保存在本机」。
+      await b.dialog.getByRole('button', { name: '清除 Key' }).click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor()
+      await keyHint(b.dialog, '未设置')
+
+      await b.dialog.getByRole('tab', { name: '同步' }).click()
+      await b.dialog.getByRole('group', { name: '同步密码（可选）' }).locator('input[type="password"]').fill(VAULT)
+      await b.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await openProvider(b.dialog, MOVED, '未设置')
+
+      await b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await keyHint(b.dialog, '已保存在本机')
+      assert.equal(await keyInput.getAttribute('placeholder'), '••••••••（已保存）')
+
+      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
+      assert.deepEqual(newApi.keys.slice(beforeNewKeys), [NEW_KEY])
+      assert.ok(!newApi.keys.includes(TEMP_KEY_A))
+      assert.ok(!newApi.keys.includes(OLD_KEY))
+
       a.assertClean()
       b.assertClean()
     } finally {
