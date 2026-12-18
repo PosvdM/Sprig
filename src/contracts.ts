@@ -8,7 +8,8 @@ export type Preset = Row & { name: string; system: string; instruction: string; 
 export type Topic = Row & { assistantId: string; title: string; leafId: string | null }
 export type Message = Row & { topicId: string; parentId: string | null; role: 'user' | 'assistant'; text: string; status: 'pending' | 'done' | 'error' | 'cancelled'; mode: Mode; error?: string; model?: string; trace?: Record<string,unknown>[] }
 export type Library = { providers: Provider[]; assistants: Assistant[]; presets: Preset[]; topics: Topic[]; messages: Message[] }
-export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string }
+// keyRevision: increases after each API Key write or removal on this device; never stored or synced.
+export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string; keyRevision?: number }
 export interface Engine {
   getSnapshot(): Snapshot
   subscribe(fn: () => void): () => void

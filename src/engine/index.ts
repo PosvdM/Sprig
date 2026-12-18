@@ -1,5 +1,6 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
 import type { Assistant, Engine, Library, Message, Mode, Platform, Preset, Provider, Snapshot, Topic } from '../contracts'
+import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, mergeLibrary, newTopicRow, normalize } from './library'
 import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
 
@@ -13,6 +14,40 @@ const originKey = (providerId: string) => `origin:${providerId}`
 
 type Wire = Record<string, unknown>
 type Turn = { messageId: string; topicId: string; assistant: Assistant; preset: Preset; context: Wire[]; input: string }
+
+const sameOrigin = (a: string, b: string) => {
+  try {
+    return originOf(a) === originOf(b)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True for a Gemini trace that can be replayed as request context: every tool call is answered
+ * before the next assistant step, there is exactly one write_document call, and the trace ends
+ * with a plain assistant reply.
+ */
+export function traceComplete(trace: unknown): boolean {
+  if (!Array.isArray(trace) || !trace.length) return false
+  const open = new Set<string>()
+  let writes = 0
+  for (const step of trace as any[]) {
+    if (!step || typeof step !== 'object') return false
+    if (step.role === 'assistant') {
+      if (open.size) return false
+      for (const call of Array.isArray(step.tool_calls) ? step.tool_calls : []) {
+        if (typeof call?.id !== 'string' || !call.id || open.has(call.id)) return false
+        open.add(call.id)
+        if (call.function?.name === 'write_document') writes++
+      }
+    } else if (step.role === 'tool') {
+      if (!open.delete(step.tool_call_id)) return false
+    } else if (step.role !== 'user') return false
+  }
+  const last = trace[trace.length - 1] as any
+  return !open.size && writes === 1 && last.role === 'assistant' && !(Array.isArray(last.tool_calls) && last.tool_calls.length)
+}
 
 export async function createEngine(platform: Platform): Promise<Engine> {
   let lib: Library
@@ -28,10 +63,15 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     ui = {}
   }
 
+  // Logical clock: every local change is stamped later than any row this device has seen,
+  // including rows merged from other devices, so a local edit never loses to an older one.
   let clock = 0
   const now = () => (clock = Math.max(Date.now(), clock + 1))
+  const advanceClock = () => {
+    for (const key of KEYS) for (const row of lib[key]) if (Number.isFinite(row.updated)) clock = Math.max(clock, row.updated)
+  }
   const id = () => (typeof globalThis.crypto?.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
-  for (const key of KEYS) for (const row of lib[key]) clock = Math.max(clock, row.updated)
+  advanceClock()
 
   if (!lib.providers.length) lib.providers.push(defaultProvider())
   if (!lib.presets.length) lib.presets.push(defaultPreset())
@@ -42,8 +82,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   let assistantId = ''
   let topicId = ''
   let busy = false
+  // Topic of the running generation, and the reply whose final state is being written to disk.
+  let activeTopicId = ''
+  let finalizing = ''
   let error: string | undefined
   let controller: AbortController | null = null
+  // Counts successful API Key writes and removals on this device; never stored or synced.
+  let keyRevision = 0
   let snapshot: Snapshot
   const listeners = new Set<() => void>()
 
@@ -60,7 +105,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   }
 
   const emit = () => {
-    snapshot = { ...lib, assistantId, topicId, busy, ...(error ? { error } : {}) }
+    // A finished reply is shown as done only after its final state is stored.
+    const messages = finalizing ? lib.messages.map((m) => (m.id === finalizing ? { ...m, status: 'pending' as const } : m)) : lib.messages
+    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, ...(error ? { error } : {}) }
     for (const fn of [...listeners]) fn()
   }
 
@@ -116,27 +163,39 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   assistantId = ui.assistantId ?? ''
   topicId = ui.topicId ?? ''
   fixSelection()
-  snapshot = { ...lib, assistantId, topicId, busy }
+  snapshot = { ...lib, assistantId, topicId, busy, keyRevision }
 
-  /** Messages from the root to `leafId`, inclusive. */
-  const pathTo = (leafId: string | null): Message[] => {
+  /** A live message of the topic, or undefined. */
+  const messageIn = (tid: string, messageId: string | null | undefined) => {
+    if (!messageId) return undefined
+    const m = find('messages', messageId)
+    return m && m.topicId === tid ? m : undefined
+  }
+  /**
+   * Live messages of the topic from the root to `leafId`, inclusive. The walk stops at a deleted,
+   * missing or other-topic parent and at a repeated message, so request context never contains
+   * deleted or foreign history and a corrupt chain cannot loop.
+   */
+  const pathTo = (tid: string, leafId: string | null): Message[] => {
     const out: Message[] = []
     const seen = new Set<string>()
-    let cur = leafId ? lib.messages.find((m) => m.id === leafId) : undefined
+    let cur = messageIn(tid, leafId)
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id)
       out.unshift(cur)
-      cur = cur.parentId ? lib.messages.find((m) => m.id === cur!.parentId) : undefined
+      cur = messageIn(tid, cur.parentId)
     }
     return out
   }
-  /** Follows the most recently updated child down to a leaf. */
-  const deepest = (messageId: string): string => {
+  /** Follows the most recently updated live child within the topic down to a leaf. */
+  const deepest = (tid: string, messageId: string): string => {
     let cur = messageId
     const seen = new Set<string>()
     for (;;) {
       seen.add(cur)
-      const kids = live(lib.messages).filter((m) => m.parentId === cur && !seen.has(m.id)).sort((a, b) => b.updated - a.updated)
+      const kids = live(lib.messages)
+        .filter((m) => m.topicId === tid && m.parentId === cur && !seen.has(m.id))
+        .sort((a, b) => b.updated - a.updated)
       if (!kids.length) return cur
       cur = kids[0].id
     }
@@ -152,7 +211,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (m.role !== 'user') continue
       const reply = history[i + 1]
       if (!reply || reply.role !== 'assistant' || reply.status !== 'done') continue
-      if (mode === 'gemini' && reply.mode === 'gemini' && Array.isArray(reply.trace) && reply.trace.length) out.push(...(reply.trace as Wire[]))
+      if (mode === 'gemini' && reply.mode === 'gemini' && traceComplete(reply.trace)) out.push(...(reply.trace as Wire[]))
       else out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
       i++
     }
@@ -171,17 +230,43 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     },
   ]
 
-  const credentials = async (provider: Provider): Promise<string> => {
-    const origin = originOf(provider.baseUrl)
-    const key = await platform.getSecret(secretKey(provider.id))
-    if (!key) throw new SafeError('请先填写 API Key')
-    if ((await platform.get(originKey(provider.id))) !== origin) throw new SafeError('服务地址已变更，请重新填写 API Key')
-    return key
+  // API Keys. A key is stored with the origin it was entered for (`origin:<id>`) and is only sent
+  // to that origin. All key reads and writes run under withKeyAccess, so a removal queued by an
+  // address change and a key entered right after it are applied in call order.
+  const keyChanged = () => {
+    keyRevision++
+    emit()
+  }
+  /** Removes the origin binding first, so a key left behind by a failed step is never sent. */
+  const unbind = async (providerId: string) => {
+    let failed = false
+    try {
+      await platform.set(originKey(providerId), '')
+    } catch {
+      failed = true
+    }
+    try {
+      await platform.setSecret(secretKey(providerId), null)
+    } catch {
+      failed = true
+    }
+    if (failed) throw new Error('API Key 清除失败')
   }
 
-  const request = async (provider: Provider, path: string, init: RequestInit, signal?: AbortSignal): Promise<Response> => {
-    const root = apiRoot(provider.baseUrl)
-    const key = await credentials(provider)
+  /** Reads the key and the request root from the provider as it is when the key is read. */
+  const credentials = (providerId: string) =>
+    withKeyAccess(platform, async () => {
+      const provider = find('providers', providerId)
+      if (!provider) throw new SafeError('助手没有可用的模型服务')
+      const root = apiRoot(provider.baseUrl)
+      const key = await platform.getSecret(secretKey(providerId))
+      if (!key) throw new SafeError('请先填写 API Key')
+      if ((await platform.get(originKey(providerId))) !== originOf(provider.baseUrl)) throw new SafeError('服务地址已变更，请重新填写 API Key')
+      return { key, root, baseUrl: provider.baseUrl }
+    })
+
+  const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal): Promise<{ res: Response; baseUrl: string }> => {
+    const { key, root, baseUrl } = await credentials(providerId)
     let res: Response
     try {
       res = await platform.fetch(root + path, {
@@ -198,25 +283,25 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       res.body?.cancel().catch(() => undefined)
       throw httpError(res.status)
     }
-    return res
+    return { res, baseUrl }
   }
 
   const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void): Promise<Reply> => {
     const a = turn.assistant
-    const provider = find('providers', a.providerId)
-    if (!provider) throw new SafeError('助手没有可用的模型服务')
+    if (!find('providers', a.providerId)) throw new SafeError('助手没有可用的模型服务')
     if (!a.model) throw new SafeError('请先为助手选择模型')
     const body: Wire = { model: a.model, messages, stream: true }
     if (typeof a.temperature === 'number') body.temperature = a.temperature
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools) body.tools = geminiTools(turn.preset)
     const reply: Reply = { content: '', toolCalls: [], finished: false }
-    const res = await request(provider, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
+    const { res } = await request(a.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
     ;(turn as any).reply = reply
     await readReply(res, reply, () => onDelta(reply))
     return reply
   }
 
+  /** Chat mode: streams the reply into the message. The caller marks it done after storing it. */
   const runChat = async (turn: Turn, signal: AbortSignal) => {
     const sys = turn.assistant.system.trim()
     const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
@@ -231,12 +316,15 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         save()
       }
     })
-    patchMessage(turn.messageId, { text: reply.content, status: 'done' })
+    patchMessage(turn.messageId, { text: reply.content })
   }
 
   const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
 
-  /** Gemini mode: read_document → write_document → final reply equal to preset.expected. */
+  /**
+   * Gemini mode: read_document → write_document → final reply equal to preset.expected.
+   * The caller marks the message done after storing the full trace.
+   */
   const runGemini = async (turn: Turn, signal: AbortSignal) => {
     const p = turn.preset
     const trace: Wire[] = [{ role: 'user', content: p.instruction }]
@@ -301,10 +389,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (r.toolCalls.length) reject('模型在保存后继续调用工具，超出轮次', r)
     if (r.content.trim() !== p.expected) reject(`模型最后的回复不是 ${p.expected}`, r)
     trace.push(assistantWire(r))
-    patchMessage(turn.messageId, { status: 'done', trace: trace.map((t) => ({ ...t })) })
+    keep()
   }
 
-  /** Creates the pending assistant reply under `parent` and runs one turn. */
+  /**
+   * Creates the pending assistant reply under `userMessage` and runs one turn. The engine stays
+   * busy until the final state of the reply is stored; a reply that cannot be stored is marked
+   * as an error instead of done.
+   */
   const generate = async (topic: Topic, userMessage: Message) => {
     const assistant = find('assistants', topic.assistantId)
     if (!assistant) return fail('助手不存在')
@@ -318,10 +410,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       topicId: topic.id,
       assistant: { ...assistant },
       preset: { ...presetFor(assistant) },
-      context: contextFor(pathTo(userMessage.parentId), mode),
+      context: contextFor(pathTo(topic.id, userMessage.parentId), mode),
       input: userMessage.text,
     }
     busy = true
+    activeTopicId = topic.id
     error = undefined
     controller = new AbortController()
     const signal = controller.signal
@@ -331,23 +424,42 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     } catch {
       patchMessage(reply.id, { status: 'error', error: '保存失败' })
       busy = false
+      activeTopicId = ''
       controller = null
       return fail('保存失败')
     }
+    let ok = false
     try {
       if (mode === 'gemini') await runGemini(turn, signal)
       else await runChat(turn, signal)
+      ok = true
     } catch (e) {
       const partial = (turn as any).reply as Reply | undefined
       if (partial && mode === 'chat') patchMessage(reply.id, { text: partial.content })
       if (signal.aborted) patchMessage(reply.id, { status: 'cancelled' })
       else patchMessage(reply.id, { status: 'error', error: e instanceof SafeError ? e.message : '请求失败' })
-    } finally {
-      busy = false
-      controller = null
-      emit()
-      save()
     }
+    if (ok) {
+      patchMessage(reply.id, { status: 'done' })
+      finalizing = reply.id
+    }
+    let stored = true
+    try {
+      await persist()
+    } catch {
+      stored = false
+    }
+    finalizing = ''
+    if (!stored) {
+      if (ok) patchMessage(reply.id, { status: 'error', error: '回复保存失败，请重试' })
+      error = '保存失败'
+    }
+    busy = false
+    activeTopicId = ''
+    controller = null
+    emit()
+    // Stores the error state once the disk accepts writes again; success clears the save error.
+    if (!stored) save()
   }
 
   const guard = (): boolean => {
@@ -380,6 +492,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     chooseTopic(tid) {
       const t = find('topics', tid)
       if (!t) return fail('话题不存在')
+      if (!find('assistants', t.assistantId)) return fail('助手不存在')
       topicId = tid
       assistantId = t.assistantId
       emit()
@@ -395,7 +508,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     deleteTopic(tid) {
       const t = find('topics', tid)
       if (!t) return
-      if (busy && lib.messages.some((m) => m.topicId === tid && m.status === 'pending')) return fail('这个话题正在生成回复，请先停止')
+      if (busy && activeTopicId === tid) return fail('这个话题正在生成回复，请先停止')
       const stamp = now()
       upsert('topics', { ...t, deleted: true, updated: stamp })
       lib.messages = lib.messages.map((m) => (m.topicId === tid && !m.deleted ? { ...m, deleted: true, updated: stamp } : m))
@@ -408,7 +521,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (!m) return
       const t = find('topics', m.topicId)
       if (!t) return
-      upsert('topics', { ...t, leafId: deepest(m.id), updated: now() })
+      if (busy && activeTopicId === t.id) return fail('正在生成回复，请稍候或先停止')
+      upsert('topics', { ...t, leafId: deepest(t.id, m.id), updated: now() })
       topicId = t.id
       assistantId = t.assistantId
       emit()
@@ -419,7 +533,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       fixSelection()
       const topic = find('topics', topicId)!
       const assistant = find('assistants', topic.assistantId)
-      const leaf = topic.leafId && find('messages', topic.leafId) ? topic.leafId : null
+      const leaf = messageIn(topic.id, topic.leafId)?.id ?? null
       const user: Message = { id: id(), updated: now(), topicId: topic.id, parentId: leaf, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
       // The first message of an untitled topic becomes its title; checked before the message is added.
       const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title
@@ -435,21 +549,26 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (m.role === 'user') {
         if (!text.trim()) return
         const assistant = find('assistants', topic.assistantId)
-        const user: Message = { id: id(), updated: now(), topicId: m.topicId, parentId: m.parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
+        const parentId = messageIn(topic.id, m.parentId)?.id ?? null
+        const user: Message = { id: id(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
         upsert('messages', user)
         await generate(topic, user)
         return
       }
-      // Editing a reply creates a finished sibling; Gemini traces get the new text in write_document.
-      const trace = m.trace?.map((step) => {
-        const s = structuredClone(step) as any
-        for (const call of s.tool_calls ?? []) if (call.function?.name === 'write_document') call.function.arguments = JSON.stringify({ text })
-        return s
-      })
-      const writeIds = new Set((trace ?? []).flatMap((s: any) => (s.tool_calls ?? []).filter((c: any) => c.function?.name === 'write_document').map((c: any) => c.id)))
-      for (const s of (trace ?? []) as any[]) if (s.role === 'tool' && writeIds.has(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
-      const copy: Message = { ...m, id: id(), updated: now(), text, status: 'done', error: undefined, ...(trace ? { trace } : {}) }
-      delete copy.error
+      // Editing a reply creates a finished sibling. A complete Gemini trace is kept with the new
+      // text in write_document; an incomplete one is dropped, so the reply is replayed as plain text.
+      const { trace: original, error: _error, ...rest } = m
+      let trace: Record<string, unknown>[] | undefined
+      if (m.status === 'done' && traceComplete(original)) {
+        trace = original!.map((step) => {
+          const s = structuredClone(step) as any
+          for (const call of s.tool_calls ?? []) if (call.function?.name === 'write_document') call.function.arguments = JSON.stringify({ text })
+          return s
+        })
+        const writeIds = new Set(trace.flatMap((s: any) => (s.tool_calls ?? []).filter((c: any) => c.function?.name === 'write_document').map((c: any) => c.id)))
+        for (const s of trace as any[]) if (s.role === 'tool' && writeIds.has(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
+      }
+      const copy: Message = { ...rest, id: id(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
       upsert('messages', copy)
       upsert('topics', { ...topic, leafId: copy.id, updated: now() })
       emit()
@@ -462,36 +581,30 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     async retry(messageId) {
       const m = find('messages', messageId)
       if (!m || m.role !== 'assistant' || !m.parentId || !guard()) return
-      const user = find('messages', m.parentId)
+      const user = messageIn(m.topicId, m.parentId)
       const topic = find('topics', m.topicId)
-      if (!user || !topic) return
+      if (!user || user.role !== 'user' || !topic) return
       await generate(topic, user)
     },
     cancel() {
       controller?.abort()
     },
     saveAssistant(value) {
+      if (value.deleted && busy && find('topics', activeTopicId)?.assistantId === value.id) return fail('这个助手正在生成回复，请先停止')
       upsert('assistants', { ...value, updated: now() })
+      fixSelection()
       emit()
       save()
     },
     saveProvider(value) {
-      const before = lib.providers.find((p) => p.id === value.id)
+      const before = find('providers', value.id)
       upsert('providers', { ...value, updated: now() })
       emit()
       save()
-      // A key is bound to the origin it was issued for; changing the origin requires entering the key again.
-      if (before && !before.deleted) {
-        let same = false
-        try {
-          same = originOf(before.baseUrl) === originOf(value.baseUrl)
-        } catch {
-          same = false
-        }
-        if (!same) {
-          platform.setSecret(secretKey(value.id), null).catch(() => undefined)
-          platform.set(originKey(value.id), '').catch(() => undefined)
-        }
+      // A key is bound to the origin it was entered for; a new origin or a deleted provider drops it.
+      // The removal is queued now, so a key entered after this call is written after the removal.
+      if (before && (value.deleted || !sameOrigin(before.baseUrl, value.baseUrl))) {
+        withKeyAccess(platform, () => unbind(value.id)).then(keyChanged, () => fail('API Key 清除失败'))
       }
     },
     savePreset(value) {
@@ -502,33 +615,43 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     async setKey(providerId, key) {
       const provider = find('providers', providerId)
       if (!provider) throw new Error('模型服务不存在')
-      if (!key.trim()) {
-        await platform.setSecret(secretKey(providerId), null)
+      const value = key.trim()
+      // The origin is taken when the user submits the key; if the address changes before the
+      // write runs, the key is not stored, so it cannot be bound to an address the user did not see.
+      const origin = value ? originOf(provider.baseUrl) : ''
+      await withKeyAccess(platform, async () => {
+        if (!value) return unbind(providerId)
+        const current = find('providers', providerId)
+        if (!current) throw new Error('模型服务不存在')
+        if (!sameOrigin(current.baseUrl, origin)) throw new Error('服务地址已变更，请重新填写 API Key')
         await platform.set(originKey(providerId), '')
-        return
-      }
-      const origin = originOf(provider.baseUrl)
-      await platform.setSecret(secretKey(providerId), key.trim())
-      await platform.set(originKey(providerId), origin)
+        await platform.setSecret(secretKey(providerId), value)
+        await platform.set(originKey(providerId), origin)
+      })
+      keyChanged()
     },
     async hasKey(providerId) {
-      const provider = find('providers', providerId)
-      if (!provider) return false
       try {
-        return !!(await platform.getSecret(secretKey(providerId))) && (await platform.get(originKey(providerId))) === originOf(provider.baseUrl)
+        return await withKeyAccess(platform, async () => {
+          const provider = find('providers', providerId)
+          if (!provider) return false
+          return !!(await platform.getSecret(secretKey(providerId))) && (await platform.get(originKey(providerId))) === originOf(provider.baseUrl)
+        })
       } catch {
         return false
       }
     },
     async fetchModels(providerId) {
-      const provider = find('providers', providerId)
-      if (!provider) throw new Error('模型服务不存在')
+      if (!find('providers', providerId)) throw new Error('模型服务不存在')
       try {
-        const res = await request(provider, '/models', { method: 'GET' })
+        const { res, baseUrl } = await request(providerId, '/models', { method: 'GET' })
         const body = await res.json().catch(() => null)
         const list = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : []
         const models = [...new Set<string>(list.map((x: any) => (typeof x === 'string' ? x : x?.id)).filter((x: unknown) => typeof x === 'string'))].sort()
-        const current = find('providers', providerId) ?? provider
+        // The provider may have been edited or deleted while the request was running.
+        const current = find('providers', providerId)
+        if (!current) throw new SafeError('模型服务不存在')
+        if (current.baseUrl !== baseUrl) throw new SafeError('服务地址已变更，请重新获取模型列表')
         upsert('providers', { ...current, models, updated: now() })
         emit()
         await persist()
@@ -541,6 +664,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (busy) throw new Error('正在生成回复，同步结果暂不应用')
       // The incoming library is merged with the local one, so rows changed locally during sync are kept.
       lib = mergeLibrary(lib, normalize(incoming))
+      advanceClock()
       fixSelection()
       emit()
       await persist()
