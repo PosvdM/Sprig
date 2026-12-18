@@ -137,6 +137,191 @@ describe('deleting a topic while another device keeps chatting', () => {
   })
 })
 
+/**
+ * Adds a chain of messages to a topic the way the engine does: each message continues the topic's
+ * current leaf when that leaf is a live message of the topic, and the topic's `leafId` and
+ * `updated` follow the newest message. `parent` starts the chain under another message (a retry).
+ */
+function say(source: Library, topicId: string, rows: [id: string, at: number][], parent?: string): Library {
+  const t = byId(source.topics, topicId)!
+  const leafRow = byId(source.messages, t.leafId ?? '')
+  let leaf = parent ?? (leafRow && !leafRow.deleted && leafRow.topicId === topicId ? leafRow.id : null)
+  const added: Message[] = []
+  let role = byId(source.messages, leaf ?? '')?.role
+  for (const [id, at] of rows) {
+    role = role === 'user' ? 'assistant' : 'user'
+    added.push(msg({ id, updated: at, topicId, parentId: leaf, role, text: `${id} 的内容` }))
+    leaf = id
+  }
+  const last = rows[rows.length - 1][1]
+  return {
+    ...source,
+    topics: source.topics.map((x) => (x.id === topicId ? { ...x, leafId: leaf, updated: Math.max(x.updated, last) } : x)),
+    messages: [...source.messages, ...added],
+  }
+}
+
+const liveIds = (rows: { id: string; deleted?: boolean }[]) => rows.filter((r) => !r.deleted).map((r) => r.id)
+const pathOf = (library: Library, topicId: string) => conversation(snapshot(library, 'a1', topicId)).path.map((m) => m.id)
+
+describe('continuing a conversation whose earlier turns were moved to a recovery topic', () => {
+  // B writes x1, y1 in t1 and uploads them. A never downloads them and deletes t1 at 105, so the
+  // merge moves x1, y1 to t1~r. B, still offline, then continues t1 at 110, which also refreshes
+  // t1.updated past the deletion.
+  const b1 = say(shared(), 't1', [['x1', 100], ['y1', 101]])
+  const remote = () => mergeLibraries(b1, deleteTopicOn(shared(), 't1', 105))
+  const b2 = say(b1, 't1', [['x2', 110], ['y2', 111]])
+
+  it('moves the continuation after its earlier turns instead of splitting the conversation', () => {
+    expect(byId(remote().messages, 'y1')!.topicId).toBe('t1~r')
+    const merged = expectLaws(remote(), b2)
+
+    expect(byId(merged.messages, 'x2')).toMatchObject({ topicId: 't1~r', parentId: 'y1' })
+    expect(byId(merged.messages, 'y2')).toMatchObject({ topicId: 't1~r', parentId: 'x2' })
+    expect(byId(merged.topics, 't1~r')).toMatchObject({ leafId: 'y2', title: `旧话题${RECOVERED_LABEL}` })
+    expect(pathOf(merged, 't1~r')).toEqual(['x1', 'y1', 'x2', 'y2'])
+    // The topic A deleted does not come back empty, and the turns A saw stay deleted.
+    expect(byId(merged.topics, 't1')!.deleted).toBe(true)
+    expect(liveIds(merged.messages)).toEqual(['x1', 'x2', 'y1', 'y2'])
+    expect(getTopicsForAssistant(snapshot(merged, 'a1', 't1~r'), 'a1').map((t) => t.id)).toEqual(['t1~r'])
+  })
+
+  it('keeps the branch the writer chose and the other versions of a reply', () => {
+    // B retried the last reply; the retry y2b is the selected branch.
+    const retried = say(b2, 't1', [['y2b', 112]], 'x2')
+    const merged = expectLaws(remote(), retried)
+    expect(byId(merged.topics, 't1~r')!.leafId).toBe('y2b')
+    expect(byId(merged.messages, 'y2')).toMatchObject({ topicId: 't1~r', parentId: 'x2' })
+    expect(pathOf(merged, 't1~r')).toEqual(['x1', 'y1', 'x2', 'y2b'])
+  })
+
+  it('leaves an edited first turn whose parent was deleted in the topic and selects it there', () => {
+    // B edited x1 (a new version under m2, which A deleted) and then went back to continue y1.
+    const edited = say(say(b1, 't1', [['x1b', 106], ['y1b', 107]], 'm2'), 't1', [['x2', 110], ['y2', 111]], 'y1')
+    const merged = expectLaws(remote(), edited)
+    expect(pathOf(merged, 't1~r')).toEqual(['x1', 'y1', 'x2', 'y2'])
+    expect(byId(merged.topics, 't1')).toMatchObject({ leafId: 'y1b', updated: 112 })
+    expect(byId(merged.topics, 't1')!.deleted).toBeUndefined()
+    expect(pathOf(merged, 't1')).toEqual(['x1b', 'y1b'])
+  })
+
+  it('keeps the branch selected in the recovery topic when the continuation forks elsewhere', () => {
+    // A answered y1 in the recovery topic before B's continuation arrived.
+    const onA = say(remote(), 't1~r', [['w1', 200], ['w2', 201]])
+    const selected = byId(onA.topics, 't1~r')!
+    const merged = expectLaws(onA, b2)
+    expect(byId(merged.topics, 't1~r')).toEqual(selected)
+    expect(byId(merged.messages, 'x2')).toMatchObject({ topicId: 't1~r', parentId: 'y1' })
+    expect(pathOf(merged, 't1~r')).toEqual(['x1', 'y1', 'w1', 'w2'])
+    const branch = conversation(snapshot(merged, 'a1', 't1~r'))
+    expect(branch.siblings(byId(merged.messages, 'w1')!).map((m) => m.id)).toEqual(['x2', 'w1'])
+  })
+
+  it('stays settled when the recovery topic is deleted again and old snapshots are replayed', () => {
+    const merged = mergeLibraries(remote(), b2)
+    const gone = deleteTopicOn(merged, 't1~r', 300)
+    expect(mergeLibraries(gone, b2)).toEqual(mergeLibraries(gone, emptyLib()))
+    expect(mergeLibraries(gone, b1)).toEqual(mergeLibraries(gone, emptyLib()))
+    expect(liveIds(mergeLibraries(gone, b2).topics)).toEqual([])
+  })
+
+  it('does not bring deleted turns into the context when the recovery topic was deleted first', () => {
+    // A deleted the recovery topic before B's continuation arrived: x1, y1 stay deleted.
+    const gone = deleteTopicOn(remote(), 't1~r', 106)
+    const merged = expectLaws(gone, b2)
+    expect(byId(merged.messages, 'x2')).toMatchObject({ topicId: 't1', parentId: 'y1' })
+    expect(byId(merged.messages, 'y1')!.deleted).toBe(true)
+    expect(pathOf(merged, 't1')).toEqual(['x2', 'y2'])
+  })
+
+  it('gives the offline device the whole conversation in the next request', async () => {
+    const requests: { messages: { role: string; content: string }[] }[] = []
+    const reply = `data: ${JSON.stringify({ choices: [{ delta: { content: '好的' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
+    const store = new Map<string, string>([['library', JSON.stringify({ ...b2, presets: [defaultPreset()] })], ['ui', JSON.stringify({ assistantId: 'a1', topicId: 't1' })]])
+    const secrets = new Map<string, string>()
+    const platform: Platform = {
+      fetch: (async (_url: unknown, init: RequestInit = {}) => {
+        requests.push(JSON.parse(String(init.body)))
+        return new Response(reply, { headers: { 'Content-Type': 'text/event-stream' } })
+      }) as typeof fetch,
+      get: async (name) => store.get(name) ?? null,
+      set: async (name, value) => void store.set(name, value),
+      getSecret: async (name) => secrets.get(name) ?? null,
+      setSecret: async (name, value) => void (value === null ? secrets.delete(name) : secrets.set(name, value)),
+    }
+    const engine = await createEngine(platform)
+    await engine.setKey('p1', 'sk-test-only')
+    await engine.applyLibrary(mergeLibraries(remote(), b2))
+
+    // The device lands on the recovery topic and sees the conversation without choosing a branch.
+    expect(engine.getSnapshot().topicId).toBe('t1~r')
+    expect(conversation(engine.getSnapshot()).path.map((m) => m.id)).toEqual(['x1', 'y1', 'x2', 'y2'])
+    await engine.send('继续')
+    expect(requests).toHaveLength(1)
+    const history = requests[0].messages.filter((m) => m.role !== 'system').map((m) => m.content)
+    expect(history).toEqual(['x1 的内容', 'y1 的内容', 'x2 的内容', 'y2 的内容', '继续'])
+  })
+})
+
+describe('later messages joining a recovery topic that already exists', () => {
+  // B and C both have u2, a2 in t1. A, offline, deletes t1 at 100, which moves u2, a2 to t1~r.
+  // C, offline too, then continues t1 under a2 at 70, before the deletion.
+  const bc = say(shared(), 't1', [['u2', 60], ['a2', 61]])
+  const remote = () => mergeLibraries(bc, deleteTopicOn(shared(), 't1', 100))
+  const c = say(bc, 't1', [['u3', 70], ['a3', 71]])
+
+  it('moves the selected branch to the new messages so they are visible when the topic opens', () => {
+    expect(byId(remote().topics, 't1~r')!.leafId).toBe('a2')
+    const merged = expectLaws(remote(), c)
+    expect(byId(merged.messages, 'u3')).toMatchObject({ topicId: 't1~r', parentId: 'a2' })
+    expect(byId(merged.topics, 't1~r')!.leafId).toBe('a3')
+    expect(pathOf(merged, 't1~r')).toEqual(['u2', 'a2', 'u3', 'a3'])
+    expect(liveIds(merged.topics)).toEqual(['t1~r'])
+  })
+
+  it('keeps an unrelated branch selected in the recovery topic', () => {
+    // On A the user retried a2 in the recovery topic and kept the retry selected.
+    const onA = say(remote(), 't1~r', [['a2b', 150]], 'u2')
+    const selected = byId(onA.topics, 't1~r')!
+    const merged = expectLaws(onA, c)
+    expect(byId(merged.topics, 't1~r')).toEqual(selected)
+    expect(pathOf(merged, 't1~r')).toEqual(['u2', 'a2b'])
+    expect(byId(merged.messages, 'a3')).toMatchObject({ topicId: 't1~r', parentId: 'u3' })
+  })
+})
+
+describe('parents in other topics', () => {
+  it('does not join a conversation to a topic whose id only looks like its recovery topic', () => {
+    // Neither library ever had s1 in u1, so f1 is not moved next to it.
+    const forged = lib({
+      topics: [topic({ id: 'u1', leafId: 'f1' }), topic({ id: 'u1~r', title: '别的话题', leafId: 's1' }), topic({ id: 'u2', leafId: 'f2' })],
+      messages: [msg({ id: 's1', topicId: 'u1~r', text: '别人的上下文' }), msg({ id: 'f1', topicId: 'u1', parentId: 's1' }), msg({ id: 'f2', topicId: 'u2', parentId: 's1' })],
+    })
+    const merged = expectLaws(forged, shared())
+    expect(byId(merged.messages, 'f1')).toEqual(byId(forged.messages, 'f1'))
+    expect(byId(merged.messages, 'f2')).toEqual(byId(forged.messages, 'f2'))
+    expect(byId(merged.topics, 'u1')).toEqual(byId(forged.topics, 'u1'))
+    expect(pathOf(merged, 'u1')).toEqual(['f1'])
+  })
+
+  it('does not link a recovered message to a recovery-topic parent it was never written under', () => {
+    // t1 is deleted; o1 in it names a parent that only ever lived in t1~r.
+    const forged = lib({
+      topics: [topic({ deleted: true, updated: 200 }), topic({ id: 't1~r', leafId: 's1' })],
+      messages: [msg({ id: 's1', topicId: 't1~r', text: '别人的上下文' }), msg({ id: 'o1', updated: 150, parentId: 's1' })],
+    })
+    const merged = expectLaws(forged, emptyLib())
+    expect(byId(merged.messages, 'o1')).toMatchObject({ topicId: 't1~r', parentId: null })
+  })
+
+  it('moves a long continuation in one pass', () => {
+    const rows: [string, number][] = Array.from({ length: 4000 }, (_, i) => [`k${i}`, 110 + i])
+    const merged = mergeLibraries(mergeLibraries(say(shared(), 't1', [['x1', 100], ['y1', 101]]), deleteTopicOn(shared(), 't1', 105)), say(say(shared(), 't1', [['x1', 100], ['y1', 101]]), 't1', rows))
+    expect(byId(merged.topics, 't1~r')!.leafId).toBe('k3999')
+    expect(pathOf(merged, 't1~r')).toHaveLength(4002)
+  })
+})
+
 describe('deleting a provider, assistant or preset while another device edits it', () => {
   const edited = assistant({ updated: 150, name: '改过的助手', system: '新的系统提示词' })
   const deleted = (o: Partial<Assistant> = {}) => assistant({ deleted: true, updated: 200, base: 10, ...o })
@@ -366,7 +551,9 @@ describe('devices syncing through one remote file', () => {
       } else if (roll < 0.55 && liveTopics.length) {
         const t = liveTopics[Math.floor(random() * liveTopics.length)]
         const id = `${tag}${i}-${at}`
-        out.messages.push(msg({ id, updated: at, topicId: t.id, parentId: t.leafId, text: id }))
+        // Like the engine, a message continues the selected one only when it is live in this topic.
+        const leaf = byId(out.messages, t.leafId ?? '')
+        out.messages.push(msg({ id, updated: at, topicId: t.id, parentId: leaf && !leaf.deleted && leaf.topicId === t.id ? leaf.id : null, text: id }))
         out.topics = out.topics.map((x) => (x.id === t.id ? { ...x, leafId: id, updated: at } : x))
       } else if (roll < 0.7 && liveAssistants.length) {
         out.topics.push(topic({ id: `${tag}t${i}-${at}`, updated: at, leafId: null, assistantId: liveAssistants[Math.floor(random() * liveAssistants.length)] }))
@@ -419,6 +606,32 @@ describe('devices syncing through one remote file', () => {
           expect(final.deleted, `seed ${seed} ${m.id}`).toBeUndefined()
           expect(topics.has(final.topicId), `seed ${seed} ${m.id}`).toBe(true)
         }
+      }
+    }
+  })
+
+  it('converges and keeps each conversation in one topic when three devices sync between edits', () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const random = rng(seed * 7919)
+      const start = lib({ assistants: [assistant(), assistant({ id: 'a2', name: '二号' })], topics: [topic(), topic({ id: 't2', leafId: null })], messages: [m1, m2] })
+      let remote = start
+      const devices = [start, start, start]
+      const clock = { t: 100 }
+      for (let round = 0; round < 8; round++) {
+        const i = Math.floor(random() * 3)
+        devices[i] = mutate(devices[i], random, clock, `D${i}r${round}-`)
+        if (random() < 0.5) [devices[i], remote] = sync(devices[i], remote)
+      }
+      for (let pass = 0; pass < 2; pass++) for (let i = 0; i < 3; i++) [devices[i], remote] = sync(devices[i], remote)
+
+      const finals = [remote, ...devices].map(canonical)
+      for (const f of finals) expect(f, `seed ${seed}`).toEqual(finals[0])
+      const final = finals[0]
+      for (const m of final.messages) {
+        if (m.deleted) continue
+        expect(byId(final.topics, m.topicId)?.deleted, `seed ${seed} ${m.id}`).toBeUndefined()
+        const parent = byId(final.messages, m.parentId ?? '')
+        if (parent && !parent.deleted) expect(parent.topicId, `seed ${seed} ${m.id}`).toBe(m.topicId)
       }
     }
   })

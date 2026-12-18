@@ -1,7 +1,8 @@
 // Merge core shared by sync (`mergeLibraries`) and the engine (`mergeLibrary`).
 // Rows are merged by id with one deterministic winner rule. A recovery pass then keeps
 // content that a deletion on another device never saw, as labeled rows the user can find:
-// - a live message under a deleted topic is moved into a recovery topic;
+// - a live message under a deleted topic is moved into a recovery topic, and a later message
+//   written under a moved message follows it there;
 // - a topic with new messages under an assistant deleted on the other side is moved to a
 //   recovery copy of that assistant;
 // - an edit of a provider, assistant or preset that a deletion never saw becomes a conflict copy.
@@ -147,23 +148,74 @@ function recoverConfigEdits(out: RowMaps, sides: RowMaps[]) {
   }
 }
 
+/** Whether `id` is `topicId` followed by one or more recovery suffixes. */
+function isRecoveryOf(id: string, topicId: string): boolean {
+  const extra = id.length - topicId.length
+  if (extra <= 0 || extra > MAX_CHAIN * RECOVERY_SUFFIX.length || !id.startsWith(topicId)) return false
+  for (let i = topicId.length; i < id.length; i += RECOVERY_SUFFIX.length) if (!id.startsWith(RECOVERY_SUFFIX, i)) return false
+  return true
+}
+
+function newest<T extends Row>(rows: T[]): T | undefined {
+  let best: T | undefined
+  for (const row of rows) if (!best || byTimeThenId(best, row) < 0) best = row
+  return best
+}
+
 /**
- * Moves live messages of deleted topics into recovery topics. Deleting a topic writes a tombstone
- * for every message the deleting device has, so a live message there is one it never saw.
- * A moved message keeps its parent only when the parent is live in the same recovery topic;
- * deleted ancestors are not linked back. Returns the ids of topics that received messages.
+ * Moves messages so that a conversation a deletion interrupted stays in one topic.
+ *
+ * - A live message of a deleted topic moves into the topic's recovery topic. Deleting a topic
+ *   writes a tombstone for every message the deleting device has, so a live message there is one
+ *   it never saw.
+ * - A live message whose parent was moved to a recovery topic of the message's own topic follows
+ *   the parent there. This happens when a device keeps writing in a topic whose earlier, unseen
+ *   turns an earlier merge already moved, and its writes make the topic newer than the deletion.
+ *
+ * A message keeps a parent in another topic only when that topic is a recovery topic of the
+ * message's topic and an input had the parent in the message's topic, so an id that merely looks
+ * like a recovery id does not join unrelated conversations. Deleted ancestors are not linked back.
+ * A topic that receives messages below its selected message selects the one the source topic had
+ * selected, else the newest of them; a selection on another branch is kept. A topic the second
+ * rule empties stays deleted when an input deleted it; one left with other messages selects the
+ * newest of those when its selected message moved away.
+ * Moved rows get `updated + 1`, once per merge that moves them, so the moved version wins later
+ * merges. Returns the ids of topics that received messages.
  */
-function recoverOrphanMessages(out: RowMaps): Set<string> {
+function recoverMessages(out: RowMaps, sides: RowMaps[]): Set<string> {
   const topics = out.topics as Map<string, Topic>
   const messages = out.messages as Map<string, Message>
+  const usable = (m: Message | undefined): m is Message => !!m && !m.deleted && m.status !== 'pending'
   const orphans: Message[] = []
+  const strays: string[] = []
   for (const m of messages.values()) {
-    if (m.deleted || m.status === 'pending') continue
+    if (!usable(m)) continue
     if (topics.get(m.topicId)?.deleted) orphans.push(m)
+    else if (m.parentId && messages.get(m.parentId)?.topicId !== m.topicId) strays.push(m.id)
   }
   const touched = new Set<string>()
-  if (!orphans.length) return touched
+  if (!orphans.length && !strays.length) return touched
   orphans.sort(byTimeThenId)
+
+  // Versions before this merge moved them, and the topics they passed through in this merge.
+  const original = new Map<string, Message>()
+  const passed = new Map<string, Set<string>>()
+  const into = new Map<string, Set<string>>()
+  const wasIn = (id: string, topicId: string) =>
+    !!passed.get(id)?.has(topicId) || sides.some((side) => (side.messages.get(id) as Message | undefined)?.topicId === topicId)
+  const move = (m: Message, to: string, parentId: string | null) => {
+    const first = original.get(m.id) ?? m
+    original.set(m.id, first)
+    const seen = passed.get(m.id) ?? new Set<string>()
+    seen.add(m.topicId)
+    passed.set(m.id, seen)
+    into.get(m.topicId)?.delete(m.id)
+    messages.set(m.id, { ...strip(first), topicId: to, parentId, updated: first.updated + 1 })
+    const set = into.get(to) ?? new Set<string>()
+    set.add(m.id)
+    into.set(to, set)
+    touched.add(to)
+  }
 
   const destCache = new Map<string, string>()
   const destOf = (topicId: string) => {
@@ -177,24 +229,96 @@ function recoverOrphanMessages(out: RowMaps): Set<string> {
   const movedTo = new Map<string, string>()
   for (const m of orphans) movedTo.set(m.id, destOf(m.topicId))
 
-  const created = new Map<string, { source: Topic; rows: Message[] }>()
+  const created = new Map<string, Topic>()
   for (const m of orphans) {
     const to = movedTo.get(m.id)!
     const parent = m.parentId ? messages.get(m.parentId) : undefined
-    const keepParent = !!parent && !parent.deleted && (movedTo.get(parent.id) ?? parent.topicId) === to
-    const row: Message = { ...strip(m), topicId: to, parentId: keepParent ? m.parentId : null, updated: m.updated + 1 }
-    messages.set(m.id, row)
-    touched.add(to)
-    if (!topics.has(to)) {
-      const entry = created.get(to) ?? { source: topics.get(m.topicId)!, rows: [] }
-      entry.rows.push(row)
-      created.set(to, entry)
-    }
+    const keepParent = !!parent && !parent.deleted && (movedTo.get(parent.id) ?? parent.topicId) === to && wasIn(parent.id, m.topicId)
+    if (!topics.has(to) && !created.has(to)) created.set(to, topics.get(m.topicId)!)
+    move(m, to, keepParent ? m.parentId : null)
   }
-  for (const to of [...created.keys()].sort()) {
-    const { source, rows } = created.get(to)!
-    const leaf = [...rows].sort(byTimeThenId)[rows.length - 1]
-    topics.set(to, { id: to, updated: leaf.updated, assistantId: source.assistantId, title: label(source.title, RECOVERED_LABEL), leafId: leaf.id })
+
+  // Live children by parent, for following moved parents and for finding moved descendants.
+  const children = new Map<string, string[]>()
+  for (const m of messages.values()) {
+    if (!usable(m) || !m.parentId) continue
+    const list = children.get(m.parentId) ?? []
+    list.push(m.id)
+    children.set(m.parentId, list)
+  }
+  const liveTopic = (id: string) => created.has(id) || (topics.has(id) && !topics.get(id)!.deleted)
+  const followedFrom = new Set<string>()
+  const queue = strays.sort()
+  for (let i = 0; i < queue.length; i++) {
+    const m = messages.get(queue[i])!
+    const parent = m.parentId ? messages.get(m.parentId) : undefined
+    if (!usable(m) || !parent || parent.deleted || parent.topicId === m.topicId) continue
+    if (!isRecoveryOf(parent.topicId, m.topicId) || !liveTopic(parent.topicId) || !wasIn(parent.id, m.topicId)) continue
+    followedFrom.add((original.get(m.id) ?? m).topicId)
+    move(m, parent.topicId, parent.id)
+    for (const child of children.get(m.id) ?? []) queue.push(child)
+  }
+
+  const inTopic = (id: string | null, topicId: string) => {
+    const m = id ? messages.get(id) : undefined
+    return !!m && !m.deleted && m.topicId === topicId
+  }
+  /** The newest of `rows` without a child among them, falling back to the newest row. */
+  const newestLeaf = (rows: Message[]) => {
+    const ids = new Set(rows.map((r) => r.id))
+    return newest(rows.filter((r) => !(children.get(r.id) ?? []).some((c) => ids.has(c)))) ?? newest(rows)
+  }
+
+  for (const to of [...into.keys()].sort()) {
+    const ids = into.get(to)!
+    if (!ids.size) continue
+    const source = created.get(to)
+    if (source) {
+      const leaf = newest([...ids].map((id) => messages.get(id)!))!
+      topics.set(to, { id: to, updated: leaf.updated, assistantId: source.assistantId, title: label(source.title, RECOVERED_LABEL), leafId: leaf.id })
+      continue
+    }
+    const t = topics.get(to)!
+    let found: Message[] = []
+    if (inTopic(t.leafId, to)) {
+      // Only messages below the selected one are shown by selecting them; other branches stay.
+      const stack = [t.leafId!]
+      const seen = new Set(stack)
+      while (stack.length) {
+        for (const child of children.get(stack.pop()!) ?? []) {
+          if (seen.has(child) || !inTopic(child, to)) continue
+          seen.add(child)
+          stack.push(child)
+          if (ids.has(child)) found.push(messages.get(child)!)
+        }
+      }
+    } else found = [...ids].map((id) => messages.get(id)!)
+    if (!found.length) continue
+    // Prefer the message the source topic had selected, so the writer's chosen branch stays chosen.
+    const chosen = found.filter((m) => topics.get(original.get(m.id)!.topicId)?.leafId === m.id)
+    const leaf = newest(chosen) ?? newestLeaf(found)!
+    topics.set(to, { ...t, leafId: leaf.id, updated: Math.max(t.updated + 1, leaf.updated) })
+  }
+
+  // Topics whose messages all followed their parents: stay deleted when an input deleted them.
+  if (!followedFrom.size) return touched
+  const remaining = new Map<string, Message[]>()
+  for (const m of messages.values()) {
+    if (m.deleted || !followedFrom.has(m.topicId)) continue
+    const list = remaining.get(m.topicId) ?? []
+    list.push(m)
+    remaining.set(m.topicId, list)
+  }
+  for (const from of [...followedFrom].sort()) {
+    const t = topics.get(from)
+    if (!t || t.deleted) continue
+    const left = remaining.get(from) ?? []
+    if (!left.length) {
+      if (sides.some((side) => side.topics.get(from)?.deleted)) topics.set(from, { ...t, deleted: true, base: t.updated })
+    } else if (t.leafId && !inTopic(t.leafId, from)) {
+      const leaf = newestLeaf(left.filter(usable))
+      topics.set(from, { ...t, leafId: leaf?.id ?? null, updated: t.updated + 1 })
+    }
   }
   return touched
 }
@@ -268,7 +392,7 @@ export function mergeRowMaps(a: Library, b: Library): RowMaps {
     out[table] = map
   }
   recoverConfigEdits(out, sides)
-  recoverAssistantTopics(out, sides, recoverOrphanMessages(out))
+  recoverAssistantTopics(out, sides, recoverMessages(out, sides))
   return out
 }
 
