@@ -5,12 +5,18 @@ export type Theme = 'light' | 'dark' | 'system'
 export type Row = { id: string; updated: number; deleted?: boolean; base?: number }
 export type Provider = Row & { name: string; baseUrl: string; models: string[] }
 export type Assistant = Row & { name: string; system: string; providerId: string; model: string; mode: Mode; presetId: string; temperature?: number; maxTokens?: number }
-export type Preset = Row & { name: string; system: string; instruction: string; template: string; readDescription: string; writeDescription: string; textDescription: string; expected: string }
-export type Topic = Row & { assistantId: string; title: string; leafId: string | null }
-export type Message = Row & { topicId: string; parentId: string | null; role: 'user' | 'assistant'; text: string; status: 'pending' | 'done' | 'error' | 'cancelled'; mode: Mode; error?: string; model?: string; trace?: Record<string,unknown>[] }
+// `documentPrefix`: text placed before the assistant setting and the input in each read_document result; absent means none.
+export type Preset = Row & { name: string; system: string; instruction: string; template: string; readDescription: string; writeDescription: string; textDescription: string; expected: string; documentPrefix?: string }
+/** A model of one provider; `model` may be any ID the user typed, not only one in `Provider.models`. */
+export type ModelChoice = { providerId: string; model: string }
+// `modelOverride`: the model this topic uses instead of its assistant's; absent means the topic follows the assistant.
+export type Topic = Row & { assistantId: string; title: string; leafId: string | null; modelOverride?: ModelChoice }
+// `model` and `providerId` on a reply: the model and provider its request was sent to.
+export type Message = Row & { topicId: string; parentId: string | null; role: 'user' | 'assistant'; text: string; status: 'pending' | 'done' | 'error' | 'cancelled'; mode: Mode; error?: string; model?: string; providerId?: string; trace?: Record<string,unknown>[] }
 export type Library = { providers: Provider[]; assistants: Assistant[]; presets: Preset[]; topics: Topic[]; messages: Message[] }
 // keyRevision: increases after each API Key write or removal on this device; never stored or synced.
-export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string; keyRevision?: number }
+// generation: while busy, the reply being generated and when it started (`Date.now()`); never stored or synced.
+export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string; keyRevision?: number; generation?: { messageId: string; startedAt: number } }
 export interface Engine {
   getSnapshot(): Snapshot
   subscribe(fn: () => void): () => void
@@ -22,7 +28,18 @@ export interface Engine {
   chooseBranch(messageId: string): void
   send(input: string): Promise<void>
   edit(messageId: string, text: string): Promise<void>
-  retry(assistantMessageId: string): Promise<void>
+  /**
+   * Sets the model of the selected topic, or with null makes it follow its assistant again.
+   * The provider must exist and the model must not be blank; otherwise nothing changes.
+   */
+  setTopicModel(choice: ModelChoice | null): void
+  /**
+   * Generates a new sibling of the reply. `choice` applies to this request only and changes
+   * neither the topic nor the assistant; an invalid choice is rejected without a request.
+   */
+  retry(assistantMessageId: string, choice?: ModelChoice): Promise<void>
+  /** Copies the path and selects the new topic. A final question becomes an unsent draft. */
+  forkTopic(messageId: string): { topicId: string; draft?: string } | void
   cancel(): void
   saveAssistant(value: Assistant): void
   saveProvider(value: Provider): void
@@ -51,7 +68,8 @@ export interface ViewProps {
   state: Snapshot
   engine: Engine
   theme: 'light' | 'dark'
-  settings: (tab?: Tab) => void
+  /** Opens the settings window; `editAssistantId` selects that assistant on the `assistants` tab. */
+  settings: (tab?: Tab, editAssistantId?: string) => void
   sync: () => void
   syncState: 'off' | 'syncing' | 'ok' | 'error'
 }

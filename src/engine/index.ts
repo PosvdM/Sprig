@@ -1,14 +1,17 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
-import type { Assistant, Engine, Library, Message, Mode, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import type { Assistant, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
 import { withKeyAccess } from '../keyAccess'
-import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, mergeLibrary, newTopicRow, normalize } from './library'
+import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize } from './library'
 import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
 
-export { defaultPreset } from './library'
+export { defaultPreset, topicModel } from './library'
 
 const LIBRARY_KEY = 'library'
 const STREAM_SAVE_MS = 1000
 const UI_KEY = 'ui'
+/** Marks the title of a topic made by forkTopic; a fork of a fork keeps a single prefix. */
+export const FORK_PREFIX = '分支 · '
+const forkTitle = (title: string) => (title.startsWith(FORK_PREFIX) ? title : FORK_PREFIX + title)
 const MISSING_PRESET = '助手没有可用的涩涩预设，请在「设置 → 助手」中重新选择预设'
 const LIBRARY_UNREADABLE = '无法读取本机的聊天记录。为避免覆盖已有数据，Sprig 没有继续启动，请稍后重新打开。'
 const LIBRARY_INVALID = '本机的聊天记录无法识别，可能已损坏。为避免覆盖已有数据，Sprig 没有继续启动。'
@@ -16,8 +19,11 @@ const secretKey = (providerId: string) => `api:${providerId}`
 const originKey = (providerId: string) => `origin:${providerId}`
 
 type Wire = Record<string, unknown>
-// `preset` is only set, and only used, in Gemini mode.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; preset?: Preset; context: Wire[]; input: string }
+// `preset` is only set, and only used, in Gemini mode. `providerId` and `model` are the model the
+// request is sent to; the assistant supplies the system prompt and sampling settings.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string }
+// Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
+type ChoiceSource = 'default' | 'topic' | 'retry'
 
 const sameOrigin = (a: string, b: string) => {
   try {
@@ -105,6 +111,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   let assistantId = ''
   let topicId = ''
   let busy = false
+  // The reply being generated and the wall-clock time it started; set and cleared together with busy.
+  let generation: Snapshot['generation']
   // Topic of the running generation, and the reply whose final state is being written to disk.
   let activeTopicId = ''
   let finalizing = ''
@@ -143,7 +151,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   const emit = () => {
     // A finished reply is shown as done only after its final state is stored.
     const messages = finalizing ? lib.messages.map((m) => (m.id === finalizing ? { ...m, status: 'pending' as const } : m)) : lib.messages
-    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, ...(error ? { error } : {}) }
+    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, ...(generation ? { generation } : {}), ...(error ? { error } : {}) }
     for (const fn of [...listeners]) fn()
   }
 
@@ -334,14 +342,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
 
   const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void): Promise<Reply> => {
     const a = turn.assistant
-    if (!find('providers', a.providerId)) throw new SafeError('助手没有可用的模型服务')
-    if (!a.model) throw new SafeError('请先为助手选择模型')
-    const body: Wire = { model: a.model, messages, stream: true }
+    if (!find('providers', turn.providerId)) throw new SafeError('模型服务不存在，请重新选择模型')
+    if (!turn.model.trim()) throw new SafeError('请先选择模型')
+    const body: Wire = { model: turn.model, messages, stream: true }
     if (typeof a.temperature === 'number') body.temperature = a.temperature
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const reply: Reply = { content: '', toolCalls: [], finished: false }
-    const { res } = await request(a.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
+    const { res } = await request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
     ;(turn as any).reply = reply
     await readReply(res, reply, () => onDelta(reply))
     return reply
@@ -365,6 +373,16 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     patchMessage(turn.messageId, { text: reply.content })
   }
 
+  /**
+   * The read_document result, in this order: the preset's document prefix, the assistant's system
+   * prompt, and the input with the preset template applied. Blank parts are left out; the first
+   * two are sent as written, without template substitution, and only in requests. Gemini-mode
+   * content may be in them, so they are given to the model as part of the document and never in
+   * the system message or the turn instruction.
+   */
+  const readResult = (request: string, prefix = '', setting = '') =>
+    JSON.stringify({ ...(prefix ? { document_prefix: prefix } : {}), ...(setting ? { assistant_setting: setting } : {}), request })
+
   const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
 
   /**
@@ -377,9 +395,19 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const trace: Wire[] = [{ role: 'user', content: p.instruction }]
     const keep = () => patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })) })
     const base: Wire[] = [{ role: 'system', content: p.system }, ...turn.context]
+    // The document prefix and the assistant's system prompt reach the model only inside this turn's
+    // read_document result (see readResult). The trace stores the rendered input alone, so saved
+    // and replayed history never contains them.
+    const prefix = (typeof p.documentPrefix === 'string' ? p.documentPrefix : '').trim()
+    const setting = turn.assistant.system.trim()
+    // The read_document result step of this turn, matched by identity: a provider may reuse the
+    // read call's id for the write call, and the write receipt must stay as stored.
+    let readStep: Wire | undefined
+    let readSent = ''
+    const sent = () => (readStep ? trace.map((s) => (s === readStep ? { ...s, content: readSent } : s)) : trace)
     const ask = async () => {
       try {
-        return await complete(turn, [...base, ...trace], true, signal, () => undefined)
+        return await complete(turn, [...base, ...sent()], true, signal, () => undefined)
       } catch (e) {
         const partial = (turn as any).reply as Reply | undefined
         if (partial && (partial.content || partial.toolCalls.length)) trace.push(assistantWire(partial))
@@ -400,7 +428,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有读取文档，直接回复了内容' : '模型没有读取文档', r)
     if (r.toolCalls.length !== 1 || r.toolCalls[0].function.name !== 'read_document') reject('模型没有先单独调用 read_document', r)
     const read = r.toolCalls[0]
-    trace.push(assistantWire(r), { role: 'tool', tool_call_id: read.id, content: JSON.stringify({ request: p.template.split('{{input}}').join(turn.input) }) })
+    const doc = p.template.split('{{input}}').join(turn.input)
+    const readTool: Wire = { role: 'tool', tool_call_id: read.id, content: readResult(doc) }
+    trace.push(assistantWire(r), readTool)
+    if (prefix || setting) {
+      readStep = readTool
+      readSent = readResult(doc, prefix, setting)
+    }
     keep()
     emit()
 
@@ -440,20 +474,54 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   }
 
   /**
-   * Creates the pending assistant reply under `userMessage` and runs one turn. The engine stays
-   * busy until the final state of the reply is stored; a reply that cannot be stored is marked
-   * as an error instead of done.
+   * Why a model choice cannot be used, or undefined when it can. A choice that names no live
+   * provider is never replaced by another provider, so no request goes anywhere the user did not choose.
    */
-  const generate = async (topic: Topic, userMessage: Message) => {
+  const choiceProblem = (choice: unknown, source: ChoiceSource): string | undefined => {
+    if (!isModelChoice(choice)) return '话题的模型设置无效，请重新选择模型'
+    if (!find('providers', choice.providerId)) return source === 'default' ? '助手没有可用的模型服务' : '所选模型的服务不存在，请重新选择模型'
+    if (!choice.model.trim()) return source === 'default' ? '请先为助手选择模型' : '请重新选择模型'
+    return undefined
+  }
+  /** A choice passed in by the caller with the model trimmed, or the message rejecting it. */
+  const cleanChoice = (choice: unknown): ModelChoice | string => {
+    if (!isModelChoice(choice)) return '模型选择无效'
+    if (!find('providers', choice.providerId)) return '模型服务不存在'
+    const model = choice.model.trim()
+    if (!model) return '请选择模型'
+    return { providerId: choice.providerId, model }
+  }
+
+  /**
+   * Creates the pending assistant reply under `userMessage` and runs one turn. The model is
+   * `choice` when given (a retry), else the topic's override, else the assistant's default; the
+   * reply records the provider and model it is sent to. The engine stays busy until the final
+   * state of the reply is stored; a reply that cannot be stored is marked as an error instead of done.
+   */
+  const generate = async (topic: Topic, userMessage: Message, choice?: ModelChoice) => {
     const assistant = find('assistants', topic.assistantId)
     if (!assistant) return fail('助手不存在')
     const mode: Mode = assistant.mode
     const preset = mode === 'gemini' ? presetFor(assistant) : undefined
-    const reply: Message = { id: id(), updated: now(), topicId: topic.id, parentId: userMessage.id, role: 'assistant', text: '', status: 'pending', mode, model: assistant.model }
     const t = find('topics', topic.id) ?? topic
-    if (mode === 'gemini' && !preset) {
-      // No request is sent; the reply records why, and retry works once a preset is chosen.
-      upsert('messages', { ...reply, status: 'error', error: MISSING_PRESET })
+    const source: ChoiceSource = choice ? 'retry' : t.modelOverride !== undefined ? 'topic' : 'default'
+    const picked: unknown = choice ?? (t.modelOverride !== undefined ? t.modelOverride : { providerId: assistant.providerId, model: assistant.model })
+    const target = isModelChoice(picked) ? { providerId: picked.providerId, model: picked.model } : undefined
+    const reply: Message = {
+      id: id(),
+      updated: now(),
+      topicId: topic.id,
+      parentId: userMessage.id,
+      role: 'assistant',
+      text: '',
+      status: 'pending',
+      mode,
+      ...(target ? { model: target.model, providerId: target.providerId } : {}),
+    }
+    const problem = mode === 'gemini' && !preset ? MISSING_PRESET : choiceProblem(picked, source)
+    if (problem || !target) {
+      // No request is sent; the reply records why, and retry works once the cause is fixed.
+      upsert('messages', { ...reply, status: 'error', error: problem ?? '请重新选择模型' })
       upsert('topics', { ...t, leafId: reply.id, updated: now() })
       emit()
       try {
@@ -469,11 +537,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       messageId: reply.id,
       topicId: topic.id,
       assistant: { ...assistant },
+      providerId: target.providerId,
+      model: target.model,
       ...(preset ? { preset: { ...preset } } : {}),
       context: contextFor(pathTo(topic.id, userMessage.parentId), mode),
       input: userMessage.text,
     }
     busy = true
+    generation = { messageId: reply.id, startedAt: Date.now() }
     activeTopicId = topic.id
     error = undefined
     controller = new AbortController()
@@ -484,6 +555,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     } catch {
       patchMessage(reply.id, { status: 'error', error: '保存失败' })
       busy = false
+      generation = undefined
       activeTopicId = ''
       controller = null
       return fail('保存失败')
@@ -515,6 +587,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       error = '保存失败'
     }
     busy = false
+    generation = undefined
     activeTopicId = ''
     controller = null
     emit()
@@ -620,13 +693,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const { trace: original, error: _error, ...rest } = m
       let trace: Record<string, unknown>[] | undefined
       if (m.status === 'done' && traceComplete(original)) {
+        const pendingWrites = new Set<string>()
         trace = original!.map((step) => {
           const s = structuredClone(step) as any
-          for (const call of s.tool_calls ?? []) if (call.function?.name === 'write_document') call.function.arguments = JSON.stringify({ text })
+          for (const call of s.tool_calls ?? []) {
+            if (call.function?.name !== 'write_document') continue
+            call.function.arguments = JSON.stringify({ text })
+            pendingWrites.add(call.id)
+          }
+          if (s.role === 'tool' && pendingWrites.delete(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
           return s
         })
-        const writeIds = new Set(trace.flatMap((s: any) => (s.tool_calls ?? []).filter((c: any) => c.function?.name === 'write_document').map((c: any) => c.id)))
-        for (const s of trace as any[]) if (s.role === 'tool' && writeIds.has(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
       }
       const copy: Message = { ...rest, id: id(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
       upsert('messages', copy)
@@ -638,13 +715,73 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         fail('保存失败')
       }
     },
-    async retry(messageId) {
+    async retry(messageId, choice) {
       const m = find('messages', messageId)
       if (!m || m.role !== 'assistant' || !m.parentId || !guard()) return
       const user = messageIn(m.topicId, m.parentId)
       const topic = find('topics', m.topicId)
       if (!user || user.role !== 'user' || !topic) return
-      await generate(topic, user)
+      let picked: ModelChoice | undefined
+      if (choice != null) {
+        const clean = cleanChoice(choice)
+        if (typeof clean === 'string') return fail(clean)
+        picked = clean
+      }
+      await generate(topic, user, picked)
+    },
+    setTopicModel(choice) {
+      fixSelection()
+      const t = find('topics', topicId)
+      if (!t) return
+      let next: Topic
+      if (choice === null) {
+        if (t.modelOverride === undefined) return
+        const { modelOverride: _cleared, ...rest } = t
+        next = { ...rest, updated: now() }
+      } else {
+        const clean = cleanChoice(choice)
+        if (typeof clean === 'string') return fail(clean)
+        const have = t.modelOverride
+        if (have && have.providerId === clean.providerId && have.model === clean.model) return
+        next = { ...t, modelOverride: clean, updated: now() }
+      }
+      // A running reply keeps the model it was started with; the change applies to the next request.
+      upsert('topics', next)
+      emit()
+      save()
+    },
+    forkTopic(messageId) {
+      const m = find('messages', messageId)
+      if (!m) return fail('消息不存在')
+      const source = find('topics', m.topicId)
+      if (!source) return fail('话题不存在')
+      if (!find('assistants', source.assistantId)) return fail('助手不存在')
+      const history = pathTo(source.id, m.id)
+      // A reply still being generated or stored is not copied, so the copy never shows a state the original later loses.
+      if (history.some((x) => x.status === 'pending' || x.id === finalizing)) return fail('正在生成回复，请稍候或先停止')
+      const tid = id()
+      let parentId: string | null = null
+      // contextFor replays complete turns. Leave the last question in the composer until sent.
+      if (m.role === 'user') history.pop()
+      const copies = history.map((x) => {
+        const { base: _base, deleted: _deleted, ...rest } = x
+        const copy: Message = { ...structuredClone(rest), id: id(), updated: now(), topicId: tid, parentId }
+        parentId = copy.id
+        return copy
+      })
+      const topic: Topic = {
+        ...newTopicRow(tid, source.assistantId, now()),
+        title: forkTitle(source.title),
+        leafId: parentId,
+        ...(source.modelOverride !== undefined ? { modelOverride: structuredClone(source.modelOverride) } : {}),
+      }
+      lib.messages = [...lib.messages, ...copies]
+      upsert('topics', topic)
+      topicId = tid
+      assistantId = source.assistantId
+      emit()
+      save()
+      return m.role === 'user' ? { topicId: tid, draft: m.text } : { topicId: tid }
     },
     cancel() {
       controller?.abort()

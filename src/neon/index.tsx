@@ -18,7 +18,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import type { Mode, Topic, ViewProps } from '../contracts'
+import type { Assistant, Mode, ModelChoice, Topic, ViewProps } from '../contracts'
+import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
+import { resolveEffectiveModel } from '../shared/modelChoice'
+import { useLongPress } from '../shared/useLongPress'
 import { BranchTreePanel } from './components/BranchTreePanel'
 import { DeleteTopicDialog, RenameTopicDialog } from './components/Dialogs'
 import { MessageItem } from './components/MessageItem'
@@ -40,6 +43,9 @@ import './neon.css'
 
 const DESKTOP_SIDEBAR_BP = 960
 const DOCKED_TREE_BP = 1180
+const MOBILE_CTRL_BP = 680
+
+type AssistantMenuState = { assistant: Assistant; point: { x: number; y: number } } | null
 
 export default function NeonView({
   state,
@@ -64,6 +70,10 @@ export default function NeonView({
     () => buildTopicTree(state.messages, activeTopic?.id ?? null, activeTopic?.leafId ?? null),
     [state.messages, activeTopic?.id, activeTopic?.leafId]
   )
+  const effectiveModel = useMemo(
+    () => resolveEffectiveModel(activeAssistant, activeTopic, providers),
+    [activeAssistant, activeTopic, providers]
+  )
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -76,6 +86,9 @@ export default function NeonView({
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [dismissedError, setDismissedError] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
+  const [desktopPickerOpen, setDesktopPickerOpen] = useState(false)
+  const [mobilePickerOpen, setMobilePickerOpen] = useState(false)
+  const [assistantMenu, setAssistantMenu] = useState<AssistantMenuState>(null)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
@@ -92,6 +105,14 @@ export default function NeonView({
       ? `assistant:${activeAssistant.id}`
       : 'global'
   const currentDraft = drafts[draftKey] ?? ''
+
+  const openTopicModelPicker = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < MOBILE_CTRL_BP) {
+      setMobilePickerOpen(true)
+    } else {
+      setDesktopPickerOpen(true)
+    }
+  }, [])
 
   const filteredTopics = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -147,7 +168,7 @@ export default function NeonView({
     }
     highlightTimerRef.current = window.setTimeout(() => {
       setHighlightedId((curr) => (curr === id ? null : curr))
-    }, 1600)
+    }, 1500)
   }, [])
 
   const scrollToMessage = useCallback(
@@ -196,7 +217,7 @@ export default function NeonView({
   // Close transient drawers on Escape.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented) return
       if (renameTarget || deleteTarget) return
       if (mobileNavOpen) {
         setMobileNavOpen(false)
@@ -256,6 +277,15 @@ export default function NeonView({
   async function handleSend() {
     const trimmed = currentDraft.trim()
     if (!trimmed || state.busy || !activeAssistant) return
+    if (!effectiveModel.ready) {
+      if (effectiveModel.hasAnyModels) {
+        setLocalError('请先选择当前话题的模型，草稿已保留')
+        openTopicModelPicker()
+      } else {
+        setLocalError('还没有可用模型，草稿已保留，请先在「设置 → 模型服务」中添加模型')
+      }
+      return
+    }
     const keySnapshot = draftKey
     setLocalError(null)
     setDrafts((prev) => ({ ...prev, [keySnapshot]: '' }))
@@ -282,6 +312,20 @@ export default function NeonView({
     engine.chooseAssistant(id)
   }
 
+  const handleEditAssistant = useCallback(
+    (assistantId: string) => {
+      setAssistantMenu(null)
+      settings('assistants', assistantId)
+    },
+    [settings]
+  )
+
+  const openAssistantContext = useCallback((assistant: Assistant, point: { x: number; y: number }) => {
+    setAssistantMenu({ assistant, point })
+  }, [])
+
+  const assistantLongPress = useLongPress<Assistant>(openAssistantContext)
+
   function handleSelectTopic(id: string) {
     engine.chooseTopic(id)
     setMobileNavOpen(false)
@@ -293,14 +337,16 @@ export default function NeonView({
     window.requestAnimationFrame(() => composerRef.current?.focus())
   }
 
-  function handleSelectModel(providerId: string, model: string) {
-    if (!activeAssistant || state.busy) return
-    engine.saveAssistant({
-      ...activeAssistant,
-      providerId,
-      model,
-      updated: Date.now(),
-    })
+  function handleSelectTopicModel(choice: ModelChoice) {
+    if (state.busy) return
+    setLocalError(null)
+    engine.setTopicModel(choice)
+  }
+
+  function handleRestoreTopicModel() {
+    if (state.busy) return
+    setLocalError(null)
+    engine.setTopicModel(null)
   }
 
   function handleModeChange(mode: Mode) {
@@ -353,13 +399,23 @@ export default function NeonView({
     }
   }
 
-  async function handleRetryMessage(messageId: string) {
+  async function handleRetryMessage(messageId: string, choice?: ModelChoice) {
     if (state.busy) return
     setLocalError(null)
     try {
-      await engine.retry(messageId)
+      await engine.retry(messageId, choice)
     } catch (err) {
       setLocalError(err instanceof Error ? sanitizeText(err.message, 400) : '重新生成失败。')
+    }
+  }
+
+  function handleForkTopic(messageId: string) {
+    if (state.busy) return
+    setLocalError(null)
+    const fork = engine.forkTopic(messageId)
+    if (fork?.draft !== undefined) {
+      const { topicId, draft } = fork
+      setDrafts(prev => ({ ...prev, [`topic:${topicId}`]: draft }))
     }
   }
 
@@ -379,6 +435,18 @@ export default function NeonView({
         return { label: '同步未开启', title: '点击同步或前往同步设置', cls: 'is-off' }
     }
   }, [syncState])
+
+  const assistantMenuItems = useMemo<ActionMenuItem[]>(() => {
+    if (!assistantMenu) return []
+    return [
+      {
+        id: 'edit-assistant',
+        label: '编辑助手',
+        icon: <Pencil size={14} />,
+        onSelect: () => handleEditAssistant(assistantMenu.assistant.id),
+      },
+    ]
+  }, [assistantMenu, handleEditAssistant])
 
   const modeSwitcher = (
     <div className="sn-mode-switch" role="group" aria-label="对话模式">
@@ -443,23 +511,50 @@ export default function NeonView({
           <div className="sn-rail-assistants" role="tablist" aria-label="助手列表">
             {assistants.map((assistant) => {
               const selected = activeAssistant?.id === assistant.id
+              const name = assistant.name || '未命名助手'
+              const lp = assistantLongPress.bind(assistant.id, assistant)
               return (
-                <button
+                <div
                   key={assistant.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  className={`sn-rail-item${selected ? ' is-active' : ''}`}
-                  onClick={() => handleSelectAssistant(assistant.id)}
-                  title={`${assistant.name}（${assistant.mode === 'gemini' ? '涩涩模式' : '普通'}）`}
-                  aria-label={assistant.name}
+                  className={`sn-rail-entry${selected ? ' is-active' : ''}`}
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    openAssistantContext(assistant, { x: e.clientX, y: e.clientY })
+                  }}
                 >
-                  <span className="sn-rail-indicator" aria-hidden="true" />
-                  <span className="sn-rail-avatar">{getAssistantMonogram(assistant.name)}</span>
-                  {assistant.mode === 'gemini' && (
-                    <span className="sn-rail-gemini-dot" aria-hidden="true" />
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={`sn-rail-item${selected ? ' is-active' : ''}`}
+                    onClick={() => {
+                      if (assistantLongPress.consumeSuppressedClick(assistant.id)) return
+                      handleSelectAssistant(assistant.id)
+                    }}
+                    {...lp}
+                    title={`${name}（${assistant.mode === 'gemini' ? '涩涩模式' : '普通'}）`}
+                    aria-label={name}
+                  >
+                    <span className="sn-rail-indicator" aria-hidden="true" />
+                    <span className="sn-rail-avatar">{getAssistantMonogram(name)}</span>
+                    {assistant.mode === 'gemini' && (
+                      <span className="sn-rail-gemini-dot" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="sn-rail-edit-btn"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleEditAssistant(assistant.id)
+                    }}
+                    title={`编辑助手 ${name}`}
+                    aria-label={`编辑助手 ${name}`}
+                  >
+                    <Pencil size={10} strokeWidth={2.1} aria-hidden="true" />
+                  </button>
+                </div>
               )
             })}
 
@@ -684,10 +779,17 @@ export default function NeonView({
           <div className="sn-header-right">
             <div className="sn-header-controls">
               <ModelPicker
+                theme={theme}
                 assistant={activeAssistant}
                 providers={providers}
+                effectiveModel={effectiveModel}
                 disabled={state.busy}
-                onSelectModel={handleSelectModel}
+                open={desktopPickerOpen}
+                onOpenChange={setDesktopPickerOpen}
+                align="end"
+                preferredPlacement="bottom"
+                onSelectModel={handleSelectTopicModel}
+                onRestoreDefault={handleRestoreTopicModel}
                 onOpenSettings={settings}
               />
               {modeSwitcher}
@@ -758,27 +860,79 @@ export default function NeonView({
                       <SprigMark width={52} height={52} />
                     </div>
                     <p className="sn-empty-heading">{activeAssistant.name}</p>
-                    <p className="sn-empty-sub">
-                      {activeAssistant.model || '未选择模型'} ·{' '}
-                      {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
-                    </p>
+                    {!effectiveModel.ready ? (
+                      effectiveModel.hasAnyModels ? (
+                        <>
+                          <p className="sn-empty-sub">
+                            当前话题尚未选择模型，可直接选用，也可以先在下方输入草稿。
+                          </p>
+                          <div className="sn-empty-actions">
+                            <button
+                              type="button"
+                              className="sn-btn sn-btn-primary"
+                              onClick={openTopicModelPicker}
+                            >
+                              选择模型
+                            </button>
+                            <button
+                              type="button"
+                              className="sn-btn sn-btn-ghost"
+                              onClick={() => settings('assistants')}
+                            >
+                              助手设置
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <p className="sn-empty-sub">
+                            还没有可用模型，可先在下方输入草稿，再前往设置添加模型服务。
+                          </p>
+                          <button
+                            type="button"
+                            className="sn-btn sn-btn-primary"
+                            onClick={() => settings('models')}
+                          >
+                            前往模型服务设置
+                          </button>
+                        </>
+                      )
+                    ) : (
+                      <p className="sn-empty-sub">
+                        {effectiveModel.choice?.model}
+                        {effectiveModel.provider ? `（${effectiveModel.provider.name}）` : ''} ·{' '}
+                        {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   tree.activePath.map((msg, idx) => {
                     const { siblings, index } = getSiblings(tree, msg.id)
+                    const startedAt =
+                      msg.status === 'pending' && state.generation?.messageId === msg.id
+                        ? state.generation.startedAt
+                        : undefined
                     return (
                       <MessageItem
                         key={msg.id}
+                        theme={theme}
                         message={msg}
                         siblings={siblings}
                         siblingIndex={index}
                         isLast={idx === tree.activePath.length - 1}
                         busy={state.busy}
                         highlighted={highlightedId === msg.id}
+                        providers={providers}
+                        effectiveModelChoice={effectiveModel.choice}
+                        defaultModelChoice={effectiveModel.defaultChoice}
+                        generationStartedAt={startedAt}
                         onChooseBranch={handleChooseBranch}
                         onEdit={handleEditMessage}
                         onRetry={handleRetryMessage}
+                        onForkTopic={handleForkTopic}
+                        onCancel={() => engine.cancel()}
                         onOpenBranchTree={() => setTreeOpen(true)}
+                        onOpenSettings={settings}
                         registerRef={registerMessageRef}
                       />
                     )
@@ -803,10 +957,17 @@ export default function NeonView({
             <div className="sn-composer-region">
               <div className="sn-composer-mobile-bar">
                 <ModelPicker
+                  theme={theme}
                   assistant={activeAssistant}
                   providers={providers}
+                  effectiveModel={effectiveModel}
                   disabled={state.busy}
-                  onSelectModel={handleSelectModel}
+                  open={mobilePickerOpen}
+                  onOpenChange={setMobilePickerOpen}
+                  align="start"
+                  preferredPlacement="top"
+                  onSelectModel={handleSelectTopicModel}
+                  onRestoreDefault={handleRestoreTopicModel}
                   onOpenSettings={settings}
                 />
                 {modeSwitcher}
@@ -820,9 +981,13 @@ export default function NeonView({
                   value={currentDraft}
                   disabled={!activeAssistant}
                   placeholder={
-                    activeAssistant
-                      ? `向 ${activeAssistant.name} 提问或继续写作…`
-                      : '请先在设置中配置助手'
+                    !activeAssistant
+                      ? '请先在设置中配置助手'
+                      : !effectiveModel.ready
+                        ? effectiveModel.hasAnyModels
+                          ? '可先输入草稿，发送前在上方选择模型…'
+                          : '可先输入草稿，配置模型后发送…'
+                        : `向 ${activeAssistant.name} 提问或继续写作…`
                   }
                   aria-label="输入消息"
                   onChange={(e) => updateDraft(e.target.value)}
@@ -882,6 +1047,19 @@ export default function NeonView({
           />
         </div>
       </div>
+
+      <ActionMenuPopover
+        open={Boolean(assistantMenu)}
+        ui="neon"
+        theme={theme}
+        label="助手操作菜单"
+        header={assistantMenu ? `助手 · ${assistantMenu.assistant.name || '未命名助手'}` : undefined}
+        anchorPoint={assistantMenu?.point ?? null}
+        align="start"
+        preferredPlacement="bottom"
+        items={assistantMenuItems}
+        onClose={() => setAssistantMenu(null)}
+      />
 
       {renameTarget && (
         <RenameTopicDialog

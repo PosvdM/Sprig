@@ -1,115 +1,107 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Settings2 } from 'lucide-react'
-import type { Assistant, Provider, Tab } from '../../contracts'
+import { ChevronDown } from 'lucide-react'
+import type { Assistant, ModelChoice, Provider, Tab } from '../../contracts'
+import type { EffectiveModel } from '../../shared/modelChoice'
+import { ModelPickerPopover } from '../../shared/ModelPickerPopover'
 
 interface ModelPickerProps {
+  ui?: 'neon'
+  theme: 'light' | 'dark'
   assistant: Assistant | null
   providers: Provider[]
+  effectiveModel: EffectiveModel
   disabled?: boolean
-  onSelectModel: (providerId: string, model: string) => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  align?: 'start' | 'end'
+  preferredPlacement?: 'bottom' | 'top'
+  onSelectModel: (choice: ModelChoice) => void
+  onRestoreDefault: () => void
   onOpenSettings: (tab?: Tab) => void
 }
 
 export function ModelPicker({
+  theme,
   assistant,
   providers,
+  effectiveModel,
   disabled,
+  open: controlledOpen,
+  onOpenChange,
+  align = 'end',
+  preferredPlacement = 'bottom',
   onSelectModel,
+  onRestoreDefault,
   onOpenSettings,
 }: ModelPickerProps) {
-  const [open, setOpen] = useState(false)
-  const containerRef = useRef<HTMLDivElement>(null)
+  const [internalOpen, setInternalOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  const open = controlledOpen ?? internalOpen
+  const setOpen = (next: boolean) => {
+    if (onOpenChange) onOpenChange(next)
+    else setInternalOpen(next)
+  }
 
   useEffect(() => {
-    if (disabled) setOpen(false)
-  }, [disabled])
+    if (disabled && open) setOpen(false)
+  }, [disabled, open])
 
-  useEffect(() => {
-    if (!open) return
-    function handleOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', handleOutside)
-    window.addEventListener('keydown', handleKey)
-    return () => {
-      document.removeEventListener('mousedown', handleOutside)
-      window.removeEventListener('keydown', handleKey)
-    }
-  }, [open])
-
-  const currentLabel = assistant?.model?.trim() || '选择模型'
-  const providersWithModels = providers.filter((p) => p.models.length > 0)
+  const currentLabel = effectiveModel.choice?.model || '选择模型'
+  const title = !assistant
+    ? '暂无可用助手'
+    : disabled
+      ? '正在生成回复，暂不可切换模型'
+      : effectiveModel.choice
+        ? `${effectiveModel.isOverride ? '话题模型' : '默认模型'}：${effectiveModel.choice.model}${
+            effectiveModel.provider ? `（${effectiveModel.provider.name}）` : ''
+          }`
+        : '点击为当前话题选择模型'
 
   return (
-    <div className="sn-model-picker" ref={containerRef}>
+    <div className="sn-model-picker">
       <button
+        ref={triggerRef}
         type="button"
-        className={`sn-model-trigger${open ? ' is-open' : ''}`}
-        onClick={() => setOpen((v) => !v)}
+        className={`sn-model-trigger${open ? ' is-open' : ''}${
+          !effectiveModel.ready ? ' is-setup' : ''
+        }${effectiveModel.isOverride ? ' is-override' : ''}`}
+        onClick={() => setOpen(!open)}
         disabled={disabled || !assistant}
-        aria-haspopup="listbox"
+        aria-haspopup="dialog"
         aria-expanded={open}
-        title={assistant ? `当前模型：${currentLabel}` : '暂无可用助手'}
+        aria-label={effectiveModel.choice ? `切换模型，当前 ${currentLabel}` : '选择模型'}
+        title={title}
       >
-        <span className="sn-model-dot" aria-hidden="true" />
+        <span
+          className={`sn-model-dot${effectiveModel.isOverride ? ' is-override' : ''}${
+            !effectiveModel.ready ? ' is-empty' : ''
+          }`}
+          aria-hidden="true"
+        />
         <span className="sn-model-label">{currentLabel}</span>
         <ChevronDown size={14} strokeWidth={1.8} className="sn-model-chevron" />
       </button>
 
-      {open && (
-        <div className="sn-popover sn-model-menu" role="listbox" aria-label="选择模型">
-          {providersWithModels.length === 0 ? (
-            <div className="sn-model-empty">暂无可用模型，请先在设置中添加服务商。</div>
-          ) : (
-            <div className="sn-model-groups">
-              {providersWithModels.map((provider) => (
-                <div key={provider.id} className="sn-model-group">
-                  <div className="sn-model-group-title">{provider.name}</div>
-                  {provider.models.map((model) => {
-                    const selected =
-                      assistant?.providerId === provider.id && assistant?.model === model
-                    return (
-                      <button
-                        key={`${provider.id}:${model}`}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        className={`sn-model-option${selected ? ' is-selected' : ''}`}
-                        onClick={() => {
-                          if (disabled) return
-                          onSelectModel(provider.id, model)
-                          setOpen(false)
-                        }}
-                      >
-                        <span className="sn-model-option-name">{model}</span>
-                        {selected && <Check size={14} strokeWidth={2} className="sn-model-check" />}
-                      </button>
-                    )
-                  })}
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="sn-model-footer">
-            <button
-              type="button"
-              className="sn-model-settings-btn"
-              onClick={() => {
-                setOpen(false)
-                onOpenSettings('models')
-              }}
-            >
-              <Settings2 size={13} strokeWidth={1.7} />
-              <span>管理模型与服务商</span>
-            </button>
-          </div>
-        </div>
-      )}
+      <ModelPickerPopover
+        open={open}
+        ui="neon"
+        theme={theme}
+        mode="topic"
+        anchorEl={triggerRef.current}
+        triggerRef={triggerRef}
+        providers={providers}
+        currentChoice={effectiveModel.choice}
+        defaultChoice={effectiveModel.defaultChoice}
+        isTopicOverride={effectiveModel.isOverride}
+        disabled={disabled}
+        align={align}
+        preferredPlacement={preferredPlacement}
+        onSelect={onSelectModel}
+        onRestoreDefault={onRestoreDefault}
+        onOpenSettings={onOpenSettings}
+        onClose={() => setOpen(false)}
+      />
     </div>
   )
 }

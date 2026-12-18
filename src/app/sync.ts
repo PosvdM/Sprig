@@ -1,7 +1,10 @@
 import type { Dav, Engine, Library, Platform, Row, Snapshot } from '../contracts'
 import { withKeyAccess } from '../keyAccess'
 import type { KeySyncStatus, SyncRunOptions } from '../sync'
+import { syncAddressInput, syncFolderUrl } from '../sync/folder'
 import { checkAddress, originOf, pickLibrary } from './library'
+
+export { syncAddressInput } from '../sync/folder'
 
 export type SyncSettings = { url: string; username: string; auto: boolean }
 export type SyncStatus = { state: 'off' | 'syncing' | 'ok' | 'error'; error?: string; at?: number; waiting?: boolean }
@@ -64,6 +67,40 @@ export function syncDirectory(url: string): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * Problem with what the user typed in 「WebDAV 地址」, or null. Besides `checkAddress`, query strings
+ * and fragments are refused here, because `resolveDavConfig` would refuse the directory at sync time.
+ */
+export function checkSyncAddress(input: string): string | null {
+  const problem = checkAddress(input)
+  if (problem) return problem
+  const url = new URL(input.trim())
+  return url.search || url.hash ? '地址中不能包含查询参数或 # 片段' : null
+}
+
+/**
+ * The sync directory to save for the 「WebDAV 地址」 input; `saved` is the directory saved now.
+ * - Empty input turns sync off and returns ''.
+ * - Input naming the saved directory itself (with or without the trailing slash) keeps it. This
+ *   covers the full address shown for a directory saved by an older version, so such a directory
+ *   and its data stay in use until the user enters another address.
+ * - Any other input is the parent directory and maps to its `sprig/` folder (see `syncFolderUrl`);
+ *   an address already ending in `sprig` is used as is.
+ * Input that cannot be parsed is returned trimmed, so the address check reports it.
+ */
+export function syncUrlFromInput(input: string, saved: string): string {
+  const trimmed = input.trim()
+  if (!trimmed) return ''
+  const savedDir = syncDirectory(saved)
+  if (savedDir && syncDirectory(trimmed) === savedDir) return saved.trim()
+  return syncFolderUrl(trimmed) ?? trimmed
+}
+
+/** The 「WebDAV 地址」 text shown for saved settings; see `syncAddressInput`. */
+export function syncInputFromSaved(saved: string): string {
+  return syncAddressInput(saved).value
 }
 
 function syncLocation(settings: Pick<SyncSettings, 'url' | 'username'>): string | null {

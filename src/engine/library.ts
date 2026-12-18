@@ -1,5 +1,5 @@
 // Default data, library normalization and the merge used by Engine.applyLibrary.
-import type { Assistant, Library, Preset, Provider, Row, Topic } from '../contracts'
+import type { Assistant, Library, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
 import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
 
 export const DEFAULT_PROVIDER_ID = 'provider-default'
@@ -35,6 +35,23 @@ export function defaultAssistant(): Assistant {
 
 export function newTopicRow(id: string, assistantId: string, updated: number): Topic {
   return { id, updated, assistantId, title: '新话题', leafId: null }
+}
+
+/** True for a value with the shape of a `ModelChoice`; whether the provider exists is not checked. */
+export function isModelChoice(value: unknown): value is ModelChoice {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const v = value as Record<string, unknown>
+  return typeof v.providerId === 'string' && typeof v.model === 'string'
+}
+
+/**
+ * The model the next request of a topic uses: the topic's `modelOverride`, else its assistant's
+ * default. Returns undefined without an assistant. The result may name a deleted provider or a
+ * blank model; the engine then records an error and sends nothing.
+ */
+export function topicModel(topic: Pick<Topic, 'modelOverride'> | undefined, assistant: Pick<Assistant, 'providerId' | 'model'> | undefined): ModelChoice | undefined {
+  if (topic && topic.modelOverride !== undefined) return isModelChoice(topic.modelOverride) ? { providerId: topic.modelOverride.providerId, model: topic.modelOverride.model } : undefined
+  return assistant ? { providerId: assistant.providerId, model: assistant.model } : undefined
 }
 
 /** The untouched built-in preset as older versions stored it: only the name differs from the current default. */

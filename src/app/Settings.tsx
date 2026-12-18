@@ -3,9 +3,9 @@ import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, The
 import { defaultPreset } from '../engine'
 import { follow, isDirty } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
-import { prefsStore, uiNames, type Prefs, type Ui } from './prefs'
+import { chatWidth, prefsStore, uiNames, type Prefs, type Ui } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
-import { syncTarget, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
+import { checkSyncAddress, syncAddressInput, syncDirectory, syncInputFromSaved, syncTarget, syncUrlFromInput, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
 
 const keyNotes: Record<KeySyncState, string> = {
   idle: '',
@@ -22,6 +22,7 @@ const mismatchNote = (names: string[]) =>
 
 type Props = {
   tab: Tab
+  editAssistantId?: string
   onTab: (tab: Tab) => void
   onClose: () => void
   state: Snapshot
@@ -46,7 +47,7 @@ function message(error: unknown) {
   return error instanceof Error && error.message ? error.message : '操作失败'
 }
 
-export function Settings({ tab, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
+export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
@@ -68,7 +69,7 @@ export function Settings({ tab, onTab, onClose, state, engine, sync, status, pre
         <main className="sp-body">
           {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
           {tab === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
-          {tab === 'assistants' && <Assistants state={state} engine={engine} />}
+          {tab === 'assistants' && <Assistants state={state} engine={engine} initialId={editAssistantId ?? state.assistantId} />}
           {tab === 'presets' && <Presets state={state} engine={engine} />}
           {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
           {tab === 'appearance' && <Appearance prefs={prefs} />}
@@ -120,8 +121,8 @@ type Note = { kind: 'ok' | 'error'; text: string } | null
  * When the stored row changes (a save, fetched models or a sync), a draft without unsaved
  * edits follows it; a draft with unsaved edits is kept.
  */
-function useDraft<T extends { id: string }>(rows: T[]) {
-  const [selected, setSelected] = useState<string | null>(rows[0]?.id ?? null)
+function useDraft<T extends { id: string }>(rows: T[], initialId?: string) {
+  const [selected, setSelected] = useState<string | null>(() => rows.find(row => row.id === initialId)?.id ?? rows[0]?.id ?? null)
   const [fresh, setFresh] = useState<T | null>(null)
   const [draft, setDraft] = useState<T | null>(null)
   const [note, setNote] = useState<Note>(null)
@@ -427,11 +428,11 @@ function optionalNumber(value: string): number | undefined {
   return Number.isFinite(n) ? n : undefined
 }
 
-function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
+function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Engine; initialId: string }) {
   const assistants = useMemo(() => live(state.assistants), [state.assistants])
   const providers = useMemo(() => live(state.providers), [state.providers])
   const presets = useMemo(() => live(state.presets), [state.presets])
-  const d = useDraft<Assistant>(assistants)
+  const d = useDraft<Assistant>(assistants, initialId)
   const listId = useId()
   const draft = d.draft
   const provider = providers.find(p => p.id === draft?.providerId)
@@ -447,11 +448,11 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
   function save(choose: boolean) {
     if (!draft) return
     if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
-    if (!draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
-    if (!draft.model.trim()) return d.setNote({ kind: 'error', text: '请选择或填写模型' })
+    const model = draft.model.trim()
+    if (model && !draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
     if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '涩涩模式需要选择预设' })
     try {
-      engine.saveAssistant({ ...draft, name: draft.name.trim(), model: draft.model.trim() })
+      engine.saveAssistant({ ...draft, name: draft.name.trim(), model })
       d.saved()
       if (choose) engine.chooseAssistant(draft.id)
       d.setNote({ kind: 'ok', text: choose ? '已保存并切换到该助手' : '已保存' })
@@ -479,14 +480,15 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
             </div>
           </Field>
           <div className="sp-grid">
-            <Field label="服务商" hint={!providers.length ? '请先在「模型服务」中添加服务商' : undefined}>
-              <select value={draft.providerId} onChange={e => { const p = providers.find(x => x.id === e.target.value); update({ providerId: e.target.value, model: p?.models.includes(draft.model) ? draft.model : p?.models[0] ?? draft.model }) }}>
-                {!provider && <option value={draft.providerId}>{draft.providerId ? '（已删除的服务商）' : '请选择'}</option>}
+            <Field label="默认服务商" hint={!providers.length ? '请先在「模型服务」中添加服务商' : '话题未单独切换模型时使用此服务商。'}>
+              <select value={draft.providerId} onChange={e => { const p = providers.find(x => x.id === e.target.value); update({ providerId: e.target.value, model: p ? (p.models.includes(draft.model) ? draft.model : p.models[0] ?? draft.model) : '' }) }}>
+                <option value="">{draft.providerId && !provider ? '（已删除的服务商）' : '未指定'}</option>
+                {draft.providerId && !provider && <option value={draft.providerId}>（已删除的服务商）</option>}
                 {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </Field>
-            <Field label="模型" hint="可从列表选择，也可以直接输入">
-              <input value={draft.model} list={listId} spellCheck={false} onChange={e => update({ model: e.target.value })} />
+            <Field label="默认模型" hint="话题未单独切换模型时使用；留空可在聊天顶部直接选。可从列表选择或直接输入。">
+              <input value={draft.model} list={listId} spellCheck={false} placeholder="留空则在聊天顶部按话题选择" onChange={e => update({ model: e.target.value })} />
               <datalist id={listId}>{provider?.models.map(m => <option key={m} value={m} />)}</datalist>
             </Field>
           </div>
@@ -498,7 +500,14 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
               </select>
             </Field>
           )}
-          <Field label="系统提示词"><textarea rows={5} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" /></Field>
+          <Field
+            label="系统提示词"
+            hint={draft.mode === 'gemini'
+              ? '涩涩模式下，助手系统提示词会随本轮文档一并交给模型，涩涩预设负责工具流程。'
+              : '作为系统提示词随每轮对话发送给模型，可留空。'}
+          >
+            <textarea rows={5} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" />
+          </Field>
           <div className="sp-grid">
             <Field label="温度" hint="留空使用服务商默认值">
               <input type="number" step="0.1" min="0" max="2" value={draft.temperature ?? ''} onChange={e => update({ temperature: optionalNumber(e.target.value) })} />
@@ -524,9 +533,10 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
 
 type PresetText = Exclude<keyof Preset, keyof Row | 'name'>
 const presetFields: { key: PresetText; label: string; hint: string; rows: number }[] = [
-  { key: 'system', label: '系统提示词', hint: '涩涩模式下发送给模型的系统提示词。', rows: 6 },
+  { key: 'documentPrefix', label: '文档前置提示词', hint: '可选。使用此预设的助手共用这段文字。模型读取文档时会依次看到前置提示词、助手人设和本轮消息。', rows: 5 },
+  { key: 'system', label: '系统提示词', hint: '在文档外发送，说明模型应如何调用工具和确认写入。', rows: 6 },
   { key: 'instruction', label: '指令', hint: '每轮附加给模型的工作指令。', rows: 5 },
-  { key: 'template', label: '消息模板', hint: '组装发送内容的模板。', rows: 5 },
+  { key: 'template', label: '消息模板', hint: '用 {{input}} 代表本轮消息。模板只作用于文档最后的本轮消息。', rows: 5 },
   { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3 },
   { key: 'writeDescription', label: '写入工具说明', hint: '告诉模型写入正文的工具做什么、何时调用。', rows: 3 },
   { key: 'textDescription', label: '正文参数说明', hint: '写入工具中正文参数的说明。', rows: 3 },
@@ -556,7 +566,10 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
     if (!draft || !confirm('把这个预设的所有字段恢复为默认内容？名称保持不变，保存后生效。')) return
     const base = defaultPreset()
     const patch: Partial<Preset> = {}
-    for (const f of presetFields) patch[f.key] = base[f.key]
+    for (const { key } of presetFields) {
+      if (key === 'documentPrefix') patch.documentPrefix = base.documentPrefix
+      else patch[key] = base[key]
+    }
     update(patch)
     d.setNote({ kind: 'ok', text: '已填入默认内容，保存后生效' })
   }
@@ -575,7 +588,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
           <Field label="名称" hint={users.length ? `${users.length} 个助手正在使用` : undefined}><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
           {presetFields.map(f => (
             <Field key={f.key} label={f.label} hint={<>{f.hint} <code>{f.key}</code></>}>
-              <textarea rows={f.rows} spellCheck={false} value={draft[f.key]} onChange={e => update({ [f.key]: e.target.value } as Partial<Preset>)} />
+              <textarea rows={f.rows} spellCheck={false} value={draft[f.key] ?? ''} onChange={e => update({ [f.key]: e.target.value } as Partial<Preset>)} />
             </Field>
           ))}
           <Feedback note={d.note} />
@@ -595,8 +608,12 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 
 const statusText: Record<SyncStatus['state'], string> = { off: '未设置', syncing: '正在同步…', ok: '已同步', error: '同步失败' }
 
+/** Form values for saved settings: the address field shows the parent directory, never the added `sprig/`. */
+const syncForm = (s: SyncSettings): SyncSettings => ({ ...s, url: syncInputFromSaved(s.url) })
+
 function Sync({ sync, status, providers, onModels }: { sync: SyncController; status: SyncStatus; providers: Provider[]; onModels: () => void }) {
   // The form waits for a readable load: an unreadable or empty placeholder must never be submitted as turning sync off.
+  // `form.url` holds the address as typed; `saved.url` and what `save` receives are the actual sync directory.
   const [form, setForm] = useState<SyncSettings | null>(null)
   const [readError, setReadError] = useState(false)
   const [retrying, setRetrying] = useState(false)
@@ -653,7 +670,7 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
       setReadError(false)
       setNote(null)
       setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
-      setForm(next); setSaved(next); setStored(credentials)
+      setForm(syncForm(next)); setSaved(next); setStored(credentials)
     } finally {
       if (seq === loadSeqRef.current) {
         loadingRef.current = false
@@ -739,9 +756,11 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
     mismatched.length ? mismatchNote(mismatched) : '',
   ].join('')
   const keyWarn = keyState !== 'ok' || mismatched.length > 0
-  const problem = form.url.trim() ? checkAddress(form.url) : null
+  const problem = form.url.trim() ? checkSyncAddress(form.url) : null
+  // The directory this form would save; null while the address is empty or invalid.
+  const folder = problem ? null : syncUrlFromInput(form.url, saved.url) || null
   const savedTarget = syncTarget(saved)
-  const target = problem ? null : syncTarget(form)
+  const target = problem ? null : syncTarget({ ...form, url: folder ?? '' })
   const anyStored = stored.password || stored.passphrase || !!stored.legacyPassword || !!stored.legacyPassphrase
   const storedPassword = stored.password || !!stored.legacyPassword
   const storedPassphrase = stored.passphrase || !!stored.legacyPassphrase
@@ -750,10 +769,16 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
   const closing = !!savedTarget && !form.url.trim()
   const moved = !!savedTarget && !!form.url.trim() && target !== savedTarget
   const keep = !closing && !moved
+  const savedDir = syncDirectory(saved.url)
+  const folderMoved = !!savedDir && !!folder && syncDirectory(folder) !== savedDir
+  const custom = syncAddressInput(saved.url).kind === 'custom'
   const urlHint = problem
     ?? (closing && anyStored ? '留空保存会关闭同步，并清除本机保存的 WebDAV 密码和同步密码。'
       : moved && anyStored ? '域名、端口或用户名已变更。保存时会清除本机为原地址保存的 WebDAV 密码和同步密码，请重新填写。'
-        : '例如 https://dav.example.com/sprig/ ，只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。')
+        : !folder ? '填写用来存放同步文件的目录，例如 https://dav.example.com/dav/ ，同步文件保存在其中的 sprig 文件夹。只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。'
+          : folderMoved ? `同步目录将改为 ${folder} ，原目录中的数据不会迁移。`
+            : custom && savedDir ? `正在使用旧版本设置的同步目录 ${folder} 。地址不变时继续使用该目录；改填其他地址时，同步文件保存在所填目录中的 sprig 文件夹。`
+              : `同步文件保存在 ${folder} ，该文件夹不存在时同步会自动创建。`)
 
   async function save(thenSync: boolean) {
     if (!form || readError || sync.getLoadState() === 'read_error') return
@@ -761,10 +786,10 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
     setSaving(true)
     const hadPassphrase = storedPassphrase
     try {
-      await sync.save(form, clearPassword ? null : password || undefined, clearPassphrase ? null : passphrase || undefined)
+      await sync.save({ ...form, url: folder ?? '' }, clearPassword ? null : password || undefined, clearPassphrase ? null : passphrase || undefined)
       setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
       const next = sync.getSettings()
-      setForm(next)
+      setForm(syncForm(next))
       const credentials = await reload()
       if (!next.url) setNote({ kind: 'ok', text: anyStored ? '已关闭同步，并清除了本机保存的 WebDAV 密码和同步密码' : '已关闭同步' })
       else {
@@ -851,6 +876,16 @@ function Appearance({ prefs }: { prefs: Prefs }) {
               <small>{uiNames[ui].note}</small>
             </button>
           ))}
+        </div>
+      </Field>
+      <Field label="横屏聊天宽度" hint="按聊天区可用宽度计算，消息和输入框一起调整。只影响这台设备。">
+        <div className="sp-row sp-width-control">
+          <input type="range" aria-label="横屏聊天宽度" aria-valuetext={prefs.chatWidth + '%'}
+            min={chatWidth.min} max={chatWidth.max} value={prefs.chatWidth}
+            onChange={e => prefsStore.set({ chatWidth: e.target.valueAsNumber })} />
+          <output>{prefs.chatWidth}%</output>
+          <button type="button" className="sp-btn" disabled={prefs.chatWidth === chatWidth.initial}
+            onClick={() => prefsStore.set({ chatWidth: chatWidth.initial })}>重置</button>
         </div>
       </Field>
       <Field label="主题">

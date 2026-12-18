@@ -1,5 +1,6 @@
 import type { Dav, Library, Platform } from '../contracts'
-import { DavError, davGet, davPut, resolveDavConfig } from './dav'
+import { DavError, davGet, davMkcol, davPut, resolveDavConfig, type DavPutResult } from './dav'
+import { SYNC_FOLDER_NAME } from './folder'
 import { mergeLibraries } from './merge'
 import {
   canonicalJson,
@@ -36,8 +37,24 @@ const MAX_CONFLICT_RETRIES = 4
 export type SyncRunOptions = { current?: IsCurrent }
 
 /**
+ * Whether a failed MKCOL may still be followed by one more GET and PUT: the folder can exist even
+ * though this device could not create it (another device created it, or the server refuses MKCOL
+ * on existing folders). Errors that would repeat on the next request end the sync at once.
+ */
+function retryAfterMkcol(error: DavError): boolean {
+  if (error.code === 'MISSING_FOLDER' || error.code === 'REDIRECT_BLOCKED' || error.code === 'NETWORK_ERROR') return false
+  return error.status !== 401
+}
+
+/**
  * Synchronize plaintext Library data and optional passphrase-encrypted API keys
  * with a WebDAV directory using conditional GET/PUT optimistic concurrency control.
+ *
+ * When the first write of `library.v1.json` fails because the directory is missing (PUT answers
+ * 404 or 409 after GET found no file), and the directory is a `sprig/` folder, the folder is
+ * created with one MKCOL (see `davMkcol`) and the sync starts over with a fresh GET. The retried
+ * PUT keeps `If-None-Match: *`, so a file another device uploaded in the meantime is merged and
+ * never overwritten. Directories with another name (saved by older versions) are never created.
  */
 export async function syncDav(
   platform: Platform,
@@ -50,6 +67,8 @@ export async function syncDav(
   const { uploadable, pendingMessages, activeTopicLeaves } = prepareUploadLibrary(sanitizedLocal)
 
   let mergedUploaded: Library | null = null
+  let folderTried = false
+  let mkcolError: DavError | null = null
 
   for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
     const remoteRes = await davGet(platform, resolved.libraryUrl, resolved.authHeader)
@@ -68,17 +87,40 @@ export async function syncDav(
       break
     }
 
-    const putRes = await davPut(
-      platform,
-      resolved.libraryUrl,
-      resolved.authHeader,
-      serializeLibraryDocument(candidateMerged),
-      {
-        remoteExisted: remoteRes.exists,
-        etag: remoteRes.etag,
-        lastModified: remoteRes.lastModified,
-      },
-    )
+    let putRes: DavPutResult
+    try {
+      putRes = await davPut(
+        platform,
+        resolved.libraryUrl,
+        resolved.authHeader,
+        serializeLibraryDocument(candidateMerged),
+        {
+          remoteExisted: remoteRes.exists,
+          etag: remoteRes.etag,
+          lastModified: remoteRes.lastModified,
+        },
+      )
+    } catch (err) {
+      if (!(err instanceof DavError) || err.code !== 'MISSING_FOLDER' || remoteRes.exists) throw err
+      if (!resolved.creatable) {
+        throw new DavError(
+          'MISSING_FOLDER',
+          `同步目录在服务器上不存在（HTTP ${err.status}）。Sprig 只自动创建名为 ${SYNC_FOLDER_NAME} 的文件夹，请在服务器上创建该目录，或检查「WebDAV 地址」`,
+          err.status,
+        )
+      }
+      if (folderTried) throw mkcolError ?? err
+      folderTried = true
+      try {
+        await davMkcol(platform, resolved.baseDirUrl, resolved.authHeader)
+      } catch (mkErr) {
+        if (!(mkErr instanceof DavError) || !retryAfterMkcol(mkErr)) throw mkErr
+        mkcolError = mkErr
+      }
+      // Creating the folder is not a conflict retry; start over with a fresh GET.
+      attempt--
+      continue
+    }
 
     if (putRes.ok) {
       mergedUploaded = candidateMerged

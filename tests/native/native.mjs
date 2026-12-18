@@ -149,8 +149,8 @@ async function run1() {
   })
   await step('settings: default assistant uses loopback provider', async () => {
     await settingsDialog().getByRole('tab', { name: '助手' }).click()
-    await field('服务商').locator('select').selectOption({ label: '本机测试服务' })
-    await field('模型').locator('input').fill('fake-chat')
+    await field('默认服务商').locator('select').selectOption({ label: '本机测试服务' })
+    await field('默认模型').locator('input').fill('fake-chat')
     await settingsDialog().getByRole('button', { name: '保存并使用' }).click()
     await settingsDialog().getByText('已保存并切换到该助手').waitFor({ timeout: 5000 })
     await closeSettings()

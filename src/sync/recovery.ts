@@ -8,7 +8,7 @@
 // - an edit of a provider, assistant or preset that a deletion never saw becomes a conflict copy.
 // Copies get new ids derived from the original id, so no API key (stored per provider id) and
 // no topic or assistant reference follows them automatically.
-import type { Assistant, Library, Message, Row, Topic } from '../contracts'
+import type { Assistant, Library, Message, Preset, Row, Topic } from '../contracts'
 import { canonicalJson } from './schema'
 
 export const TABLES = ['providers', 'assistants', 'presets', 'topics', 'messages'] as const
@@ -29,10 +29,46 @@ function isMessageRow(row: Row): row is Message {
   return 'status' in row && 'topicId' in row
 }
 
+function isTopicRow(row: Row): row is Topic {
+  return 'leafId' in row && 'assistantId' in row
+}
+
+function isPresetRow(row: Row): row is Preset {
+  return 'template' in row && 'instruction' in row
+}
+
+/**
+ * Optional fields that versions older than these fields drop when they sync, without changing
+ * `updated`: `Topic.modelOverride`, `Message.providerId` and `Preset.documentPrefix`.
+ */
+export function legacyDroppedFields(row: Row): readonly string[] {
+  if (isMessageRow(row)) return ['providerId']
+  if (isTopicRow(row)) return ['modelOverride']
+  if (isPresetRow(row)) return ['documentPrefix']
+  return []
+}
+
+function withoutLegacyFields(row: Row): Row {
+  const fields = legacyDroppedFields(row)
+  if (!fields.length) return row
+  const out = { ...row } as Record<string, unknown>
+  for (const field of fields) delete out[field]
+  return out as Row
+}
+
+function legacyFieldCount(row: Row): number {
+  const record = row as unknown as Record<string, unknown>
+  return legacyDroppedFields(row).filter((field) => record[field] !== undefined).length
+}
+
 /**
  * Picks the surviving version of one row: the newer `updated`; on a tie a tombstone, then a
- * settled message over a pending one, then the larger canonical JSON. The order does not depend
- * on argument order, so both merge entry points and both devices choose the same version.
+ * settled message over a pending one, then the larger canonical JSON without the fields in
+ * `legacyDroppedFields`, then the version that has more of those fields, then the larger full
+ * canonical JSON. A version an older device synced is equal to the original up to those fields,
+ * so the original keeps them; clearing them locally always writes a newer `updated`. Each step
+ * compares a key of each row on its own, so the order is total: it does not depend on argument
+ * order and is transitive, and both merge entry points and all devices choose the same version.
  */
 export function pickRowWinner<T extends Row>(a: T, b: T): T {
   if (a.updated !== b.updated) return a.updated > b.updated ? a : b
@@ -44,6 +80,12 @@ export function pickRowWinner<T extends Row>(a: T, b: T): T {
     const bPending = b.status === 'pending'
     if (aPending !== bPending) return aPending ? b : a
   }
+  const aCore = canonicalJson(withoutLegacyFields(a))
+  const bCore = canonicalJson(withoutLegacyFields(b))
+  if (aCore !== bCore) return aCore > bCore ? a : b
+  const aCount = legacyFieldCount(a)
+  const bCount = legacyFieldCount(b)
+  if (aCount !== bCount) return aCount > bCount ? a : b
   return canonicalJson(a) >= canonicalJson(b) ? a : b
 }
 

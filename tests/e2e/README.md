@@ -8,7 +8,10 @@
 | --- | --- |
 | `tests/e2e/sprig.e2e.test.mjs` | 核心端到端测试用例（配置、对话、分支、取消、涩涩模式、双外观重载与表单回归，使用 Node 内置 `node:test`） |
 | `tests/e2e/provider-keys.test.mjs` | 双会话 API Key 来源变更端到端测试（两个隔离浏览器上下文经本地内存 WebDAV 同步，验证来源不符提示、清除旧 Key、重同步取回与 HTTP `204` 覆盖写入） |
-| `tests/e2e/sync-settings.test.mjs` | 同步设置、密钥冲突提示、切换目录与旧版密码处理 |
+| `tests/e2e/sync-settings.test.mjs` | 同步设置、密钥冲突提示、切换目录、旧版密码处理，以及 WebDAV 地址换算和创建 `sprig` 文件夹 |
+| `tests/e2e/chat-width.test.mjs` | 通过外观滑块调整横屏宽度，检查两套界面的实际宽度与本机偏好。 |
+| `tests/e2e/chat-ux.test.mjs` | 在两套界面中检查话题选模、单次重答、分支操作、助手编辑、等待状态与横竖屏布局。 |
+| `tests/e2e/document-prefix.test.mjs` | 检查前置提示词的保存、重载、复制和恢复默认。 |
 | `tests/e2e/mock-openai.mjs` | 本地回环 OpenAI 兼容服务（`GET /v1/models`、流式 SSE `POST /v1/chat/completions`、请求记录与中止检测） |
 | `tests/e2e/vite-server.mjs` | 在回环地址 `127.0.0.1` 启动与关闭项目 Vite 开发服务器（默认端口 `1532`，支持传入临时端口或 `SPRIG_E2E_PORT`） |
 | `tests/e2e/browser.mjs` | 解析 Chromium 可执行文件，创建临时隔离上下文并拦截所有非回环外部请求 |
@@ -32,10 +35,10 @@ node --test --test-concurrency=1 tests/e2e/provider-keys.test.mjs
 node --test --test-concurrency=1 tests/e2e/sync-settings.test.mjs
 ```
 
-也可以用一条命令串行运行全部三组测试。
+也可以用一条命令串行运行全部测试。
 
 ```sh
-node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs tests/e2e/provider-keys.test.mjs tests/e2e/sync-settings.test.mjs
+node --test --test-concurrency=1 tests/e2e/*.test.mjs
 ```
 
 如需单独运行某一条用例，可附加 `--test-name-pattern`：
@@ -49,7 +52,7 @@ node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2
 | 变量名 | 说明 | 默认值 |
 | --- | --- | --- |
 | `SPRIG_E2E_BROWSER` | 指定 Chromium/Chrome 可执行文件路径（优先级最高） | 未设置时依次检查 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`、`CHROME_PATH`、`playwright-core` 默认路径、Playwright 本地缓存目录与系统浏览器 |
-| `SPRIG_E2E_PORT` | `sprig.e2e.test.mjs` 的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
+| `SPRIG_E2E_PORT` | 使用 `startViteServer()` 默认参数时的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
 
 ## 覆盖范围
 
@@ -75,6 +78,7 @@ node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2
 - 两个隔离会话在回环 WebDAV 上制造 API Key 冲突，检查冲突和错误同步密码的提示。重载后只编辑目录时，原提示保持可见。保存新目录后，原提示立即消失，无需发起同步。
 - 浏览器版只在内存中保存密码。测试通过开发服务器注入缺少目标标记的旧版密码，检查客户端不会自动发送旧密码，并验证重填提示和清除操作。系统凭据存储由[原生窗口测试](../../src-tauri/README.md#原生窗口测试)覆盖。
 - 注入可控的 `sync:settings` 读取失败与损坏内容，验证读失败时同步页隐藏表单和保存按钮并提供「重试读取」、存储恢复后（含后台先重读成功）回填真实设置且不误删密码、主动留空关闭正常清除密码，以及损坏设置仍允许重新配置。
+- 让内存 WebDAV 按目录检查写入（写入不存在的目录回复 `409`，`MKCOL` 只建一级），验证[地址换算与同步文件夹](../../docs/sync.md)：填父目录时输入框不显示 `sprig/`、粘贴带 `sprig/` 的地址不重复追加，同步时只用 `MKCOL` 创建 `sprig` 这一级；旧版本保存的其他名称目录原样显示和使用，不创建也不访问其中的 `sprig/`；父目录不存在时提示检查地址，不创建父目录。
 
 ## 网络与数据隔离
 

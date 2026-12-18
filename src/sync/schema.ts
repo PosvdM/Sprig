@@ -3,6 +3,7 @@ import type {
   Library,
   Message,
   Mode,
+  ModelChoice,
   Preset,
   Provider,
   Row,
@@ -195,12 +196,14 @@ export function sanitizePreset(raw: unknown): Preset | null {
     typeof raw.readDescription !== 'string' ||
     typeof raw.writeDescription !== 'string' ||
     typeof raw.textDescription !== 'string' ||
-    typeof raw.expected !== 'string'
+    typeof raw.expected !== 'string' ||
+    (raw.documentPrefix !== undefined && typeof raw.documentPrefix !== 'string')
   ) {
     return null
   }
   return {
     ...base,
+    ...(raw.documentPrefix !== undefined ? { documentPrefix: raw.documentPrefix } : {}),
     name: raw.name,
     system: raw.system,
     instruction: raw.instruction,
@@ -210,6 +213,17 @@ export function sanitizePreset(raw: unknown): Preset | null {
     textDescription: raw.textDescription,
     expected: raw.expected,
   }
+}
+
+/**
+ * A topic's model override with only its two fields, or null when it is not a record of two
+ * strings. A malformed override rejects the whole topic: dropping only the field would make the
+ * topic silently send its requests to the assistant's default provider.
+ */
+function sanitizeModelChoice(raw: unknown): ModelChoice | null {
+  if (!isPlainRecord(raw)) return null
+  if (typeof raw.providerId !== 'string' || typeof raw.model !== 'string') return null
+  return { providerId: raw.providerId, model: raw.model }
 }
 
 export function sanitizeTopic(raw: unknown): Topic | null {
@@ -223,12 +237,18 @@ export function sanitizeTopic(raw: unknown): Topic | null {
   ) {
     return null
   }
-  return {
+  const out: Topic = {
     ...base,
     assistantId: raw.assistantId,
     title: raw.title,
     leafId: raw.leafId,
   }
+  if (raw.modelOverride !== undefined) {
+    const choice = sanitizeModelChoice(raw.modelOverride)
+    if (!choice) return null
+    out.modelOverride = choice
+  }
+  return out
 }
 
 export function sanitizeMessage(raw: unknown): Message | null {
@@ -251,6 +271,9 @@ export function sanitizeMessage(raw: unknown): Message | null {
   if (raw.model !== undefined && typeof raw.model !== 'string') {
     return null
   }
+  if (raw.providerId !== undefined && typeof raw.providerId !== 'string') {
+    return null
+  }
   let trace: Record<string, unknown>[] | undefined
   if (raw.trace !== undefined) {
     const cleanTrace = sanitizeTrace(raw.trace)
@@ -271,6 +294,9 @@ export function sanitizeMessage(raw: unknown): Message | null {
   }
   if (raw.model !== undefined) {
     out.model = raw.model
+  }
+  if (raw.providerId !== undefined) {
+    out.providerId = raw.providerId
   }
   if (trace !== undefined) {
     out.trace = trace
@@ -319,7 +345,13 @@ export function sanitizeLibraryLenient(input: unknown): Library {
     providers: sanitizeArrayLenient(input.providers, sanitizeProvider),
     assistants: sanitizeArrayLenient(input.assistants, sanitizeAssistant),
     presets: sanitizeArrayLenient(input.presets, sanitizePreset),
-    topics: sanitizeArrayLenient(input.topics, sanitizeTopic),
+    topics: sanitizeArrayLenient(input.topics, raw => {
+      const topic = sanitizeTopic(raw)
+      if (topic || !isPlainRecord(raw) || raw.modelOverride === undefined) return topic
+      // Keep local history reachable but block sending until the user selects a valid model.
+      // Remote documents still fail strict validation before any merge or write.
+      return sanitizeTopic({ ...raw, modelOverride: { providerId: '', model: '' } })
+    }),
     messages: sanitizeArrayLenient(input.messages, sanitizeMessage),
   }
 }

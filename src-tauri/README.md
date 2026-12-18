@@ -85,7 +85,7 @@ node tests/native/secrets.mjs <测试版 exe> <截图目录> <日志目录>
 
 | 文件 | 来源 | 用途 |
 | --- | --- | --- |
-| `icons/source.png`（1024）、`icons/icon.png`（512）、`icons/128x128@2x.png`（256）、`icons/128x128.png`、`icons/64x64.png`、`icons/32x32.png`、`icons/icon.ico`、`icons/icon.icns` | 设计稿导出的原图，原样提交 | `tauri.conf.json` 的 `bundle.icon` 列出 32、128、128@2x、`icon.icns` 和 `icon.ico`，Windows 的 EXE 和安装包用 `icon.ico`，macOS 用 `icon.icns`；所有 PNG 也是生成脚本的输入 |
+| `icons/source.png`（1024）、`icons/icon.png`（512）、`icons/128x128@2x.png`（256）、`icons/128x128.png`、`icons/64x64.png`、`icons/32x32.png`、`icons/icon.ico`、`icons/icon.icns` | 设计稿导出的原图，原样提交 | `tauri.conf.json` 的 `bundle.icon` 列出 32、128、128@2x、`icon.icns` 和 `icon.ico`，Windows 主程序用 `icon.ico`，macOS 用 `icon.icns`。`bundle.windows.nsis` 的 `installerIcon` 和 `uninstallerIcon` 分别指定安装程序和卸载程序使用同一份 `icon.ico`。所有 PNG 也是生成脚本的输入 |
 | `icons/sizes/20x20.png`、`40x40.png`、`48x48.png`、`96x96.png` | 设计稿导出的原图 | 只供生成脚本使用 |
 | `icons/ios/`、`icons/android/` | `scripts/native-icon.mjs` 生成 | 移动端图标 |
 

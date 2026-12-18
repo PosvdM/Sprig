@@ -358,6 +358,16 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
         mode: 'chat',
       })
 
+      const prefix = '请保留原文的叙述视角。'
+      const setting = '你是端到端测试助手。'
+      await page.locator('button[aria-label="设置"]').click()
+      const panel = page.getByRole('dialog', { name: '设置' })
+      await panel.getByRole('tab', { name: '涩涩预设' }).click()
+      await panel.getByRole('group', { name: '文档前置提示词' }).locator('textarea').fill(prefix)
+      await panel.getByRole('button', { name: '保存', exact: true }).click()
+      await panel.locator('footer .is-primary:disabled').waitFor()
+      await panel.locator('button[aria-label="关闭设置"]').click()
+
       // 在界面顶栏切换到「涩涩」
       const geminiRadio = page.locator('.op-mode').getByRole('radio', { name: '涩涩', exact: true })
       await geminiRadio.click()
@@ -399,7 +409,13 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       const readToolReturn = chats[1].body.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'call_r1')
       assert.ok(readToolReturn, '第 2 段请求必须携带 read_document 的工具返回值')
-      assert.deepEqual(JSON.parse(readToolReturn.content), { request: '请写一句关于春雨的描写' })
+      const document = JSON.stringify({ document_prefix: prefix, assistant_setting: setting, request: '请写一句关于春雨的描写' })
+      assert.equal(readToolReturn.content, document)
+      assert.equal(chats[2].body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'call_r1')?.content, document)
+      for (const part of [prefix, setting]) {
+        assert.ok(!JSON.stringify(chats[0].body).includes(part))
+        assert.ok(!traceText.includes(part))
+      }
 
       const writeToolReturn = chats[2].body.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'call_w1')
       assert.ok(writeToolReturn, '第 3 段请求必须携带 write_document 的工具返回值')
@@ -413,6 +429,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 6)
+      const previousRead = chats[3].body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'call_r1')
+      assert.deepEqual(JSON.parse(previousRead.content), { request: '请写一句关于春雨的描写' })
       assert.ok(
         JSON.stringify(chats[3].body.messages).includes(docText1),
         '第 2 轮涩涩模式请求上下文应当携带第 1 轮写入的正文轨迹',

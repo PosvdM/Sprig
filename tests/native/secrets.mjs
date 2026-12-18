@@ -287,7 +287,7 @@ async function openDeviceA(browser, url) {
 
 async function main(dav, oldApi, newApi, vite, chromiumBrowser) {
   const dir = `${dav.base}/sprig-native-secrets/`
-  const secretsPath = '/sprig-native-secrets/secrets.v1.json'
+  const secretsPath = '/sprig-native-secrets/sprig/secrets.v1.json'
 
   await step('run1 launch test build with empty data', async () => launch('run1'))
   await step('device B (native): providers with keys at the old address, sync without passphrase', async () => {

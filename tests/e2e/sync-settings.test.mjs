@@ -44,15 +44,21 @@ async function listen(handler) {
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, PUT, MKCOL, OPTIONS',
   'Access-Control-Allow-Headers': 'authorization, cache-control, content-type, accept, if-match, if-none-match, if-unmodified-since',
   'Access-Control-Expose-Headers': 'ETag, Last-Modified',
 }
 
-/** 内存 WebDAV：只实现同步用到的 GET 与带前置条件的 PUT，记录每个请求的路径、口令和请求体。 */
+/**
+ * 内存 WebDAV：只实现同步用到的 GET、带前置条件的 PUT 和 MKCOL，记录每个请求的路径、口令、请求体和状态码。
+ * `dirs` 为 null 时不检查目录，任何路径都能写入；设为目录集合后按 RFC 4918 检查：
+ * 写入不存在的目录回复 409，MKCOL 只建一级，目标已存在回复 405、上级不存在回复 409。
+ */
 async function startDav() {
   const files = new Map()
   const requests = []
+  const state = { dirs: null }
+  const parentOf = (path) => path.replace(/[^/]*\/?$/, '')
   let seq = 0
   const server = await listen((req, res) => {
     const chunks = []
@@ -63,9 +69,19 @@ async function startDav() {
       const [scheme, encoded] = (req.headers.authorization ?? '').split(' ')
       const [user, pass] = scheme === 'Basic' ? Buffer.from(encoded ?? '', 'base64').toString('utf8').split(':') : []
       const path = (req.url ?? '/').split('?')[0]
-      requests.push({ method: req.method, path, user, pass, body })
+      const request = { method: req.method, path, user, pass, body, status: 0 }
+      requests.push(request)
+      const writeHead = res.writeHead.bind(res)
+      res.writeHead = (status, headers) => { request.status = status; return writeHead(status, headers) }
       if (user !== USER || pass !== DAV_PASSWORD) { res.writeHead(401, cors); res.end(); return }
       const existing = files.get(path)
+      if (req.method === 'MKCOL') {
+        if (!state.dirs || state.dirs.has(path) || files.has(path)) { res.writeHead(405, cors); res.end(); return }
+        if (!state.dirs.has(parentOf(path))) { res.writeHead(409, cors); res.end(); return }
+        state.dirs.add(path)
+        res.writeHead(201, cors); res.end(); return
+      }
+      if (req.method === 'PUT' && state.dirs && !state.dirs.has(parentOf(path))) { res.writeHead(409, cors); res.end(); return }
       if (req.method === 'GET') {
         if (!existing) { res.writeHead(404, cors); res.end(); return }
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json', ETag: existing.etag })
@@ -88,7 +104,14 @@ async function startDav() {
       res.end()
     })
   })
-  return { ...server, files, requests }
+  return {
+    ...server,
+    files,
+    requests,
+    /** 开始按目录检查，`paths` 是已存在的目录；传 null 恢复为不检查。 */
+    useDirs(paths) { state.dirs = paths && new Set(['/', ...paths]) },
+    hasDir: (path) => !!state.dirs?.has(path),
+  }
 }
 
 /** OpenAI 兼容的模型列表，记录每个请求携带的 Key。 */
@@ -241,7 +264,7 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
       await a.dialog.getByRole('button', { name: '保存 Key' }).click()
       await a.dialog.locator('.sp-note.is-ok', { hasText: 'API Key 已保存在本机' }).waitFor()
       await saveAndSync(a.dialog)
-      await waitFor(() => dav.files.has('/sprig-e2e-dir-a/secrets.v1.json'), '设备 A 上传加密的 API Key')
+      await waitFor(() => dav.files.has('/sprig-e2e-dir-a/sprig/secrets.v1.json'), '设备 A 上传加密的 API Key')
       await synced(a.dialog)
 
       // 设备 B 先用错误的同步密码同步：Key 不动，提示不含密码。
@@ -359,7 +382,8 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
       await c.dialog.locator('.sp-note.is-error', { hasText: `本机的同步密码${LEGACY_NOTE}` }).waitFor()
       assert.equal(await passwordInput(c.dialog).getAttribute('placeholder'), '已保存，留空不修改')
       assert.ok(dav.requests.some((r) => r.path.startsWith('/sprig-e2e-legacy/') && r.pass === DAV_PASSWORD))
-      assert.ok(![...dav.files.keys()].some((path) => path.startsWith('/sprig-e2e-legacy/secrets')))
+      assert.ok(![...dav.files.keys()].some((path) => path.startsWith('/sprig-e2e-legacy/sprig/secrets')))
+      assert.ok(dav.files.has('/sprig-e2e-legacy/sprig/library.v1.json'))
 
       // 勾选同步密码的「清除」后保存：提示消失，同步密码改为未设置。
       await syncField(c.dialog, '同步密码（可选）').locator('.sp-check input').check()
@@ -515,6 +539,71 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
       dev.assertClean()
     } finally {
       await dev.context.close()
+    }
+  })
+
+  it('地址填父目录：输入框不显示 sprig/，粘贴带 sprig/ 的地址不重复，缺少的 sprig 文件夹只创建一级；旧版本的自定义目录保持不变', async () => {
+    const parent = `${dav.base}/sprig-e2e-parent`
+    const folder = `${parent}/sprig/`
+    const custom = `${dav.base}/sprig-e2e-custom`
+    const hint = (dialog) => syncField(dialog, 'WebDAV 地址').locator('.sp-hint')
+    const storedUrl = (d) => d.page.evaluate(() => JSON.parse(localStorage.getItem('sprig:sync:settings')).url)
+    dav.useDirs(['/sprig-e2e-parent/', '/sprig-e2e-custom/'])
+    const d = await openDevice(browser, vite.url)
+    try {
+      // 填父目录（没有尾斜杠）：提示实际使用的 sprig 文件夹，同步时只 MKCOL 这一级，然后写入。
+      await syncTab(d.dialog)
+      await addressInput(d.dialog).fill(parent)
+      await syncField(d.dialog, '用户名').locator('input').fill(USER)
+      assert.ok((await hint(d.dialog).innerText()).includes(folder), await hint(d.dialog).innerText())
+      await saveAndSync(d.dialog, { password: DAV_PASSWORD })
+      await synced(d.dialog)
+      assert.equal(await storedUrl(d), folder)
+      assert.equal(await addressInput(d.dialog).inputValue(), `${parent}/`)
+      assert.deepEqual(dav.requests.filter((r) => r.method === 'MKCOL').map((r) => `${r.path} ${r.status}`), ['/sprig-e2e-parent/sprig/ 201'])
+      assert.ok(dav.files.has('/sprig-e2e-parent/sprig/library.v1.json'))
+
+      // 粘贴带 sprig/ 的完整地址保存：目录不变、不重复追加，密码仍然保存。
+      await addressInput(d.dialog).fill(folder)
+      await d.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await d.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      assert.equal(await storedUrl(d), folder)
+      assert.equal(await addressInput(d.dialog).inputValue(), `${parent}/`)
+      assert.equal(await passwordInput(d.dialog).getAttribute('placeholder'), '已保存，留空不修改')
+
+      // 重载后输入框仍显示父目录。
+      await d.reload()
+      await syncTab(d.dialog)
+      assert.equal(await addressInput(d.dialog).inputValue(), `${parent}/`)
+
+      // 旧版本保存的自定义目录：原样显示，原样保存并同步，不创建也不访问其中的 sprig/。
+      await d.page.evaluate((url) => {
+        localStorage.setItem('sprig:sync:settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('sprig:sync:settings')), url }))
+      }, custom)
+      await d.reload()
+      await syncTab(d.dialog)
+      assert.equal(await addressInput(d.dialog).inputValue(), custom)
+      await hint(d.dialog).filter({ hasText: '旧版本设置的同步目录' }).waitFor()
+      const beforeCustom = dav.requests.length
+      await saveAndSync(d.dialog, { password: DAV_PASSWORD })
+      await synced(d.dialog)
+      assert.equal(await storedUrl(d), custom)
+      assert.equal(await addressInput(d.dialog).inputValue(), custom)
+      const customRequests = dav.requests.slice(beforeCustom)
+      assert.ok(customRequests.some((r) => r.path === '/sprig-e2e-custom/library.v1.json' && r.method === 'PUT'))
+      assert.ok(!customRequests.some((r) => r.method === 'MKCOL' || r.path.startsWith('/sprig-e2e-custom/sprig')))
+
+      // 父目录不存在：只尝试创建 sprig 这一级，失败后提示检查地址，不创建父目录。
+      const beforeMissing = dav.requests.length
+      await saveAndSync(d.dialog, { url: `${dav.base}/sprig-e2e-nowhere/` })
+      await d.dialog.locator('.sp-status.is-error .sp-status-error', { hasText: '所填目录在服务器上不存在' }).waitFor()
+      assert.deepEqual(dav.requests.slice(beforeMissing).filter((r) => r.method === 'MKCOL').map((r) => `${r.path} ${r.status}`), ['/sprig-e2e-nowhere/sprig/ 409'])
+      assert.equal(dav.hasDir('/sprig-e2e-nowhere/'), false)
+      assertNeverSent(dav, [VAULT])
+      d.assertClean()
+    } finally {
+      dav.useDirs(null)
+      await d.context.close()
     }
   })
 })

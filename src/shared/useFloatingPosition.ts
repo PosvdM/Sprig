@@ -1,0 +1,178 @@
+import { useEffect, useLayoutEffect, useState } from 'react'
+import type { CSSProperties, RefObject } from 'react'
+
+export type AnchorRect = {
+  top: number
+  bottom: number
+  left: number
+  right: number
+  width: number
+  height: number
+}
+
+export function rectFromElement(el: HTMLElement | null): AnchorRect | null {
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }
+}
+
+export function rectFromPoint(x: number, y: number): AnchorRect {
+  return { top: y, bottom: y, left: x, right: x, width: 0, height: 0 }
+}
+
+const SHEET_BREAKPOINT = 640
+
+export function useViewportSheet(enabled: boolean): boolean {
+  const [sheet, setSheet] = useState(
+    () => enabled && typeof window !== 'undefined' && window.innerWidth <= SHEET_BREAKPOINT,
+  )
+  useEffect(() => {
+    if (!enabled) {
+      setSheet(false)
+      return
+    }
+    const update = () => setSheet(window.innerWidth <= SHEET_BREAKPOINT)
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [enabled])
+  return sheet
+}
+
+/**
+ * Computes fixed viewport-clamped coordinates for a floating popover/menu.
+ * Flips upward when insufficient space remains below the anchor, and keeps
+ * horizontal bounds inside the viewport margin.
+ */
+export function useFloatingPosition({
+  open,
+  anchorEl,
+  anchorPoint,
+  popoverRef,
+  align = 'start',
+  preferredPlacement = 'bottom',
+  offset = 6,
+  margin = 10,
+  asSheet = false,
+}: {
+  open: boolean
+  anchorEl?: HTMLElement | null
+  anchorPoint?: { x: number; y: number } | null
+  popoverRef: RefObject<HTMLElement | null>
+  align?: 'start' | 'end'
+  preferredPlacement?: 'bottom' | 'top'
+  offset?: number
+  margin?: number
+  asSheet?: boolean
+}): CSSProperties {
+  const [style, setStyle] = useState<CSSProperties>(() => ({
+    position: 'fixed',
+    top: -9999,
+    left: -9999,
+    visibility: 'hidden',
+  }))
+
+  useLayoutEffect(() => {
+    if (!open || asSheet) return
+
+    const update = () => {
+      const pop = popoverRef.current
+      const rect = anchorPoint ? rectFromPoint(anchorPoint.x, anchorPoint.y) : rectFromElement(anchorEl ?? null)
+      if (!pop || !rect) return
+
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const pw = Math.min(pop.offsetWidth || 280, vw - margin * 2)
+      const ph = pop.offsetHeight || 220
+
+      let left = align === 'end' ? rect.right - pw : rect.left
+      if (left + pw > vw - margin) left = vw - margin - pw
+      if (left < margin) left = margin
+
+      const spaceBelow = vh - rect.bottom - margin
+      const spaceAbove = rect.top - margin
+
+      let top: number
+      if (preferredPlacement === 'top') {
+        if (spaceAbove >= ph + offset || spaceAbove >= spaceBelow) {
+          top = Math.max(margin, rect.top - ph - offset)
+        } else {
+          top = Math.min(vh - margin - ph, rect.bottom + offset)
+        }
+      } else {
+        if (spaceBelow >= ph + offset || spaceBelow >= spaceAbove) {
+          top = Math.min(vh - margin - ph, rect.bottom + offset)
+        } else {
+          top = Math.max(margin, rect.top - ph - offset)
+        }
+      }
+
+      if (top < margin) top = margin
+
+      setStyle({
+        position: 'fixed',
+        top: Math.round(top),
+        left: Math.round(left),
+        visibility: 'visible',
+      })
+    }
+
+    update()
+    const raf = window.requestAnimationFrame(update)
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [open, anchorEl, anchorPoint?.x, anchorPoint?.y, popoverRef, align, preferredPlacement, offset, margin, asSheet])
+
+  if (asSheet) return {}
+  return style
+}
+
+/**
+ * Dismisses a floating popover on Escape (capturing before outer drawers/modals)
+ * and pointerdown outside both the popover and optional trigger element.
+ */
+export function useDismissLayer({
+  open,
+  onClose,
+  popoverRef,
+  triggerRef,
+}: {
+  open: boolean
+  onClose: () => void
+  popoverRef: RefObject<HTMLElement | null>
+  triggerRef?: RefObject<HTMLElement | null>
+}) {
+  useEffect(() => {
+    if (!open) return
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        onClose()
+      }
+    }
+
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (popoverRef.current?.contains(target)) return
+      if (triggerRef?.current?.contains(target)) return
+      onClose()
+    }
+
+    window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('mousedown', onPointerDown, true)
+    document.addEventListener('touchstart', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('mousedown', onPointerDown, true)
+      document.removeEventListener('touchstart', onPointerDown, true)
+    }
+  }, [open, onClose, popoverRef, triggerRef])
+}
