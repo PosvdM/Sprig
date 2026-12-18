@@ -151,18 +151,25 @@ type KeyState = { providerId: string; origin: string | null; info: KeyInfo }
 /** Unsaved API Key input isolated to the provider and origin visible when it was entered. */
 export type ProviderKeyDraft = { providerId: string; origin: string | null; value: string }
 
+/** Returns the verified origin of a valid provider address, or null when the address is empty or invalid. */
+export function providerKeyOrigin(baseUrl: string): string | null {
+  return checkAddress(baseUrl) ? null : originOf(baseUrl)
+}
+
 /**
  * Evaluates whether an unsaved API Key input still belongs to the visible provider and origin.
- * Returns the active input value (empty when mismatched or for another provider) and whether the
- * input crossed to a different origin on an existing provider so the UI clears it and asks the
- * user to re-enter. New providers are exempt so entering a Key before finishing the URL works.
+ * Only new providers may hold an unsaved Key before the address has a verified origin; existing
+ * providers require a non-null origin matching the effective target origin (draft origin when
+ * saving dirty edits, or both draft and saved origins when clean).
  */
 export function resolveProviderKeyDraft(
   keyDraft: ProviderKeyDraft | null,
   ctx: { providerId: string | null; draftOrigin: string | null; savedOrigin: string | null; isNew: boolean; dirty: boolean },
 ): { value: string; mismatch: boolean } {
   if (!keyDraft || !ctx.providerId || keyDraft.providerId !== ctx.providerId) return { value: '', mismatch: false }
-  if (!ctx.isNew && keyDraft.origin !== null && (keyDraft.origin !== ctx.draftOrigin || (!ctx.dirty && keyDraft.origin !== ctx.savedOrigin))) {
+  if (ctx.isNew) return { value: keyDraft.value, mismatch: false }
+  const targetOrigin = ctx.dirty ? ctx.draftOrigin : (ctx.draftOrigin && ctx.draftOrigin === ctx.savedOrigin ? ctx.savedOrigin : null)
+  if (!keyDraft.origin || !targetOrigin || keyDraft.origin !== targetOrigin) {
     return { value: '', mismatch: true }
   }
   return { value: keyDraft.value, mismatch: false }
@@ -190,9 +197,11 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
 
   const draft = d.draft
   const savedBaseUrl = d.source && !d.isNew ? d.source.baseUrl : null
-  const savedOrigin = savedBaseUrl ? originOf(savedBaseUrl) : null
-  const draftOrigin = draft ? originOf(draft.baseUrl) : null
+  const savedOrigin = savedBaseUrl ? providerKeyOrigin(savedBaseUrl) : null
+  const addressProblem = draft ? checkAddress(draft.baseUrl) : null
+  const draftOrigin = draft ? providerKeyOrigin(draft.baseUrl) : null
   const dirty = d.dirty
+  const keyInputDisabled = !d.isNew && !draftOrigin
 
   useEffect(() => {
     mountedRef.current = true
@@ -243,24 +252,29 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     const hadValue = !!keyDraft?.value.trim()
     setKeyDraft(null)
     if (hadValue) d.setNote({ kind: 'error', text: KEY_ORIGIN_CHANGED_NOTE })
-  }, [keyOriginMismatch]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keyOriginMismatch, keyDraft]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Only a key bound to the current origin is usable; a stale one can be removed but is never sent.
   const keyInfo = keyState && !d.isNew && keyState.providerId === d.selected && keyState.origin === savedOrigin ? keyState.info : null
   const hasKey = keyInfo ? keyInfo.usable : null
   const staleKey = !!keyInfo && !keyInfo.usable && keyInfo.stored
-  const addressProblem = draft ? checkAddress(draft.baseUrl) : null
   const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
   const users = draft ? live(state.assistants).filter(a => a.providerId === draft.id) : []
 
   function update(patch: Partial<Provider>) { if (draft) d.setDraft({ ...draft, ...patch }) }
   function updateKey(value: string) {
     if (!draft) return
-    setKeyDraft(value ? { providerId: draft.id, origin: originOf(draft.baseUrl), value } : null)
+    if (!value) { setKeyDraft(null); return }
+    const origin = providerKeyOrigin(draft.baseUrl)
+    if (!d.isNew && !origin) {
+      setKeyDraft(null)
+      return
+    }
+    setKeyDraft({ providerId: draft.id, origin, value })
   }
   function currentProviderOrigin(providerId: string): string | null {
     const liveProvider = engine.getSnapshot().providers.find(p => p.id === providerId && !p.deleted)
-    return liveProvider ? originOf(liveProvider.baseUrl) : null
+    return liveProvider ? providerKeyOrigin(liveProvider.baseUrl) : null
   }
   function rejectStaleKeyDraft() {
     setKeyDraft(null)
@@ -277,22 +291,25 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     if (!draft) return
     if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
     if (addressProblem) return d.setNote({ kind: 'error', text: addressProblem })
-    const trimmedKey = key.trim()
     const nextBaseUrl = draft.baseUrl.trim()
-    const nextOrigin = originOf(nextBaseUrl)
-    if (trimmedKey && !d.isNew) {
-      if (keyDraft && keyDraft.origin !== null && keyDraft.origin !== nextOrigin) {
+    const nextOrigin = providerKeyOrigin(nextBaseUrl)
+    const liveOrigin = d.isNew ? null : currentProviderOrigin(draft.id)
+    const resolvedKey = resolveProviderKeyDraft(keyDraft, {
+      providerId: draft.id,
+      draftOrigin: nextOrigin,
+      savedOrigin: liveOrigin,
+      isNew: d.isNew,
+      dirty,
+    })
+    if (resolvedKey.mismatch) {
+      if (keyDraft?.value.trim()) {
         rejectStaleKeyDraft()
         return
       }
-      if (!dirty) {
-        const liveOrigin = currentProviderOrigin(draft.id)
-        if (!liveOrigin || liveOrigin !== nextOrigin) {
-          rejectStaleKeyDraft()
-          return
-        }
-      }
+      setKeyDraft(null)
     }
+    const trimmedKey = resolvedKey.value.trim()
+    if (!d.isNew && !dirty && !trimmedKey) return
     setBusy(true)
     try {
       if (d.isNew || dirty) {
@@ -319,13 +336,22 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   }
 
   async function saveKey() {
-    if (!draft || !key.trim()) return
-    const trimmed = key.trim()
+    if (!draft || d.isNew) return
     const liveOrigin = currentProviderOrigin(draft.id)
-    if (!liveOrigin || liveOrigin !== draftOrigin || (keyDraft && keyDraft.origin !== null && keyDraft.origin !== liveOrigin)) {
-      rejectStaleKeyDraft()
+    const resolvedKey = resolveProviderKeyDraft(keyDraft, {
+      providerId: draft.id,
+      draftOrigin,
+      savedOrigin: liveOrigin,
+      isNew: false,
+      dirty: false,
+    })
+    if (resolvedKey.mismatch) {
+      if (keyDraft?.value.trim()) rejectStaleKeyDraft()
+      else setKeyDraft(null)
       return
     }
+    const trimmed = resolvedKey.value.trim()
+    if (!trimmed || !liveOrigin || dirty) return
     setBusy(true)
     try {
       await engine.setKey(draft.id, trimmed)
@@ -362,10 +388,10 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
           <Field label="接口地址" hint={addressProblem ?? (originChanged ? '地址的域名或端口已变更，保存后需要重新填写 API Key。' : '例如 https://api.example.com/v1')}>
             <input value={draft.baseUrl} inputMode="url" spellCheck={false} aria-invalid={!!addressProblem} onChange={e => update({ baseUrl: e.target.value })} />
           </Field>
-          <Field label="API Key" hint={d.isNew ? '保存服务商时一并保存。Key 只保存在本机的安全存储中。' : hasKey === null ? '正在检查…' : hasKey ? '已保存在本机。填写新的 Key 可替换。' : staleKey ? '本机保存的 Key 属于原来的服务地址，不会发往当前地址。请填写新的 Key；如需改用云端同步的 Key，点「清除 Key」后再同步一次。' : '未设置，或地址变更后需要重新填写。'}>
+          <Field label="API Key" hint={d.isNew ? '保存服务商时一并保存。Key 只保存在本机的安全存储中。' : keyInputDisabled ? '请先填写有效的接口地址，再填写 API Key。' : hasKey === null ? '正在检查…' : hasKey ? '已保存在本机。填写新的 Key 可替换。' : staleKey ? '本机保存的 Key 属于原来的服务地址，不会发往当前地址。请填写新的 Key；如需改用云端同步的 Key，点「清除 Key」后再同步一次。' : '未设置，或地址变更后需要重新填写。'}>
             <div className="sp-row">
-              <input type="password" autoComplete="off" spellCheck={false} placeholder={hasKey ? '••••••••（已保存）' : '粘贴 API Key'} value={key} onChange={e => updateKey(e.target.value)} />
-              {!d.isNew && <button className="sp-btn" disabled={busy || !key.trim() || dirty} title={dirty ? '请先保存服务商' : undefined} onClick={saveKey}>保存 Key</button>}
+              <input type="password" autoComplete="off" spellCheck={false} disabled={busy || keyInputDisabled} placeholder={keyInputDisabled ? '请先填写有效的接口地址' : hasKey ? '••••••••（已保存）' : '粘贴 API Key'} value={key} onChange={e => updateKey(e.target.value)} />
+              {!d.isNew && <button className="sp-btn" disabled={busy || !key.trim() || dirty || keyInputDisabled} title={keyInputDisabled ? '请先填写有效的接口地址' : dirty ? '请先保存服务商' : undefined} onClick={saveKey}>保存 Key</button>}
               {!d.isNew && (hasKey || staleKey) && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
             </div>
           </Field>

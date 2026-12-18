@@ -41,7 +41,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
   - 本机 API Key 存为平台秘密 `api:<providerId>`，填写时的来源（`origin`）存为 `origin:<providerId>`。所有本机 Key、origin、同步基线和同步状态的读写都通过 `withKeyAccess(platform, ...)`（`src/keyAccess.ts`）按平台实例串行排队，锁内不等待网络请求。
   - `engine.hasKey(providerId)` 严格要求 `api:<id>` 存在且 `origin:<id>` 与服务商当前地址的 `origin` 一致；发请求前 `credentials()` 同样核对来源，不匹配时绝不发送旧 Key。
   - `engine.hasStoredKey(providerId)` 检查本机是否存有该服务商的任意 Key（包括属于原地址的旧 Key）。服务商地址在另一台设备上变更后，`hasKey` 为假而 `hasStoredKey` 为真，「模型服务」页会随已保存地址、`Snapshot.keyRevision` 及同步完成即时刷新 Key 状态（忽略过期异步结果），提示本机 Key 属于原地址并提供「清除 Key」按钮；清除旧 Key 后，用正确的同步密码再次同步即可取回云端为新地址保存的 Key。
-  - 「模型服务」页尚未保存的 Key 输入按输入时的服务商与地址来源隔离：同源刷新保留未保存的 Key、模型输入和草稿；已有服务商的地址变更为异源时清空未保存的 Key 并提示重新填写，提交前再次核对当前引擎来源，避免旧输入跨来源绑定。新建服务商及先改地址再填 Key 的流程不受限制。
+  - 「模型服务」页尚未保存的 Key 输入按输入时的服务商与有效地址来源（`providerKeyOrigin`，与 `checkAddress` 规则一致）隔离：只有新建服务商允许在地址未确定前先填 Key；已有服务商的地址为空或无效时，API Key 输入框和「保存 Key」禁用并提示先填写有效地址。同源刷新保留未保存的 Key、模型输入和草稿；已有服务商地址变更为异源或变为无效（无论来自后台同步还是本地编辑）时清空未保存的 Key 并提示重新填写；「保存」和「保存 Key」提交前均通过 `resolveProviderKeyDraft` 对照 `engine.getSnapshot()` 的当前来源同步复核，拒绝缺少有效来源或来源不匹配的旧输入。新建服务商先填 Key 再填地址、已有服务商先改到合法新地址再填 Key，以及修改名称等脏草稿遇后台异源更新时按草稿地址保存并绑定该草稿来源均正常支持。
   - 本机修改服务商来源或删除服务商时，`saveProvider` 会排队解绑（先清 `origin:<id>` 再删 `api:<id>`）。每次本机成功写入或清除 Key 后，引擎递增内存字段 `Snapshot.keyRevision`（不落盘、不同步），供同步调度触发同步。
 - `assistants`（「助手」）：助手的增删改和复制，可切换普通对话和涩涩模式，选择服务商、模型、涩涩预设，设置温度和最大输出 tokens。
 - `presets`（「涩涩预设」）：涩涩预设的增删改、复制和恢复默认。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。

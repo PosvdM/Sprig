@@ -13,6 +13,7 @@ const DAV_PASSWORD = 'FAKE-E2E-DAV-PASSWORD'
 const VAULT = 'FAKE-E2E-VAULT-PASSPHRASE'
 const OLD_KEY = 'sk-fake-e2e-old-address'
 const TEMP_KEY_A = 'sk-fake-e2e-unsaved-for-old-origin'
+const DRAFT_KEY_A = 'sk-fake-e2e-dirty-draft-old-origin'
 const NEW_KEY = 'sk-fake-e2e-new-address'
 const OTHER_KEY = 'sk-fake-e2e-other-provider'
 const MOVED = '迁移的服务'
@@ -358,6 +359,145 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       assert.deepEqual(newApi.keys.slice(beforeNewKeys), [NEW_KEY])
       assert.ok(!newApi.keys.includes(TEMP_KEY_A))
       assert.ok(!newApi.keys.includes(OLD_KEY))
+
+      a.assertClean()
+      b.assertClean()
+    } finally {
+      await a.context.close()
+      await b.context.close()
+    }
+  })
+
+  it('已有服务商地址无效时禁用 Key 输入；先填 Key 再主动改异源应清空；脏草稿遇后台异源更新保存时只绑定草稿来源', async () => {
+    const davUrl = `${dav.base}/sprig-e2e-origin-rules/`
+    const GUARDED = '空地址防护服务'
+    const MANUAL = '主动改源服务'
+    const DIRTY_NAME = '脏草稿优先服务'
+    const beforeNewKeys = newApi.keys.length
+    const beforeOldKeys = oldApi.keys.length
+    const b = await openDevice(browser, vite.url)
+    const a = await openDevice(browser, vite.url)
+    try {
+      // 设备 B 准备三个已有服务商并开启自动同步（不填同步密码）。
+      await addProvider(b.dialog, GUARDED, `${oldApi.base}/v1`, OLD_KEY)
+      await addProvider(b.dialog, MANUAL, `${oldApi.base}/v1`, OLD_KEY)
+      await addProvider(b.dialog, DIRTY_NAME, `${oldApi.base}/v1`, OLD_KEY)
+      await saveAndSync(b.dialog, { url: davUrl, auto: true })
+      await synced(b.dialog)
+      await saveAndSync(a.dialog, { url: davUrl, passphrase: VAULT })
+      await synced(a.dialog)
+
+      const nameInput = b.dialog.getByRole('group', { name: '名称' }).locator('input')
+      const urlInput = b.dialog.getByRole('group', { name: '接口地址' }).locator('input')
+      const keyInput = b.dialog.getByRole('group', { name: 'API Key' }).locator('input')
+      const saveKeyBtn = b.dialog.getByRole('button', { name: '保存 Key' })
+      const saveBtn = b.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' })
+
+      // 缺口 1：已有服务商地址为空或无效时禁用 Key 输入并提示先填有效地址；恢复 A 后再后台同步到 B 不会跨来源绑定。
+      await openProvider(b.dialog, GUARDED, '已保存在本机')
+      await urlInput.fill('')
+      assert.equal(await keyInput.isDisabled(), true)
+      assert.equal(await keyInput.getAttribute('placeholder'), '请先填写有效的接口地址')
+      await keyHint(b.dialog, '请先填写有效的接口地址，再填写 API Key。')
+      assert.equal(await saveKeyBtn.isDisabled(), true)
+
+      // 非法非回环 HTTP 同样禁用 Key 输入。
+      await urlInput.fill('http://example.com/v1')
+      assert.equal(await keyInput.isDisabled(), true)
+      await keyHint(b.dialog, '请先填写有效的接口地址，再填写 API Key。')
+
+      // 恢复到地址 A：Key 输入恢复可用且保持为空；若在 A 填过 Key 再清空地址，旧输入立即被清空且输入框禁用。
+      await urlInput.fill(`${oldApi.base}/v1`)
+      assert.equal(await keyInput.isDisabled(), false)
+      assert.equal(await keyInput.inputValue(), '')
+      await keyInput.fill(TEMP_KEY_A)
+      await urlInput.fill('')
+      assert.equal(await keyInput.isDisabled(), true)
+      assert.equal(await keyInput.inputValue(), '')
+      await b.dialog.locator('.sp-note.is-error', { hasText: '服务地址已变更，已清空尚未保存的 API Key，请重新填写。' }).waitFor()
+
+      // 恢复 A 后重新输入面向 A 的 Key，然后设备 A 远端把地址改为 B 并同步；设备 B 后台同步后清空旧输入并阻止提交。
+      await urlInput.fill(`${oldApi.base}/v1`)
+      assert.equal(await keyInput.isDisabled(), false)
+      await keyInput.fill(TEMP_KEY_A)
+
+      await openProvider(a.dialog, GUARDED, /已保存在本机|未设置/)
+      await a.dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(`${newApi.base}/v1`)
+      await a.dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(NEW_KEY)
+      await a.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await a.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+
+      await b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await waitFor(async () => (await urlInput.inputValue()) === `${newApi.base}/v1`, '空地址恢复后异源更新同步到设备 B')
+      await keyHint(b.dialog, '属于原来的服务地址')
+      assert.equal(await keyInput.inputValue(), '')
+      assert.equal(await saveKeyBtn.isDisabled(), true)
+      assert.equal(await saveBtn.isDisabled(), true)
+      assert.deepEqual(newApi.keys.slice(beforeNewKeys), [])
+
+      // 缺口 2：已有 A 先填 Key，再主动把接口地址改成 B 时应清空旧 Key；不填新 Key 保存后不会把旧 Key 绑给 B；
+      // 随后主动改到合法地址再填 Key 仍可正常保存。
+      await openProvider(b.dialog, MANUAL, '已保存在本机')
+      await keyInput.fill(TEMP_KEY_A)
+      await urlInput.fill(`${newApi.base}/v1`)
+      await waitFor(async () => (await keyInput.inputValue()) === '', '主动改为异源后清空旧 Key')
+      await b.dialog.locator('.sp-note.is-error', { hasText: '服务地址已变更，已清空尚未保存的 API Key，请重新填写。' }).waitFor()
+
+      await saveBtn.click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '已保存。还没有可用的 API Key，请填写后再使用。' }).waitFor()
+      await keyHint(b.dialog, '未设置')
+      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
+      await b.dialog.locator('.sp-note.is-error', { hasText: '请先填写 API Key' }).waitFor()
+      assert.deepEqual(newApi.keys.slice(beforeNewKeys), [])
+
+      // 保留路径：先主动改到合法新地址，再填写 Key 并保存。
+      await urlInput.fill(`${oldApi.base}/v1`)
+      assert.equal(await keyInput.isDisabled(), false)
+      await keyInput.fill(OLD_KEY)
+      await saveBtn.click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await keyHint(b.dialog, '已保存在本机')
+
+      // 缺口 3：修改名称等脏草稿（地址草稿仍为 A，已填面向 A 的 Key），遇后台同步把引擎地址改为 B 后点保存：
+      // 草稿优先写回 A 并只把 Key 绑定到 A，不发往 B。
+      await openProvider(b.dialog, DIRTY_NAME, '已保存在本机')
+      await nameInput.fill(`${DIRTY_NAME} 本地版`)
+      await keyInput.fill(DRAFT_KEY_A)
+      assert.equal(await saveKeyBtn.isDisabled(), true)
+      assert.equal(await saveBtn.isDisabled(), false)
+
+      await openProvider(a.dialog, DIRTY_NAME, /已保存在本机|未设置/)
+      await a.dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(`${newApi.base}/v1`)
+      await a.dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(NEW_KEY)
+      await a.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await a.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+
+      await b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      // Key 状态刷新为「属于原来的服务地址」说明后台同步已把引擎中的保存地址更新为 B，但脏草稿与草稿 Key 保持不变。
+      await keyHint(b.dialog, '属于原来的服务地址')
+      assert.equal(await nameInput.inputValue(), `${DIRTY_NAME} 本地版`)
+      assert.equal(await urlInput.inputValue(), `${oldApi.base}/v1`)
+      assert.equal(await keyInput.inputValue(), DRAFT_KEY_A)
+      assert.equal(await saveKeyBtn.isDisabled(), true)
+      assert.equal(await saveBtn.isDisabled(), false)
+
+      // 保存脏草稿：服务商地址写回草稿 A，Key 绑定到 A，拉取模型只发往 A，B 未收到任何 Key。
+      await saveBtn.click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await keyHint(b.dialog, '已保存在本机')
+      assert.equal(await nameInput.inputValue(), `${DIRTY_NAME} 本地版`)
+      assert.equal(await urlInput.inputValue(), `${oldApi.base}/v1`)
+
+      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
+      assert.deepEqual(oldApi.keys.slice(beforeOldKeys), [DRAFT_KEY_A])
+      assert.deepEqual(newApi.keys.slice(beforeNewKeys), [])
+      assert.ok(!newApi.keys.includes(DRAFT_KEY_A))
+      assert.ok(!newApi.keys.includes(TEMP_KEY_A))
 
       a.assertClean()
       b.assertClean()
