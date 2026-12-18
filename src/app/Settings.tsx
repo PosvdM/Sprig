@@ -3,7 +3,7 @@ import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, The
 import { defaultPreset } from '../engine'
 import { follow, isDirty } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
-import { prefsStore, uiNames, type Prefs, type Ui } from './prefs'
+import { chatWidth, prefsStore, uiNames, type Prefs, type Ui } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
 import { checkSyncAddress, syncAddressInput, syncDirectory, syncInputFromSaved, syncTarget, syncUrlFromInput, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
 
@@ -525,9 +525,10 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
 
 type PresetText = Exclude<keyof Preset, keyof Row | 'name'>
 const presetFields: { key: PresetText; label: string; hint: string; rows: number }[] = [
-  { key: 'system', label: '系统提示词', hint: '涩涩模式下发送给模型的系统提示词。', rows: 6 },
+  { key: 'documentPrefix', label: '文档前置提示词', hint: '可选。使用此预设的助手共用这段文字。模型读取文档时会依次看到前置提示词、助手人设和本轮消息。', rows: 5 },
+  { key: 'system', label: '系统提示词', hint: '在文档外发送，说明模型应如何调用工具和确认写入。', rows: 6 },
   { key: 'instruction', label: '指令', hint: '每轮附加给模型的工作指令。', rows: 5 },
-  { key: 'template', label: '消息模板', hint: '组装发送内容的模板。', rows: 5 },
+  { key: 'template', label: '消息模板', hint: '用 {{input}} 代表本轮消息。模板只作用于文档最后的本轮消息。', rows: 5 },
   { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3 },
   { key: 'writeDescription', label: '写入工具说明', hint: '告诉模型写入正文的工具做什么、何时调用。', rows: 3 },
   { key: 'textDescription', label: '正文参数说明', hint: '写入工具中正文参数的说明。', rows: 3 },
@@ -557,7 +558,10 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
     if (!draft || !confirm('把这个预设的所有字段恢复为默认内容？名称保持不变，保存后生效。')) return
     const base = defaultPreset()
     const patch: Partial<Preset> = {}
-    for (const f of presetFields) patch[f.key] = base[f.key]
+    for (const { key } of presetFields) {
+      if (key === 'documentPrefix') patch.documentPrefix = base.documentPrefix
+      else patch[key] = base[key]
+    }
     update(patch)
     d.setNote({ kind: 'ok', text: '已填入默认内容，保存后生效' })
   }
@@ -576,7 +580,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
           <Field label="名称" hint={users.length ? `${users.length} 个助手正在使用` : undefined}><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
           {presetFields.map(f => (
             <Field key={f.key} label={f.label} hint={<>{f.hint} <code>{f.key}</code></>}>
-              <textarea rows={f.rows} spellCheck={false} value={draft[f.key]} onChange={e => update({ [f.key]: e.target.value } as Partial<Preset>)} />
+              <textarea rows={f.rows} spellCheck={false} value={draft[f.key] ?? ''} onChange={e => update({ [f.key]: e.target.value } as Partial<Preset>)} />
             </Field>
           ))}
           <Feedback note={d.note} />
@@ -864,6 +868,16 @@ function Appearance({ prefs }: { prefs: Prefs }) {
               <small>{uiNames[ui].note}</small>
             </button>
           ))}
+        </div>
+      </Field>
+      <Field label="横屏聊天宽度" hint="按聊天区可用宽度计算，消息和输入框一起调整。只影响这台设备。">
+        <div className="sp-row sp-width-control">
+          <input type="range" aria-label="横屏聊天宽度" aria-valuetext={prefs.chatWidth + '%'}
+            min={chatWidth.min} max={chatWidth.max} value={prefs.chatWidth}
+            onChange={e => prefsStore.set({ chatWidth: e.target.valueAsNumber })} />
+          <output>{prefs.chatWidth}%</output>
+          <button type="button" className="sp-btn" disabled={prefs.chatWidth === chatWidth.initial}
+            onClick={() => prefsStore.set({ chatWidth: chatWidth.initial })}>重置</button>
         </div>
       </Field>
       <Field label="主题">

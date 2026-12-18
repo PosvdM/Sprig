@@ -1,7 +1,14 @@
 import type { Theme } from '../contracts'
 
 export type Ui = 'opus' | 'neon'
-export type Prefs = { ui: Ui; theme: Theme }
+export type Prefs = { ui: Ui; theme: Theme; chatWidth: number }
+export const chatWidth = { min: 50, max: 100, initial: 90 } as const
+
+function parseWidth(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(chatWidth.max, Math.max(chatWidth.min, Math.round(value)))
+    : chatWidth.initial
+}
 
 // Visual names shown in settings. `opus` / `neon` stay as code and URL identifiers.
 export const uiNames: Record<Ui, { name: string; note: string }> = {
@@ -10,7 +17,7 @@ export const uiNames: Record<Ui, { name: string; note: string }> = {
 }
 
 const KEY = 'sprig:prefs'
-const defaults: Prefs = { ui: 'opus', theme: 'system' }
+const defaults: Prefs = { ui: 'opus', theme: 'system', chatWidth: chatWidth.initial }
 
 export function parseUi(value: string | null | undefined): Ui | null {
   return value === 'opus' || value === 'neon' ? value : null
@@ -27,7 +34,7 @@ function storage(): Storage | null {
 function read(): Prefs {
   try {
     const raw = JSON.parse(storage()?.getItem(KEY) ?? 'null') as Partial<Prefs> | null
-    return { ui: parseUi(raw?.ui) ?? defaults.ui, theme: parseTheme(raw?.theme) }
+    return { ui: parseUi(raw?.ui) ?? defaults.ui, theme: parseTheme(raw?.theme), chatWidth: parseWidth(raw?.chatWidth) }
   } catch {
     return { ...defaults }
   }
@@ -57,7 +64,7 @@ export const prefsStore = {
     return () => { listeners.delete(fn) }
   },
   set(patch: Partial<Prefs>) {
-    saved = { ...saved, ...patch }
+    saved = { ...saved, ...patch, chatWidth: parseWidth(patch.chatWidth ?? saved.chatWidth) }
     if (patch.ui) override = null
     try { storage()?.setItem(KEY, JSON.stringify(saved)) } catch { /* storage full or blocked: keep in memory */ }
     publish()

@@ -90,6 +90,8 @@ html, body { background: var(--sp-bg); }
 .sp-form input:focus, .sp-form select:focus, .sp-form textarea:focus { border-color: var(--sp-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sp-accent) 20%, transparent); }
 .sp-form input[aria-invalid="true"] { border-color: var(--sp-danger); }
 .sp-form input:disabled { opacity: .55; }
+.sp-form .sp-width-control input[type="range"] { min-height: 36px; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; accent-color: var(--sp-accent); }
+.sp-width-control output { min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
 
 .sp-btn { padding: 8px 14px; border: 1px solid var(--sp-line); border-radius: 10px; font: inherit; font-size: 14px; color: var(--sp-text); background: var(--sp-field); cursor: pointer; white-space: nowrap; transition: background .12s, opacity .12s; }
 .sp-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--sp-line) 60%, var(--sp-field)); }

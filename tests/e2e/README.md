@@ -9,6 +9,9 @@
 | `tests/e2e/sprig.e2e.test.mjs` | 核心端到端测试用例（配置、对话、分支、取消、涩涩模式、双外观重载与表单回归，使用 Node 内置 `node:test`） |
 | `tests/e2e/provider-keys.test.mjs` | 双会话 API Key 来源变更端到端测试（两个隔离浏览器上下文经本地内存 WebDAV 同步，验证来源不符提示、清除旧 Key、重同步取回与 HTTP `204` 覆盖写入） |
 | `tests/e2e/sync-settings.test.mjs` | 同步设置、密钥冲突提示、切换目录、旧版密码处理，以及 WebDAV 地址换算和创建 `sprig` 文件夹 |
+| `tests/e2e/chat-width.test.mjs` | 通过外观滑块调整横屏宽度，检查两套界面的实际宽度与本机偏好。 |
+| `tests/e2e/chat-ux.test.mjs` | 在两套界面中检查话题选模、单次重答、分支操作、助手编辑、等待状态与横竖屏布局。 |
+| `tests/e2e/document-prefix.test.mjs` | 检查前置提示词的保存、重载、复制和恢复默认。 |
 | `tests/e2e/mock-openai.mjs` | 本地回环 OpenAI 兼容服务（`GET /v1/models`、流式 SSE `POST /v1/chat/completions`、请求记录与中止检测） |
 | `tests/e2e/vite-server.mjs` | 在回环地址 `127.0.0.1` 启动与关闭项目 Vite 开发服务器（默认端口 `1532`，支持传入临时端口或 `SPRIG_E2E_PORT`） |
 | `tests/e2e/browser.mjs` | 解析 Chromium 可执行文件，创建临时隔离上下文并拦截所有非回环外部请求 |
@@ -32,10 +35,10 @@ node --test --test-concurrency=1 tests/e2e/provider-keys.test.mjs
 node --test --test-concurrency=1 tests/e2e/sync-settings.test.mjs
 ```
 
-也可以用一条命令串行运行全部三组测试。
+也可以用一条命令串行运行全部测试。
 
 ```sh
-node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs tests/e2e/provider-keys.test.mjs tests/e2e/sync-settings.test.mjs
+node --test --test-concurrency=1 tests/e2e/*.test.mjs
 ```
 
 如需单独运行某一条用例，可附加 `--test-name-pattern`：
@@ -49,7 +52,7 @@ node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2
 | 变量名 | 说明 | 默认值 |
 | --- | --- | --- |
 | `SPRIG_E2E_BROWSER` | 指定 Chromium/Chrome 可执行文件路径（优先级最高） | 未设置时依次检查 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`、`CHROME_PATH`、`playwright-core` 默认路径、Playwright 本地缓存目录与系统浏览器 |
-| `SPRIG_E2E_PORT` | `sprig.e2e.test.mjs` 的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
+| `SPRIG_E2E_PORT` | 使用 `startViteServer()` 默认参数时的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
 
 ## 覆盖范围
 

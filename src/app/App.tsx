@@ -58,7 +58,8 @@ function Shell({ boot }: { boot: Boot }) {
     root.dataset.theme = theme
     root.dataset.ui = prefs.ui
     root.style.colorScheme = theme
-  }, [theme, prefs.ui])
+    root.style.setProperty('--sp-chat-width', `${prefs.chatWidth}%`)
+  }, [theme, prefs.ui, prefs.chatWidth])
 
   const settings = useCallback((tab: Tab = 'models', editAssistantId?: string) => {
     setPanel({ tab, editAssistantId })
