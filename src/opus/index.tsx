@@ -10,16 +10,23 @@ import {
 import type { Assistant, Message, Mode, ViewProps } from '../contracts'
 import { conversation, hasTraceIssue, layout, leafCount, parseTrace, preview, redactText, traceSignature } from './tree'
 import type { Branch, BranchRow } from './tree'
+import sprigAppIcon from '../assets/sprig-app.svg'
+import sprigAppSmallIcon from '../assets/sprig-app-small.svg'
 import './opus.css'
 
-/** 原创小枝标识：一根细茎、两片叶。 */
+/** Sprig 樱花品牌标识，大尺寸使用精细版，小尺寸使用加粗优化版。 */
 function Sprig({ size = 18 }: { size?: number }) {
+  const src = size >= 40 ? sprigAppIcon : sprigAppSmallIcon
   return (
-    <svg className="op-sprig" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M7 21c1.2-5.4 3.6-10 9.5-15" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      <path d="M10.1 13.2c-3-.2-5-2-5.6-5 3 .1 5.1 1.8 5.6 5z" fill="currentColor" opacity=".85" />
-      <path d="M13.2 9.3c.4-3 2.4-5 5.6-5.4-.2 3.1-2.2 5.1-5.6 5.4z" fill="currentColor" opacity=".55" />
-    </svg>
+    <img
+      className="op-sprig"
+      src={src}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+    />
   )
 }
 
@@ -302,7 +309,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   const sidebar = (
     <aside className={'op-side' + (drawer ? ' is-open' : '')} aria-label="助手与话题" inert={mobile && !drawer}>
       <div className="op-brand">
-        <span className="op-brand-mark"><Sprig size={20} /></span>
+        <span className="op-brand-mark"><Sprig size={26} /></span>
         <span className="op-brand-name">Sprig</span>
         <span className="op-grow" />
         <button type="button" className={'op-icon op-sync is-' + syncState} aria-label={syncLabel} title={syncLabel} onClick={() => (syncState === 'off' ? settings('sync') : sync())} disabled={syncState === 'syncing'}>
@@ -474,12 +481,12 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         <div className="op-scroll" ref={scroller} onScroll={onScroll}>
           <div className="op-thread">
             {!assistant && (
-              <div className="op-blank"><Sprig size={28} /><p>先在设置里添加模型服务和助手。</p><button type="button" className="op-btn" onClick={() => settings('models')}>打开设置</button></div>
+              <div className="op-blank"><Sprig size={48} /><p>先在设置里添加模型服务和助手。</p><button type="button" className="op-btn" onClick={() => settings('models')}>打开设置</button></div>
             )}
             {assistant && path.length === 0 && (unready ? (
-              <div className="op-blank"><Sprig size={28} /><p>{provider ? '「' + (assistant.name || '未命名助手') + '」还没有选择模型。' : '先在设置里添加模型服务，再为助手选择模型。'}</p><button type="button" className="op-btn" onClick={() => settings(provider ? 'assistants' : 'models')}>打开设置</button></div>
+              <div className="op-blank"><Sprig size={48} /><p>{provider ? '「' + (assistant.name || '未命名助手') + '」还没有选择模型。' : '先在设置里添加模型服务，再为助手选择模型。'}</p><button type="button" className="op-btn" onClick={() => settings(provider ? 'assistants' : 'models')}>打开设置</button></div>
             ) : (
-              <div className="op-blank"><Sprig size={28} /><p>{assistant.mode === 'gemini' ? '涩涩模式已开启，' : ''}写下第一句话开始。</p></div>
+              <div className="op-blank"><Sprig size={48} /><p>{assistant.mode === 'gemini' ? '涩涩模式已开启，' : ''}写下第一句话开始。</p></div>
             ))}
             {path.map(m => {
               const sibs = conv.siblings(m)
@@ -489,7 +496,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                 <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '')}>
                   {m.role === 'assistant' && (
                     <div className="op-meta">
-                      <Sprig size={13} />
+                      <Sprig size={16} />
                       <span>{m.model || assistant?.model}</span>
                       {m.mode === 'gemini' && <span className="op-meta-mode">涩涩</span>}
                     </div>

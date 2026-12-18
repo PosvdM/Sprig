@@ -437,7 +437,7 @@ export default function NeonView({
       <div className="sn-nav-shell">
         <nav className="sn-rail" aria-label="助手与全局功能">
           <div className="sn-rail-brand" title="Sprig 小枝">
-            <SprigMark width={24} height={24} />
+            <SprigMark width={36} height={36} alt="Sprig" />
           </div>
 
           <div className="sn-rail-assistants" role="tablist" aria-label="助手列表">
@@ -740,7 +740,7 @@ export default function NeonView({
                 {!activeAssistant ? (
                   <div className="sn-empty-stage">
                     <div className="sn-empty-mark">
-                      <SprigMark width={32} height={32} />
+                      <SprigMark width={52} height={52} />
                     </div>
                     <p className="sn-empty-heading">尚未配置助手</p>
                     <p className="sn-empty-sub">添加服务商和助手后即可开始对话。</p>
@@ -755,7 +755,7 @@ export default function NeonView({
                 ) : tree.activePath.length === 0 ? (
                   <div className="sn-empty-stage">
                     <div className="sn-empty-mark">
-                      <SprigMark width={30} height={30} />
+                      <SprigMark width={52} height={52} />
                     </div>
                     <p className="sn-empty-heading">{activeAssistant.name}</p>
                     <p className="sn-empty-sub">
