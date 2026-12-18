@@ -1,0 +1,82 @@
+# Sprig 端到端集成测试
+
+`tests/e2e/` 包含浏览器端到端测试脚本、本地回环模拟服务与浏览器启动辅助模块。测试通过真实 Vite 应用首页（不启用 `?demo=1`）、无头 Chromium 与本地回环服务验证核心交互路径，不依赖本机个人数据或外部网络。
+
+## 文件结构
+
+| 文件 | 职责 |
+| --- | --- |
+| `tests/e2e/sprig.e2e.test.mjs` | 核心端到端测试用例（配置、对话、分支、取消、涩涩模式、双外观重载与表单回归，使用 Node 内置 `node:test`） |
+| `tests/e2e/provider-keys.test.mjs` | 双会话 API Key 来源变更端到端测试（两个隔离浏览器上下文经本地内存 WebDAV 同步，验证来源不符提示、清除旧 Key、重同步取回与 HTTP `204` 覆盖写入） |
+| `tests/e2e/sync-settings.test.mjs` | 同步设置、密钥冲突提示、切换目录与旧版密码处理 |
+| `tests/e2e/mock-openai.mjs` | 本地回环 OpenAI 兼容服务（`GET /v1/models`、流式 SSE `POST /v1/chat/completions`、请求记录与中止检测） |
+| `tests/e2e/vite-server.mjs` | 在回环地址 `127.0.0.1` 启动与关闭项目 Vite 开发服务器（默认端口 `1532`，支持传入临时端口或 `SPRIG_E2E_PORT`） |
+| `tests/e2e/browser.mjs` | 解析 Chromium 可执行文件，创建临时隔离上下文并拦截所有非回环外部请求 |
+
+## 运行前提
+
+- Node.js 24 及以上版本（仓库根目录已安装依赖，包含 `vite` 与 `playwright-core`）。
+- 本机存在可用的 Chromium、Chrome 或 Edge 可执行文件。
+- 端口占用：
+  - `sprig.e2e.test.mjs` 默认占用 `127.0.0.1:1532`（Vite，可通过 `SPRIG_E2E_PORT` 修改）与一个系统分配的空闲回环端口（模拟模型服务）。
+  - `provider-keys.test.mjs` 为 Vite、内存 WebDAV 服务和两个模拟模型服务全部申请操作系统分配的临时空闲回环端口，不占用 `1532`。
+- Vite 双 UI 预热：`sprig.e2e.test.mjs` 在 `before` 钩子中使用一次性的隔离上下文依次打开 `Opus` 与 `Neon` 首页，将预热等待超时放宽至 120 秒以完成冷启动依赖预构建和模块转换，同时校验无外部请求和页面异常；各正式用例中的 `networkidle` 等待与断言保持不变。
+
+## 运行命令
+
+在仓库根目录分别运行各组测试。
+
+```sh
+node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs
+node --test --test-concurrency=1 tests/e2e/provider-keys.test.mjs
+node --test --test-concurrency=1 tests/e2e/sync-settings.test.mjs
+```
+
+也可以用一条命令串行运行全部三组测试。
+
+```sh
+node --test --test-concurrency=1 tests/e2e/sprig.e2e.test.mjs tests/e2e/provider-keys.test.mjs tests/e2e/sync-settings.test.mjs
+```
+
+如需单独运行某一条用例，可附加 `--test-name-pattern`：
+
+```sh
+node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2e.test.mjs
+```
+
+## 环境变量
+
+| 变量名 | 说明 | 默认值 |
+| --- | --- | --- |
+| `SPRIG_E2E_BROWSER` | 指定 Chromium/Chrome 可执行文件路径（优先级最高） | 未设置时依次检查 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`、`CHROME_PATH`、`playwright-core` 默认路径、Playwright 本地缓存目录与系统浏览器 |
+| `SPRIG_E2E_PORT` | `sprig.e2e.test.mjs` 的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
+
+## 覆盖范围
+
+### `sprig.e2e.test.mjs`
+
+1. **配置、流式对话、编辑分叉与重试**：在真实首页通过「设置」弹窗新建本地回环服务商与助手，完成流式多轮对话，编辑历史用户消息生成分叉、重试助手回复并切换版本，断言每次请求体仅包含当前活动路径，且携带 `Authorization: Bearer` 请求头。
+2. **中途取消生成**：在流式回复尚未结束时点击停止按钮，断言页面保留已接收片段并标记「已停止」、底层 HTTP 流被中止，且下一轮请求上下文跳过已取消轮次。
+3. **涩涩模式三段工具往返与假成功拦截**：切换到「涩涩」，验证 `read_document` → `write_document` → `OK` 完整三段请求体、6 项 `trace` 记录与工具返回值、气泡呈现写入正文而非 `OK`、工具明细展开可读、下一轮上下文携带工具轨迹；验证「读后直接回 OK」「跳过读取直接回 OK」「写入空白正文」三类假成功均报错且不将 `OK` 渲染为正文。
+4. **页面重载与双外观（桌面与窄屏）**：验证页面重载后本地数据与分支版本恢复、内存密钥清空后的 `API Key` 报错提示、重填 Key 后「保存 Key」与「拉取模型」走通 `GET /v1/models`；在「Opus」与「Neon」两种外观的桌面端与 `390×844` 窄屏视口下验证分支切换、话题抽屉、分支树抽屉、模式切换、流式对话、重载持久化及无横向溢出。
+5. **设置表单脏状态回归**：验证新建模型服务商点击「保存」并提示「已保存」后，「拉取模型」按钮立即变为可用并可拉取 `/v1/models`。
+
+### `provider-keys.test.mjs`
+
+- **来源不符的旧 API Key 提示、清除与重新同步**：用两个隔离浏览器上下文分别模拟设备 A 和设备 B，通过本地内存 WebDAV 服务（新建 PUT 返回 `201`，覆盖已有文件的 PUT 返回 `204 No Content`，支持 `If-None-Match` 与 `If-Match`）与两个回环模型列表服务同步。
+- 验证设备 A 迁移服务商地址并上传新 Key 后，设备 B 填入同步密码同步时，同步页给出仅列出迁移服务商名称的来源不符警告（不显示未迁移服务商、不泄露 Key 或 UUID，且不显示全部同步成功）。
+- 点击“打开「模型服务」”后，验证页面提示旧 Key 属于原地址，点击「清除 Key」不会影响其他服务商的 Key。再次同步后，验证客户端取回了新地址的云端 Key，同步页显示成功，且「拉取模型」只向新地址发送新 Key。
+- 断言覆盖已有文件的 PUT 至少两次收到 HTTP `204` 并正常完成、除 `secrets.v1.json` 外的 WebDAV 文件不含 API Key 明文。
+- 保持「模型服务」页打开时，验证同源后台路径更新保留未保存的 API Key 与模型输入；异源后台地址变更即时更新 Key 不匹配提示、清空面向旧来源输入的 Key 并禁用提交；清除旧 Key 后由后台同步取回云端 Key 时提示即时恢复为已保存。
+- 验证已有服务商地址为空或无效时禁用 API Key 输入并提示先填写有效地址，恢复地址并遇后台异源同步后不跨来源绑定；验证已有服务商先填 Key 再主动改为异源地址时清空旧 Key（先改合法地址再填 Key 可正常保存）；验证修改名称等脏草稿遇后台异源更新后点击「保存」，只将 Key 绑定到草稿原地址而不发往远端新地址。
+
+### `sync-settings.test.mjs`
+
+- 两个隔离会话在回环 WebDAV 上制造 API Key 冲突，检查冲突和错误同步密码的提示。重载后只编辑目录时，原提示保持可见。保存新目录后，原提示立即消失，无需发起同步。
+- 浏览器版只在内存中保存密码。测试通过开发服务器注入缺少目标标记的旧版密码，检查客户端不会自动发送旧密码，并验证重填提示和清除操作。系统凭据存储由[原生窗口测试](../../src-tauri/README.md#原生窗口测试)覆盖。
+- 注入可控的 `sync:settings` 读取失败与损坏内容，验证读失败时同步页隐藏表单和保存按钮并提供「重试读取」、存储恢复后（含后台先重读成功）回填真实设置且不误删密码、主动留空关闭正常清除密码，以及损坏设置仍允许重新配置。
+
+## 网络与数据隔离
+
+- 浏览器启动时使用无头模式与独立临时上下文，不读取用户浏览器配置目录。
+- 上下文路由层拦截并中止所有非回环主机（`127.0.0.1`、`localhost`、`[::1]`）的网络请求，并在每条用例及预热结束时断言被拦截外部请求列表与页面未捕获异常均为空。

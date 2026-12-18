@@ -1,0 +1,742 @@
+// Local chat state engine: library state, branching, persistence through Platform and model requests.
+import type { Assistant, Engine, Library, Message, Mode, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import { withKeyAccess } from '../keyAccess'
+import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, mergeLibrary, newTopicRow, normalize } from './library'
+import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
+
+export { defaultPreset } from './library'
+
+const LIBRARY_KEY = 'library'
+const STREAM_SAVE_MS = 1000
+const UI_KEY = 'ui'
+const MISSING_PRESET = '助手没有可用的涩涩预设，请在「设置 → 助手」中重新选择预设'
+const LIBRARY_UNREADABLE = '无法读取本机的聊天记录。为避免覆盖已有数据，Sprig 没有继续启动，请稍后重新打开。'
+const LIBRARY_INVALID = '本机的聊天记录无法识别，可能已损坏。为避免覆盖已有数据，Sprig 没有继续启动。'
+const secretKey = (providerId: string) => `api:${providerId}`
+const originKey = (providerId: string) => `origin:${providerId}`
+
+type Wire = Record<string, unknown>
+// `preset` is only set, and only used, in Gemini mode.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; preset?: Preset; context: Wire[]; input: string }
+
+const sameOrigin = (a: string, b: string) => {
+  try {
+    return originOf(a) === originOf(b)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True for a Gemini trace that can be replayed as request context: every tool call is answered
+ * before the next assistant step, there is exactly one write_document call, and the trace ends
+ * with a plain assistant reply.
+ */
+export function traceComplete(trace: unknown): boolean {
+  if (!Array.isArray(trace) || !trace.length) return false
+  const open = new Set<string>()
+  let writes = 0
+  for (const step of trace as any[]) {
+    if (!step || typeof step !== 'object') return false
+    if (step.role === 'assistant') {
+      if (open.size) return false
+      for (const call of Array.isArray(step.tool_calls) ? step.tool_calls : []) {
+        if (typeof call?.id !== 'string' || !call.id || open.has(call.id)) return false
+        open.add(call.id)
+        if (call.function?.name === 'write_document') writes++
+      }
+    } else if (step.role === 'tool') {
+      if (!open.delete(step.tool_call_id)) return false
+    } else if (step.role !== 'user') return false
+  }
+  const last = trace[trace.length - 1] as any
+  return !open.size && writes === 1 && last.role === 'assistant' && !(Array.isArray(last.tool_calls) && last.tool_calls.length)
+}
+
+/**
+ * The stored library, or an empty one when none has been stored yet (`get` returns null). A
+ * library that cannot be read or parsed stops the start: an engine started empty would overwrite
+ * it on its first save. The library is only ever written as JSON, so a stored empty or blank
+ * string is invalid too. The thrown message never contains the stored text or the underlying error.
+ */
+async function loadLibrary(platform: Platform): Promise<Library> {
+  let raw: string | null
+  try {
+    raw = await platform.get(LIBRARY_KEY)
+  } catch {
+    throw new Error(LIBRARY_UNREADABLE)
+  }
+  if (raw === null) return normalize({})
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error(LIBRARY_INVALID)
+  }
+  if (!isLibraryShape(parsed)) throw new Error(LIBRARY_INVALID)
+  return normalize(parsed)
+}
+
+export async function createEngine(platform: Platform): Promise<Engine> {
+  let lib: Library = await loadLibrary(platform)
+  let ui: { assistantId?: string; topicId?: string } = {}
+  try {
+    ui = JSON.parse((await platform.get(UI_KEY)) ?? '{}') ?? {}
+  } catch {
+    ui = {}
+  }
+
+  // Logical clock: every local change is stamped later than any row this device has seen,
+  // including rows merged from other devices, so a local edit never loses to an older one.
+  let clock = 0
+  const now = () => (clock = Math.max(Date.now(), clock + 1))
+  const advanceClock = () => {
+    for (const key of KEYS) for (const row of lib[key]) if (Number.isFinite(row.updated)) clock = Math.max(clock, row.updated)
+  }
+  const id = () => (typeof globalThis.crypto?.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
+  advanceClock()
+
+  if (!lib.providers.length) lib.providers.push(defaultProvider())
+  if (!lib.presets.length) lib.presets.push(defaultPreset())
+  if (!lib.assistants.length) lib.assistants.push(defaultAssistant())
+  // A reply still pending at load time was interrupted by closing the app.
+  lib.messages = lib.messages.map((m) => (m.status === 'pending' ? { ...m, status: 'error', error: '应用关闭时回复未完成', updated: now() } : m))
+
+  let assistantId = ''
+  let topicId = ''
+  let busy = false
+  // Topic of the running generation, and the reply whose final state is being written to disk.
+  let activeTopicId = ''
+  let finalizing = ''
+  let error: string | undefined
+  let controller: AbortController | null = null
+  // Counts successful API Key writes and removals on this device; never stored or synced.
+  let keyRevision = 0
+  let snapshot: Snapshot
+  const listeners = new Set<() => void>()
+
+  const live = <T extends { deleted?: boolean }>(rows: T[]) => rows.filter((r) => !r.deleted)
+  const find = <K extends (typeof KEYS)[number]>(key: K, rowId: string) => (lib[key] as Library[K]).find((r) => r.id === rowId && !r.deleted) as Library[K][number] | undefined
+  const upsert = <K extends (typeof KEYS)[number]>(key: K, row: Library[K][number]) => {
+    const rows = lib[key] as Library[K][number][]
+    const at = rows.findIndex((r) => r.id === row.id)
+    ;(lib as any)[key] = at >= 0 ? rows.map((r, i) => (i === at ? row : r)) : [...rows, row]
+  }
+  /**
+   * The row stored for a settings save. A tombstone records in `base` the `updated` of the live row
+   * this device deleted; deleting a tombstone again keeps its base. Live rows carry no base, and a
+   * base passed in by the caller is ignored.
+   */
+  const settingsRow = <K extends 'providers' | 'assistants' | 'presets'>(key: K, value: Library[K][number]): Library[K][number] => {
+    const stored = (lib[key] as Row[]).find((r) => r.id === value.id)
+    const { base: _ignored, ...row } = value
+    const next = { ...row, updated: now() } as Library[K][number]
+    if (!value.deleted || !stored) return next
+    const base = stored.deleted ? stored.base : stored.updated
+    return base === undefined ? next : { ...next, base }
+  }
+  const patchMessage = (messageId: string, patch: Partial<Message>) => {
+    const m = lib.messages.find((r) => r.id === messageId)
+    if (m) upsert('messages', { ...m, ...patch, updated: now() })
+  }
+
+  const emit = () => {
+    // A finished reply is shown as done only after its final state is stored.
+    const messages = finalizing ? lib.messages.map((m) => (m.id === finalizing ? { ...m, status: 'pending' as const } : m)) : lib.messages
+    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, ...(error ? { error } : {}) }
+    for (const fn of [...listeners]) fn()
+  }
+
+  // Writes are serialized; each write stores the newest state, and a failed write rejects its callers.
+  let queue: Promise<void> = Promise.resolve()
+  const persist = (): Promise<void> => {
+    const run = queue.then(async () => {
+      const data: Library = { providers: lib.providers, assistants: lib.assistants, presets: lib.presets, topics: lib.topics, messages: lib.messages }
+      await platform.set(LIBRARY_KEY, JSON.stringify(data))
+      await platform.set(UI_KEY, JSON.stringify({ assistantId, topicId }))
+    })
+    queue = run.catch(() => undefined)
+    return run
+  }
+  const save = () => {
+    persist().then(
+      () => {
+        if (error === '保存失败') {
+          error = undefined
+          emit()
+        }
+      },
+      () => {
+        error = '保存失败'
+        emit()
+      },
+    )
+  }
+  const fail = (text: string) => {
+    error = text
+    emit()
+  }
+
+  const topicsOf = (aid: string) => live(lib.topics).filter((t) => t.assistantId === aid).sort((a, b) => b.updated - a.updated)
+  const hasMessages = (tid: string) => lib.messages.some((m) => m.topicId === tid && !m.deleted)
+  const openTopicFor = (aid: string) => {
+    const existing = topicsOf(aid)[0]
+    if (existing) return existing.id
+    const topic = newTopicRow(id(), aid, now())
+    upsert('topics', topic)
+    return topic.id
+  }
+  const fixSelection = () => {
+    if (!find('assistants', assistantId)) assistantId = live(lib.assistants)[0]?.id ?? ''
+    if (!assistantId) {
+      const a = { ...defaultAssistant(), id: id(), updated: now() }
+      upsert('assistants', a)
+      assistantId = a.id
+    }
+    const t = find('topics', topicId)
+    if (!t || t.assistantId !== assistantId) topicId = openTopicFor(assistantId)
+  }
+  assistantId = ui.assistantId ?? ''
+  topicId = ui.topicId ?? ''
+  fixSelection()
+  snapshot = { ...lib, assistantId, topicId, busy, keyRevision }
+
+  /** A live message of the topic, or undefined. */
+  const messageIn = (tid: string, messageId: string | null | undefined) => {
+    if (!messageId) return undefined
+    const m = find('messages', messageId)
+    return m && m.topicId === tid ? m : undefined
+  }
+  /**
+   * Live messages of the topic from the root to `leafId`, inclusive. The walk stops at a deleted,
+   * missing or other-topic parent and at a repeated message, so request context never contains
+   * deleted or foreign history and a corrupt chain cannot loop.
+   */
+  const pathTo = (tid: string, leafId: string | null): Message[] => {
+    const out: Message[] = []
+    const seen = new Set<string>()
+    let cur = messageIn(tid, leafId)
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      out.unshift(cur)
+      cur = messageIn(tid, cur.parentId)
+    }
+    return out
+  }
+  /** Follows the most recently updated live child within the topic down to a leaf. */
+  const deepest = (tid: string, messageId: string): string => {
+    let cur = messageId
+    const seen = new Set<string>()
+    for (;;) {
+      seen.add(cur)
+      const kids = live(lib.messages)
+        .filter((m) => m.topicId === tid && m.parentId === cur && !seen.has(m.id))
+        .sort((a, b) => b.updated - a.updated)
+      if (!kids.length) return cur
+      cur = kids[0].id
+    }
+  }
+
+  /**
+   * The preset of a Gemini-mode assistant, or undefined when it is missing or deleted: another
+   * preset's template is never used in its place. The built-in id falls back to the built-in
+   * content only while the library has no row for it at all, deleted or not.
+   */
+  const presetFor = (a: Assistant): Preset | undefined => {
+    const row = find('presets', a.presetId)
+    if (row) return row
+    if (a.presetId === DEFAULT_PRESET_ID && !lib.presets.some((p) => p.id === DEFAULT_PRESET_ID)) return defaultPreset()
+    return undefined
+  }
+
+  /** Request context for the current path; failed turns are skipped. */
+  const contextFor = (history: Message[], mode: Mode): Wire[] => {
+    const out: Wire[] = []
+    for (let i = 0; i < history.length; i++) {
+      const m = history[i]
+      if (m.role !== 'user') continue
+      const reply = history[i + 1]
+      if (!reply || reply.role !== 'assistant' || reply.status !== 'done') continue
+      if (mode === 'gemini' && reply.mode === 'gemini' && traceComplete(reply.trace)) out.push(...(reply.trace as Wire[]))
+      else out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
+      i++
+    }
+    return out
+  }
+
+  const geminiTools = (p: Preset) => [
+    { type: 'function', function: { name: 'read_document', description: p.readDescription, parameters: { type: 'object', properties: {}, required: [] } } },
+    {
+      type: 'function',
+      function: {
+        name: 'write_document',
+        description: p.writeDescription,
+        parameters: { type: 'object', properties: { text: { type: 'string', description: p.textDescription } }, required: ['text'] },
+      },
+    },
+  ]
+
+  // API Keys. A key is stored with the origin it was entered for (`origin:<id>`) and is only sent
+  // to that origin. All key reads and writes run under withKeyAccess, so a removal queued by an
+  // address change and a key entered right after it are applied in call order.
+  const keyChanged = () => {
+    keyRevision++
+    emit()
+  }
+  /** Removes the origin binding first, so a key left behind by a failed step is never sent. */
+  const unbind = async (providerId: string) => {
+    let failed = false
+    try {
+      await platform.set(originKey(providerId), '')
+    } catch {
+      failed = true
+    }
+    try {
+      await platform.setSecret(secretKey(providerId), null)
+    } catch {
+      failed = true
+    }
+    if (failed) throw new Error('API Key 清除失败')
+  }
+
+  /** Reads the key and the request root from the provider as it is when the key is read. */
+  const credentials = (providerId: string) =>
+    withKeyAccess(platform, async () => {
+      const provider = find('providers', providerId)
+      if (!provider) throw new SafeError('助手没有可用的模型服务')
+      const root = apiRoot(provider.baseUrl)
+      const key = await platform.getSecret(secretKey(providerId))
+      if (!key) throw new SafeError('请先填写 API Key')
+      if ((await platform.get(originKey(providerId))) !== originOf(provider.baseUrl)) throw new SafeError('服务地址已变更，请重新填写 API Key')
+      return { key, root, baseUrl: provider.baseUrl }
+    })
+
+  const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal): Promise<{ res: Response; baseUrl: string }> => {
+    const { key, root, baseUrl } = await credentials(providerId)
+    let res: Response
+    try {
+      res = await platform.fetch(root + path, {
+        ...init,
+        redirect: 'error',
+        signal,
+        headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), Accept: path.endsWith('completions') ? 'text/event-stream, application/json' : 'application/json', Authorization: `Bearer ${key}` },
+      })
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') throw e
+      throw new SafeError('无法连接服务')
+    }
+    if (!res.ok) {
+      res.body?.cancel().catch(() => undefined)
+      throw httpError(res.status)
+    }
+    return { res, baseUrl }
+  }
+
+  const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void): Promise<Reply> => {
+    const a = turn.assistant
+    if (!find('providers', a.providerId)) throw new SafeError('助手没有可用的模型服务')
+    if (!a.model) throw new SafeError('请先为助手选择模型')
+    const body: Wire = { model: a.model, messages, stream: true }
+    if (typeof a.temperature === 'number') body.temperature = a.temperature
+    if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
+    if (tools && turn.preset) body.tools = geminiTools(turn.preset)
+    const reply: Reply = { content: '', toolCalls: [], finished: false }
+    const { res } = await request(a.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
+    ;(turn as any).reply = reply
+    await readReply(res, reply, () => onDelta(reply))
+    return reply
+  }
+
+  /** Chat mode: streams the reply into the message. The caller marks it done after storing it. */
+  const runChat = async (turn: Turn, signal: AbortSignal) => {
+    const sys = turn.assistant.system.trim()
+    const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
+    // Received text is saved at most once per STREAM_SAVE_MS, so closing or killing the app keeps
+    // it; the next start marks the still pending reply as interrupted.
+    let savedAt = Date.now()
+    const reply = await complete(turn, messages, false, signal, (r) => {
+      patchMessage(turn.messageId, { text: r.content })
+      emit()
+      if (Date.now() - savedAt >= STREAM_SAVE_MS) {
+        savedAt = Date.now()
+        save()
+      }
+    })
+    patchMessage(turn.messageId, { text: reply.content })
+  }
+
+  const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
+
+  /**
+   * Gemini mode: read_document → write_document → final reply equal to preset.expected.
+   * The caller marks the message done after storing the full trace.
+   */
+  const runGemini = async (turn: Turn, signal: AbortSignal) => {
+    const p = turn.preset
+    if (!p) throw new SafeError(MISSING_PRESET)
+    const trace: Wire[] = [{ role: 'user', content: p.instruction }]
+    const keep = () => patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })) })
+    const base: Wire[] = [{ role: 'system', content: p.system }, ...turn.context]
+    const ask = async () => {
+      try {
+        return await complete(turn, [...base, ...trace], true, signal, () => undefined)
+      } catch (e) {
+        const partial = (turn as any).reply as Reply | undefined
+        if (partial && (partial.content || partial.toolCalls.length)) trace.push(assistantWire(partial))
+        keep()
+        ;(turn as any).reply = undefined
+        throw e
+      }
+    }
+    const reject = (text: string, r?: Reply): never => {
+      if (r) trace.push(assistantWire(r))
+      keep()
+      throw new SafeError(text)
+    }
+
+    // Step 1: the model must call read_document alone.
+    let r = await ask()
+    ;(turn as any).reply = undefined
+    if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有读取文档，直接回复了内容' : '模型没有读取文档', r)
+    if (r.toolCalls.length !== 1 || r.toolCalls[0].function.name !== 'read_document') reject('模型没有先单独调用 read_document', r)
+    const read = r.toolCalls[0]
+    trace.push(assistantWire(r), { role: 'tool', tool_call_id: read.id, content: JSON.stringify({ request: p.template.split('{{input}}').join(turn.input) }) })
+    keep()
+    emit()
+
+    // Step 2: one write_document with a non-empty text.
+    r = await ask()
+    ;(turn as any).reply = undefined
+    if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有写入正文，直接回复了内容' : '模型没有写入正文', r)
+    const write = r.toolCalls[0] as ToolCall
+    if (r.toolCalls.length !== 1 || write.function.name !== 'write_document') reject('模型调用工具的顺序不对', r)
+    let text: unknown
+    try {
+      text = JSON.parse(write.function.arguments || '{}').text
+    } catch {
+      text = undefined
+    }
+    if (typeof text !== 'string' || !text.trim()) reject('write_document 的 text 参数缺失或为空', r)
+    trace.push(assistantWire(r))
+    patchMessage(turn.messageId, { text: text as string, trace: trace.map((t) => ({ ...t })) })
+    emit()
+    try {
+      await persist()
+    } catch {
+      trace.push({ role: 'tool', tool_call_id: write.id, content: JSON.stringify({ saved: false }) })
+      keep()
+      throw new SafeError('正文保存失败')
+    }
+    trace.push({ role: 'tool', tool_call_id: write.id, content: JSON.stringify({ saved: true, characters: (text as string).length }) })
+    keep()
+
+    // Step 3: the final plain reply must equal the expected text.
+    r = await ask()
+    ;(turn as any).reply = undefined
+    if (r.toolCalls.length) reject('模型在保存后继续调用工具，超出轮次', r)
+    if (r.content.trim() !== p.expected) reject(`模型最后的回复不是 ${p.expected}`, r)
+    trace.push(assistantWire(r))
+    keep()
+  }
+
+  /**
+   * Creates the pending assistant reply under `userMessage` and runs one turn. The engine stays
+   * busy until the final state of the reply is stored; a reply that cannot be stored is marked
+   * as an error instead of done.
+   */
+  const generate = async (topic: Topic, userMessage: Message) => {
+    const assistant = find('assistants', topic.assistantId)
+    if (!assistant) return fail('助手不存在')
+    const mode: Mode = assistant.mode
+    const preset = mode === 'gemini' ? presetFor(assistant) : undefined
+    const reply: Message = { id: id(), updated: now(), topicId: topic.id, parentId: userMessage.id, role: 'assistant', text: '', status: 'pending', mode, model: assistant.model }
+    const t = find('topics', topic.id) ?? topic
+    if (mode === 'gemini' && !preset) {
+      // No request is sent; the reply records why, and retry works once a preset is chosen.
+      upsert('messages', { ...reply, status: 'error', error: MISSING_PRESET })
+      upsert('topics', { ...t, leafId: reply.id, updated: now() })
+      emit()
+      try {
+        await persist()
+      } catch {
+        fail('保存失败')
+      }
+      return
+    }
+    upsert('messages', reply)
+    upsert('topics', { ...t, leafId: reply.id, updated: now() })
+    const turn: Turn = {
+      messageId: reply.id,
+      topicId: topic.id,
+      assistant: { ...assistant },
+      ...(preset ? { preset: { ...preset } } : {}),
+      context: contextFor(pathTo(topic.id, userMessage.parentId), mode),
+      input: userMessage.text,
+    }
+    busy = true
+    activeTopicId = topic.id
+    error = undefined
+    controller = new AbortController()
+    const signal = controller.signal
+    emit()
+    try {
+      await persist()
+    } catch {
+      patchMessage(reply.id, { status: 'error', error: '保存失败' })
+      busy = false
+      activeTopicId = ''
+      controller = null
+      return fail('保存失败')
+    }
+    let ok = false
+    try {
+      if (mode === 'gemini') await runGemini(turn, signal)
+      else await runChat(turn, signal)
+      ok = true
+    } catch (e) {
+      const partial = (turn as any).reply as Reply | undefined
+      if (partial && mode === 'chat') patchMessage(reply.id, { text: partial.content })
+      if (signal.aborted) patchMessage(reply.id, { status: 'cancelled' })
+      else patchMessage(reply.id, { status: 'error', error: e instanceof SafeError ? e.message : '请求失败' })
+    }
+    if (ok) {
+      patchMessage(reply.id, { status: 'done' })
+      finalizing = reply.id
+    }
+    let stored = true
+    try {
+      await persist()
+    } catch {
+      stored = false
+    }
+    finalizing = ''
+    if (!stored) {
+      if (ok) patchMessage(reply.id, { status: 'error', error: '回复保存失败，请重试' })
+      error = '保存失败'
+    }
+    busy = false
+    activeTopicId = ''
+    controller = null
+    emit()
+    // Stores the error state once the disk accepts writes again; success clears the save error.
+    if (!stored) save()
+  }
+
+  const guard = (): boolean => {
+    if (busy) fail('正在生成回复，请稍候或先停止')
+    return !busy
+  }
+
+  const engine: Engine = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    chooseAssistant(aid) {
+      if (!find('assistants', aid)) return fail('助手不存在')
+      assistantId = aid
+      topicId = openTopicFor(aid)
+      emit()
+      save()
+    },
+    newTopic() {
+      const current = find('topics', topicId)
+      if (current && current.assistantId === assistantId && !hasMessages(current.id)) return
+      const topic = newTopicRow(id(), assistantId, now())
+      upsert('topics', topic)
+      topicId = topic.id
+      emit()
+      save()
+    },
+    chooseTopic(tid) {
+      const t = find('topics', tid)
+      if (!t) return fail('话题不存在')
+      if (!find('assistants', t.assistantId)) return fail('助手不存在')
+      topicId = tid
+      assistantId = t.assistantId
+      emit()
+      save()
+    },
+    renameTopic(tid, title) {
+      const t = find('topics', tid)
+      if (!t) return
+      upsert('topics', { ...t, title: title.trim() || t.title, updated: now() })
+      emit()
+      save()
+    },
+    deleteTopic(tid) {
+      const t = find('topics', tid)
+      if (!t) return
+      if (busy && activeTopicId === tid) return fail('这个话题正在生成回复，请先停止')
+      const stamp = now()
+      upsert('topics', { ...t, deleted: true, base: t.updated, updated: stamp })
+      lib.messages = lib.messages.map((m) => (m.topicId === tid && !m.deleted ? { ...m, deleted: true, base: m.updated, updated: stamp } : m))
+      if (topicId === tid) topicId = openTopicFor(assistantId)
+      emit()
+      save()
+    },
+    chooseBranch(messageId) {
+      const m = find('messages', messageId)
+      if (!m) return
+      const t = find('topics', m.topicId)
+      if (!t) return
+      if (busy && activeTopicId === t.id) return fail('正在生成回复，请稍候或先停止')
+      upsert('topics', { ...t, leafId: deepest(t.id, m.id), updated: now() })
+      topicId = t.id
+      assistantId = t.assistantId
+      emit()
+      save()
+    },
+    async send(input) {
+      if (!input.trim() || !guard()) return
+      fixSelection()
+      const topic = find('topics', topicId)!
+      const assistant = find('assistants', topic.assistantId)
+      const leaf = messageIn(topic.id, topic.leafId)?.id ?? null
+      const user: Message = { id: id(), updated: now(), topicId: topic.id, parentId: leaf, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
+      // The first message of an untitled topic becomes its title; checked before the message is added.
+      const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title
+      upsert('messages', user)
+      upsert('topics', { ...topic, title, leafId: user.id, updated: now() })
+      await generate(find('topics', topic.id)!, user)
+    },
+    async edit(messageId, text) {
+      const m = find('messages', messageId)
+      if (!m || !guard()) return
+      const topic = find('topics', m.topicId)
+      if (!topic) return
+      if (m.role === 'user') {
+        if (!text.trim()) return
+        const assistant = find('assistants', topic.assistantId)
+        const parentId = messageIn(topic.id, m.parentId)?.id ?? null
+        const user: Message = { id: id(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
+        upsert('messages', user)
+        await generate(topic, user)
+        return
+      }
+      // Editing a reply creates a finished sibling. A complete Gemini trace is kept with the new
+      // text in write_document; an incomplete one is dropped, so the reply is replayed as plain text.
+      const { trace: original, error: _error, ...rest } = m
+      let trace: Record<string, unknown>[] | undefined
+      if (m.status === 'done' && traceComplete(original)) {
+        trace = original!.map((step) => {
+          const s = structuredClone(step) as any
+          for (const call of s.tool_calls ?? []) if (call.function?.name === 'write_document') call.function.arguments = JSON.stringify({ text })
+          return s
+        })
+        const writeIds = new Set(trace.flatMap((s: any) => (s.tool_calls ?? []).filter((c: any) => c.function?.name === 'write_document').map((c: any) => c.id)))
+        for (const s of trace as any[]) if (s.role === 'tool' && writeIds.has(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
+      }
+      const copy: Message = { ...rest, id: id(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
+      upsert('messages', copy)
+      upsert('topics', { ...topic, leafId: copy.id, updated: now() })
+      emit()
+      try {
+        await persist()
+      } catch {
+        fail('保存失败')
+      }
+    },
+    async retry(messageId) {
+      const m = find('messages', messageId)
+      if (!m || m.role !== 'assistant' || !m.parentId || !guard()) return
+      const user = messageIn(m.topicId, m.parentId)
+      const topic = find('topics', m.topicId)
+      if (!user || user.role !== 'user' || !topic) return
+      await generate(topic, user)
+    },
+    cancel() {
+      controller?.abort()
+    },
+    saveAssistant(value) {
+      if (value.deleted && busy && find('topics', activeTopicId)?.assistantId === value.id) return fail('这个助手正在生成回复，请先停止')
+      upsert('assistants', settingsRow('assistants', value))
+      fixSelection()
+      emit()
+      save()
+    },
+    saveProvider(value) {
+      const before = find('providers', value.id)
+      upsert('providers', settingsRow('providers', value))
+      emit()
+      save()
+      // A key is bound to the origin it was entered for; a new origin or a deleted provider drops it.
+      // The removal is queued now, so a key entered after this call is written after the removal.
+      if (before && (value.deleted || !sameOrigin(before.baseUrl, value.baseUrl))) {
+        withKeyAccess(platform, () => unbind(value.id)).then(keyChanged, () => fail('API Key 清除失败'))
+      }
+    },
+    savePreset(value) {
+      upsert('presets', settingsRow('presets', value))
+      emit()
+      save()
+    },
+    async setKey(providerId, key) {
+      const provider = find('providers', providerId)
+      if (!provider) throw new Error('模型服务不存在')
+      const value = key.trim()
+      // The origin is taken when the user submits the key; if the address changes before the
+      // write runs, the key is not stored, so it cannot be bound to an address the user did not see.
+      const origin = value ? originOf(provider.baseUrl) : ''
+      await withKeyAccess(platform, async () => {
+        if (!value) return unbind(providerId)
+        const current = find('providers', providerId)
+        if (!current) throw new Error('模型服务不存在')
+        if (!sameOrigin(current.baseUrl, origin)) throw new Error('服务地址已变更，请重新填写 API Key')
+        await platform.set(originKey(providerId), '')
+        await platform.setSecret(secretKey(providerId), value)
+        await platform.set(originKey(providerId), origin)
+      })
+      keyChanged()
+    },
+    async hasKey(providerId) {
+      try {
+        return await withKeyAccess(platform, async () => {
+          const provider = find('providers', providerId)
+          if (!provider) return false
+          return !!(await platform.getSecret(secretKey(providerId))) && (await platform.get(originKey(providerId))) === originOf(provider.baseUrl)
+        })
+      } catch {
+        return false
+      }
+    },
+    async hasStoredKey(providerId) {
+      try {
+        return await withKeyAccess(platform, async () => !!(await platform.getSecret(secretKey(providerId))))
+      } catch {
+        return false
+      }
+    },
+    async fetchModels(providerId) {
+      if (!find('providers', providerId)) throw new Error('模型服务不存在')
+      try {
+        const { res, baseUrl } = await request(providerId, '/models', { method: 'GET' })
+        const body = await res.json().catch(() => null)
+        const list = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : []
+        const models = [...new Set<string>(list.map((x: any) => (typeof x === 'string' ? x : x?.id)).filter((x: unknown) => typeof x === 'string'))].sort()
+        // The provider may have been edited or deleted while the request was running.
+        const current = find('providers', providerId)
+        if (!current) throw new SafeError('模型服务不存在')
+        if (current.baseUrl !== baseUrl) throw new SafeError('服务地址已变更，请重新获取模型列表')
+        upsert('providers', { ...current, models, updated: now() })
+        emit()
+        await persist()
+        return models
+      } catch (e) {
+        throw new Error(e instanceof SafeError ? e.message : '获取模型列表失败')
+      }
+    },
+    async applyLibrary(incoming) {
+      if (busy) throw new Error('正在生成回复，同步结果暂不应用')
+      // The incoming library is merged with the local one, so rows changed locally during sync are kept.
+      lib = mergeLibrary(lib, normalize(incoming))
+      advanceClock()
+      fixSelection()
+      emit()
+      await persist()
+    },
+  }
+  emit()
+  return engine
+}

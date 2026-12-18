@@ -1,0 +1,133 @@
+# 应用外壳与核心机制
+
+`src/main.tsx` 挂载 `src/app/App.tsx`。外壳创建平台和引擎，载入选中的界面，提供设置窗口和同步调度。两个界面只通过 `ViewProps`（见 [`src/contracts.ts`](../src/contracts.ts)）与外壳交互。
+
+## 启动流程与异常库保护
+
+1. `createPlatform()` 创建平台，`createEngine(platform)` 创建引擎。
+2. 引擎的 `loadLibrary()` 读取键 `library`：
+   - 仅当 `platform.get('library')` 返回 `null` 时视为新装，初始化空库并补入默认服务商（`provider-default`）、默认涩涩预设（`preset-gemini`）和默认助手（`assistant-default`）。
+   - 读取抛出异常，或存值为空串、空白、非法 JSON，或不满足 `isLibraryShape`（非普通对象、不包含五张库表中的任意一张，或已存在的表字段不是数组）时，引擎抛出不含原文和底层错误的安全提示并停止启动，由 `App.tsx` 显示「Sprig 启动失败」，不写回存储，避免空库覆盖已有数据。
+   - 合法库中的未知字段和单条畸形行由 `normalize` 过滤丢弃；加载时仍为 `pending` 的助手回复标记为 `error`（「应用关闭时回复未完成」）。
+   - 旧库中未改动的内置预设（`id` 为 `preset-gemini`、`updated === 0`、仅名称为 `Gemini 模式`）由 `canonicalizeBuiltins` 规范化为名称「涩涩模式」并保持 `updated: 0`。
+3. 创建 `SyncController`（`src/app/sync.ts`）并调用 `sync.start()`，读取本机同步设置；开启自动同步且配置有效时立即触发一次同步。
+4. 按界面偏好载入 `src/opus/index.tsx` 或 `src/neon/index.tsx`。两者由 `import.meta.glob` 拆成独立的 chunk，只下载选中的一个。
+
+引擎快照、界面偏好、系统深色模式和同步状态都通过 `useSyncExternalStore` 订阅。
+
+## 对话模式、预设与工具记录
+
+- **模式与标识**：代码和存储中使用内部模式值 `chat`（界面显示「普通对话」）和 `gemini`（界面显示「涩涩模式」，助手列表、消息标签和模式切换短标签为「涩涩」）。内置默认涩涩预设的内部 ID 为 `preset-gemini`，默认名称为「涩涩模式」。引擎与界面不限制模型名，兼容任意真实模型 ID，实际请求的模型由助手的 `model` 字段决定。
+- **涩涩预设缺失行为**：助手处于 `gemini` 模式时，引擎按 `assistant.presetId` 查找未删除的预设，不回退到其他预设。仅当 `presetId === 'preset-gemini'` 且库中完全不存在 `preset-gemini` 记录（包括墓碑）时，才回退到 `defaultPreset()`。若指定的预设不存在或已删除，引擎不发起网络请求，直接将本轮助手回复记为 `error`（提示在「设置 → 助手」中重新选择预设），重新选定预设后可直接重试。
+- **工具记录（`Message.trace`）**：涩涩模式按 `read_document` → `write_document` → 最终普通回复（等于 `preset.expected`）三段往返执行，正文落盘并完成最终回复后才标记 `done`。构造下一轮上下文（`contextFor`）时只回放当前分支上状态为 `done` 的轮次；双方均为 `gemini` 模式且 `traceComplete(reply.trace)` 为真（每次工具调用均有对应响应、恰好一次 `write_document` 且末尾为无工具调用的普通回复）时回放完整工具轨迹，否则回放纯文本。编辑助手回复生成同级版本时，完整 `trace` 会同步更新 `write_document` 的参数和返回字数，不完整则丢弃 `trace`。
+- **界面展示与脱敏**：两个界面共用 `src/trace.ts` 解析工具明细。折叠态通过 `hasTraceIssue` 做轻量异常检查；展开时通过 `redactTraceValue` 和 `redactTraceString` 对敏感字段名、鉴权头、带凭据 URL、常见 Key 模式和本机用户目录做脱敏与截断，并兼容旧格式记录。
+
+## 界面偏好
+
+偏好保存在 `localStorage` 的 `sprig:prefs` 键，只属于当前设备，不进入同步数据。
+
+| 字段 | 取值 | 默认 |
+| --- | --- | --- |
+| `ui` | `opus`、`neon`，设置中显示为「Opus」「Neon」 | `opus` |
+| `theme` | `light`、`dark`、`system`，设置中显示为「浅色」「深色」「跟随系统」 | `system` |
+
+URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入偏好。外壳在 `<html>` 上设置 `data-theme`、`data-ui` 和 `color-scheme`。
+
+## 设置窗口
+
+`ViewProps.settings(tab)` 打开 `src/app/Settings.tsx`，标签页与 `Tab` 类型一一对应：
+
+- `models`（「模型服务」）：服务商的增删改、拉取或手填模型、管理 API Key。接口地址只接受 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，拒绝内嵌用户名或密码的 URL（`src/engine/net.ts` 的 `checkUrl` 与 `src/app/library.ts` 的 `checkAddress` 均校验）。
+  - 本机 API Key 存为平台秘密 `api:<providerId>`，填写时的来源（`origin`）存为 `origin:<providerId>`。所有本机 Key、origin、同步基线和同步状态的读写都通过 `withKeyAccess(platform, ...)`（`src/keyAccess.ts`）按平台实例串行排队，锁内不等待网络请求。
+  - `engine.hasKey(providerId)` 严格要求 `api:<id>` 存在且 `origin:<id>` 与服务商当前地址的 `origin` 一致；发请求前 `credentials()` 同样核对来源，不匹配时绝不发送旧 Key。
+  - `engine.hasStoredKey(providerId)` 检查本机是否存有该服务商的任意 Key（包括属于原地址的旧 Key）。服务商地址在另一台设备上变更后，`hasKey` 为假而 `hasStoredKey` 为真，「模型服务」页会随已保存地址、`Snapshot.keyRevision` 及同步完成即时刷新 Key 状态（忽略过期异步结果），提示本机 Key 属于原地址并提供「清除 Key」按钮；清除旧 Key 后，用正确的同步密码再次同步即可取回云端为新地址保存的 Key。
+  - 「模型服务」页尚未保存的 Key 输入按输入时的服务商与有效地址来源（`providerKeyOrigin`，与 `checkAddress` 规则一致）隔离：只有新建服务商允许在地址未确定前先填 Key；已有服务商的地址为空或无效时，API Key 输入框和「保存 Key」禁用并提示先填写有效地址。同源刷新保留未保存的 Key、模型输入和草稿；已有服务商地址变更为异源或变为无效（无论来自后台同步还是本地编辑）时清空未保存的 Key 并提示重新填写；「保存」和「保存 Key」提交前均通过 `resolveProviderKeyDraft` 对照 `engine.getSnapshot()` 的当前来源同步复核，拒绝缺少有效来源或来源不匹配的旧输入。新建服务商先填 Key 再填地址、已有服务商先改到合法新地址再填 Key，以及修改名称等脏草稿遇后台异源更新时按草稿地址保存并绑定该草稿来源均正常支持。
+  - 本机修改服务商来源或删除服务商时，`saveProvider` 会排队解绑（先清 `origin:<id>` 再删 `api:<id>`）。每次本机成功写入或清除 Key 后，引擎递增内存字段 `Snapshot.keyRevision`（不落盘、不同步），供同步调度触发同步。
+- `assistants`（「助手」）：助手的增删改和复制，可切换普通对话和涩涩模式，选择服务商、模型、涩涩预设，设置温度和最大输出 tokens。
+- `presets`（「涩涩预设」）：涩涩预设的增删改、复制和恢复默认。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。
+- `sync`（「同步」）：WebDAV 设置、自动同步开关、同步状态、旧版本无归属密码提示，以及上次同步中 API Key 部分的结果（`SyncController.keyStatus()` 读取 `sync:keyStatus`）：已加密同步、未填写同步密码而跳过、同步密码与云端不一致、冲突、来源不符跳过或失败。如果有服务商的 Key 与当前地址不符，用户可点击“打开「模型服务」”查看详情。
+- `appearance`（「外观」）：界面风格和主题。
+
+列表只显示 `deleted` 不为真的行。删除操作保存一条 `deleted: true` 的墓碑，`updated` 由引擎刷新，并在墓碑的 `base` 字段记录删除前可见版本的 `updated`。
+
+服务商、助手和预设的编辑器共用 `useDraft`，规则在 `src/app/draft.ts`：
+
+- 草稿与已保存的行比较时忽略 `updated`、字段顺序和值为 `undefined` 的字段。引擎每次保存都会刷新 `updated`，按整行比较会让保存后的表单一直显示为未保存。
+- 已保存的行发生变化时（保存、拉取模型或同步），没有未保存修改的草稿随之更新；有未保存修改的草稿保持不变。
+- 服务商有未保存的修改时，「拉取模型」和「保存 Key」不可用。这两个操作使用引擎中已保存的地址，未保存的新地址不会收到 API Key。
+
+## 数据合并与冲突恢复
+
+同步模块（`src/sync/merge.ts` 的 `mergeLibraries`）与引擎（`src/engine/library.ts` 的 `mergeLibrary`）共用 `src/sync/recovery.ts` 的 `mergeRowMaps`，按行 ID 合并 `Library` 的五张表（`providers`、`assistants`、`presets`、`topics`、`messages`）：
+
+- **单行胜出规则**：`pickRowWinner` 优先选择 `updated` 较大的版本；时间相同时墓碑优先，其次非 `pending` 消息优先，再其次规范 JSON 较大者优先，与参数顺序无关。上传前 `prepareUploadLibrary` 会剔除本地 `pending` 消息并临时将指向 `pending` 消息的话题 `leafId` 回退到已落定祖先；合并后 `restoreLocalActiveState` 在话题未被更新的远端删除覆盖的前提下恢复本地 `pending` 状态。
+- **`Row.base` 与配置删除冲突副本**：删除服务商、助手、预设或话题时，墓碑在 `base` 字段记录删除设备当时看到的版本 `updated`（同步文档仅保留墓碑上 `0 <= base <= updated` 的值）。合并服务商、助手或预设时，若删除方胜出但另一方有未被删除涵盖的修改（内容不同，且墓碑缺少 `base` 或修改版 `updated > tomb.base`），生成派生 ID（追加 `~r`，已有被删副本且未涵盖时继续追加，最多 16 层）并带「（冲突）」后缀的副本。副本使用新 ID，不会自动带走原服务商的 API Key，也不会改写其他行的引用。
+- **话题删除、离线续写与恢复叶节点**：
+  - 删除话题会为删除设备可见的全部消息写入墓碑。合并时，已删除话题下仍存活的非 `pending` 消息迁入恢复话题（ID 为 `<topicId>~r`，已删除则顺延），标题加「（已恢复）」；仅当父消息同属该次恢复且在任一输入中确实位于原话题时才保留 `parentId`，已删除的祖先不重新接回。
+  - 离线续写跟随前文：若存活消息的 `parentId` 已被迁往原话题的恢复话题（ID 为原话题 ID 加一个或多个 `~r`，且目标恢复话题存活），且任一输入或本轮迁移记录证明父消息原先属于原话题，该续写消息及其后代会跟随迁入该恢复话题，避免原话题因新消息刷新 `updated` 而把同一段对话拆散。
+  - 恢复话题的叶节点（`leafId`）：新建恢复话题选中最新迁入的消息；向已有恢复话题分批迁入消息时，仅当新消息位于当前 `leafId` 下方（或原 `leafId` 已无效）才移动 `leafId`，优先采用原话题选中的分支，否则选新迁入消息中最新的叶节点；用户在恢复话题上已选中的其他独立分支保持不变。
+  - 原话题处理：原话题的消息全部跟随迁走且任一输入删除了原话题时，原话题保持删除状态（`base` 设为当前 `updated`）；原话题仍留有其他分支消息且原 `leafId` 已迁走时，选中剩余消息中最新的叶节点。
+  - 无证据的跨话题父节点不重接：若父消息在双方输入中都从未属于子消息所在话题，仅凭 ID 看似恢复后缀不会触发跟随或保留跨话题父指针。
+- **助手删除与话题恢复**：被删除的助手下若有删除方未见过的新消息（或接收了恢复消息的话题），会创建带「（已恢复）」标记的助手副本并将这些话题迁过去；没有新消息的旧话题保持隐藏。
+- **合并局限**：
+  - 两台设备离线同时修改同一条服务商、助手、预设或话题元数据时，不做字段级合并，按 `pickRowWinner` 保留较新的一份。
+  - 已经在旧版本中被拆散、且双方输入都不再保留父消息原话题归属证据的旧记录，不会自动重新拼接。
+
+## WebDAV 凭据、API Key 同步与调度
+
+同步设置、凭据和密钥状态分开存储，都不进入 `Library`：
+
+| 名称 | 存储 | 内容 |
+| --- | --- | --- |
+| `sync:settings` | `platform.set` | `{ url, username, auto }` |
+| `sync:password` | `platform.setSecret` | 与同步目标绑定的 WebDAV 密码 |
+| `sync:passphrase` | `platform.setSecret` | 与同步目标绑定的可选同步密码 |
+| `sync:keyStatus` | `platform.set` | 上次 API Key 同步结果（`KeySyncStatus`） |
+| `sync:keyStatusScope` | `platform.set` | `sync:keyStatus` 对应的规范目录与用户名 |
+| `sync:keyMeta` | `platform.set` | 按密钥文件完整 URL 与用户名隔离的加盐摘要基线（v2） |
+
+WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.json`（PBKDF2-SHA256 600,000 次 + AES-256-GCM），两者均通过 `If-None-Match` / `If-Match` / `If-Unmodified-Since` 做乐观并发控制。每个文件最多尝试 4 次。首次写入遇到 HTTP 412 冲突后，最多再试 3 次。
+
+### 凭据绑定与读失败保护
+
+- **按目标绑定**：`sync:password` 和 `sync:passphrase` 按 `syncTarget`（WebDAV 地址的 `origin` 与去除首尾空白的 `username`，不含路径）封装存储。更换域名、端口或用户名，或清空地址关闭同步时，自动清除未重新提供的旧目标密码；在同源同账号下切换目录路径时保留两种密码。
+- **旧版本无归属密码**：加载到旧版本保存的无目标标记纯文本密码（`legacyPassword` / `legacyPassphrase`）时，保留原值但绝不发出，同步页提示并在同步遇旧 WebDAV 密码时报错，需用户显式重新填写，或勾选「清除」后保存。
+- **设置读取失败或损坏**：读取 `sync:settings` 失败或内容损坏时，`SyncController` 暂停同步并报告安全错误，保留两种本机密码不动，不误删密码也不发往未知服务器。处于读失败状态（`read_error`）时，控制器在重新成功读取前拒绝 `save()`（即使底层存储已恢复），「同步」设置页不渲染空表单和保存按钮，仅提供「重试读取」并在重试或后台恢复成功后回填真实设置与密码状态；内容损坏（`corrupt`）时仍允许在设置页重新填写并保存。
+
+### API Key 同步与基线管理
+
+- **与普通数据解耦**：普通数据同步与 API Key 同步分离。未填写同步密码（`skipped`）、同步密码与云端不一致（`wrong_passphrase`）、密钥文件损坏或网络/HTTP/412 错误（`error`）以及两端 Key 冲突（`conflict`）都只记录在 `sync:keyStatus`，不影响普通数据的合并和落盘。
+- **错误与冲突分离**：基线（`sync:keyMeta`）只存加盐 SHA-256 摘要，不存明文 Key，按密钥文件完整 URL 和用户名的 SHA-256 摘要（`computeKeyScope`）隔离。仅一方相对基线变化时单向导入或上传；双方均变化、或无基线且两端不同时记为 `conflict`，本机与云端均保留不动，与技术错误（`error`）区分展示。
+- **密钥基线暂停（`suspendKeyBaselines`）**：在未填同步密码或密码错误下同步，或在保存设置时清空、更换、重新填入同步密码或因切换目标清除同步密码前，会为全部目标的基线打上 `suspended` 标记（保存前暂停失败则中止保存）。带 `suspended` 的基线不会把本机 Key 的变化当作单边轮换上传（改为记为 `conflict`），只在本机 Key 仍与基线一致（安全导入云端更新）或与云端一致时重建基线并清除标记。仅切换自动同步开关或重复保存相同同步密码不暂停基线。
+- **来源不符处理**：服务商的本机 Key 绑定在旧来源或缺少绑定时，若不能通过同值或未改动基线安全确认，会记入 `skippedOriginMismatch` 而不上传也不强行改绑。用户可在「模型服务」页点击「清除 Key」后，用正确的同步密码再同步一次以取回云端为新地址保存的 Key。
+
+### 同步调度、退避与并发失效
+
+`SyncController`（`src/app/sync.ts`）把 `pickLibrary(snapshot)` 的五张表交给 `syncDav`，再把结果交给 `engine.applyLibrary`。调度与并发规则：
+
+- **触发来源**：变更指纹 `changeSignature` 覆盖全部五张表（每行的 `id`、`updated`、`deleted`）以及引擎内存中的 `keyRevision`；仅在引擎空闲时计算，流式输出时不读取消息正文。开启自动同步且配置有效时，在启动、页面回到前台（`visibilitychange`）、回复生成完毕（`busy` 由真变假）以及五张表或 `keyRevision` 变化后触发。本地变动防抖 3 秒（`configDelay`），生成完毕后延迟 1.5 秒（`idleDelay`）。
+- **同步排队与空闲等待**：同一时间只运行一次同步，期间的请求合并为一次后续同步（区分手动和自动）。引擎生成回复期间不执行同步，等生成完毕后再运行；上传期间引擎开始生成导致 `applyLibrary` 被拒时，同样标记等待并在生成完毕后重试。`applyLibrary` 引起的快照变化不计为本地变动，不会触发二次同步。
+- **失败退避与补同步**：同步失败后暂停自动触发 1 分钟（`errorPause`），手动同步不受影响。暂停期间回到前台不会触发重试。如果本地在同步过程中或暂停期间有改动（`dirty`），控制器会在暂停结束且引擎空闲后补同步一次。
+- **保存队列与请求排队**：`save()` 调用通过内部 Promise 队列串行执行，不等待旧的网络请求完成。在 `save()` 写入设置与两种密码期间调用 `sync()` 时，同步会先等待当前保存队列结束再以新配置发起，避免读写半更新凭据或串目录。
+- **切目录/换凭据与 `options.current` 失效**：修改同步目标（来源或用户名）、切换同源同账号下的目录路径、修改任一密码或从损坏设置恢复时，`save()` 先在 `withKeyAccess` 密钥锁内递增 `epoch`，清空待执行定时器与等待状态，并在目标或目录变更时清空内存和持久化的 `sync:keyStatus` 与 `sync:keyStatusScope`。进行中的同步通过 `syncDav(..., { current })` 的 `options.current` 回调检查 `epoch` 是否仍有效；一旦失效，该次同步不再写入远端密钥文件，也不在密钥锁内写入本机 API Key、基线或 `sync:keyStatus`，调用方同时丢弃其返回的 `Library`。
+
+## 演示入口
+
+开发服务器上打开 `?demo=1` 时，`src/app/demo.ts` 先把 `src/example.ts` 的样例写入内存平台，再创建引擎，引擎因此不会另外添加默认的服务商和助手。演示不读写真实数据和密钥，不联网，同步不可用。
+
+演示时界面上方显示「演示数据」横条，界面放在横条下方的 `.sp-demo-frame` 中。该容器设置了 `transform`，是界面中 `position: fixed` 元素的包含块，所以两个界面都只占横条以下的区域，横条不会盖住控件。入口和横条都受 `import.meta.env.DEV` 限制，不会进入生产构建。
+
+## 测试
+
+应用外壳、同步和引擎单元测试使用 Vitest（内存平台与替身）：
+
+- `src/app/sync.test.ts`、`src/app/sync.keys.test.ts`、`src/app/sync.save-race.test.ts`：同步调度、地址校验、凭据绑定、读失败保护、退避补同步、切目录失效与保存竞态
+- `src/app/providerKeys.test.ts`：来源不符的旧 API Key 提示、清除与同步状态展示
+- `src/app/draft.test.ts`：设置草稿的比较和跟随规则
+- `src/sync/recovery.test.ts`、`src/sync/keys.test.ts`、`src/sync/sync.test.ts`、`src/sync/dav.integration.test.ts`：合并恢复、加密密钥同步与 WebDAV 并发控制
+- `src/engine/guards.test.ts`、`src/engine/engine.test.ts`、`src/engine/fixes.test.ts`：异常库启动保护、服务地址校验、预设缺失与引擎核心流程
+
+```sh
+npx vitest run src/app
+npm test
+```

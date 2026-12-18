@@ -1,0 +1,113 @@
+# 移动端构建
+
+Sprig 的移动端与桌面端共用 `src-tauri/` 的 Tauri 2 壳和同一套前端，目标是 Android 手机、平板、折叠屏和 iPhone、iPad。本文写移动端的平台适配、已验证的范围和出包步骤；桌面端构建见 [`src-tauri/README.md`](../src-tauri/README.md)。
+
+## 平台适配
+
+### 秘密存储
+
+秘密（API Key、WebDAV 密码和同步密码）由 `src-tauri/src/secret.rs` 存进各平台的系统安全存储，不写入 `sprig.db`，也没有明文降级。前端通过命令 `secret_get`、`secret_set` 读写，各平台的接口和出错时的返回相同。
+
+| 平台 | 存储位置 | 依赖 |
+| --- | --- | --- |
+| Windows | 凭据管理器，DPAPI 按当前用户加密 | `keyring`（`windows-native`） |
+| macOS、iOS | 钥匙串，服务名 `com.posvdm.sprig` | `keyring`（`apple-native`） |
+| Android | Android Keystore 中的 AES-256 密钥加密，密文存应用私有目录 | `jni`、`ndk-context` |
+
+Android 上的秘密由 Keystore 中的密钥加密后存为文件：
+
+- Keystore 中保存一把不可导出的 AES-256 密钥，别名 `com.posvdm.sprig.secret`。应用不要求 StrongBox 或其他安全硬件，密钥是否由硬件保管取决于设备。
+- 每个秘密用 `AES/GCM/NoPadding` 加密，IV 由 Keystore 随机生成，键名作为附加认证数据，因此密文文件不能互换。
+- 密文存在 `Context.getNoBackupFilesDir()` 下的 `sprig-secrets/`，每个键一个文件，文件名是键名 UTF-8 字节的十六进制，键名最长 120 字节。文件格式为版本 `1`、IV 长度、IV 和 GCM 密文。
+- 该目录不参与系统备份。Keystore 密钥不随备份或换机迁移，迁移过去的密文无法解密；换机后 API Key 需要重新填写，或输入同步密码从远端恢复。
+- Rust 通过 JNI 调用 Keystore 和 `javax.crypto.Cipher`。JavaVM 和 Application Context 来自 `ndk_context`，由 tao 在 Activity 创建时初始化。不需要额外的 Android 权限。
+
+读写的副作用由 `src-tauri/src/secret/sealed_files.rs` 决定，该文件有单元测试：
+
+- `secret_get` 只读。没有对应的密文文件时返回 `null`，不访问密钥；有密文但 Keystore 中没有可用的密钥，或密文解不开时，返回错误，不新建密钥，也不删除文件。
+- `secret_set` 只写入或删除自己键名对应的文件，删除时不访问密钥。只有在密钥别名不存在时才新建密钥；别名存在但取不到密钥时返回错误，不替换它。
+- 密钥丢失后（如系统清除了 Keystore），已有的密文读取时一直返回错误，重新保存该项后恢复。
+
+iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或证书重新签名后，原来的条目读不到，需要重新填写 API Key 或从同步恢复。
+
+### 其他平台差异
+
+- 普通数据和桌面端一样存在应用数据目录的 `sprig.db`，`rusqlite` 的 `bundled` 特性随应用编译 SQLite。
+- 原生 HTTP（`tauri-plugin-http`）和 `capabilities/default.json` 的地址范围在各平台相同。
+- 桌面端单实例插件（`tauri-plugin-single-instance`）只在桌面目标启用，Android 和 iOS 不引入该依赖。
+- `tauri.conf.json` 的窗口尺寸只对桌面端生效。`bundle.targets` 只列了 `nsis`，移动端打包不读取它。
+- `npm run dev` 固定监听 `127.0.0.1:1420`。在 iPhone、iPad 真机上运行 `tauri ios dev` 时，开发服务器需要监听 Tauri CLI 通过 `TAURI_DEV_HOST` 给出的局域网地址，目前的脚本不支持；出包不受影响。
+- `src-tauri/icons/android/` 和 `src-tauri/icons/ios/` 已有由 `icons/source.png` 生成的图标。修改图标后用 `npx tauri icon src-tauri/icons/source.png` 重新生成。
+
+## 已验证的范围
+
+本仓库的开发机是 Windows，没有安装 Android SDK、NDK、JDK，也没有 macOS 和 Xcode，因此只做了单元测试和 Rust 类型检查，没有出过 APK 或 IPA，也没有在设备上运行过。
+
+| 检查 | 结果 |
+| --- | --- |
+| Windows 上的 `cargo test --manifest-path src-tauri/Cargo.toml`，包括 `sealed_files` 用假 Keystore 的读写测试 | 通过 |
+| `secret.rs` 和 `secret/sealed_files.rs` 单独编译，`#![deny(warnings)]`，目标 `aarch64-linux-android`、`aarch64-apple-ios`、`x86_64-pc-windows-msvc` | 通过 |
+| 整个 `src-tauri` 对 `aarch64-linux-android`、`aarch64-apple-ios` 执行 `cargo check --lib`，C 依赖用 zig 临时代替 | 通过，无警告 |
+
+没有 NDK 和 Xcode 时，整包检查用 zig 代替 C 编译器：把 `CC_<目标>`、`CXX_<目标>`、`AR_<目标>` 指向包装脚本，脚本去掉 `--target` 参数后调用 `zig cc`、`zig c++` 和 `zig ar`，Android 用 `-target aarch64-linux-musl`，iOS 用 `-target aarch64-macos`。iOS 还要设置 `CRATE_CC_NO_DEFAULTS=1`，并把 `SDKROOT` 指向任意空目录，否则 `cc` 会调用 `xcrun` 查找 iOS SDK。zig 只是临时代替 NDK 和 Xcode 的 C 编译器，编译出的 C 目标文件不能链接或出包。这项检查只确认 Rust 代码能针对两个平台通过类型检查，不能代替出包和真机验证。`tauri::generate_context!` 要求 `dist/` 存在，检查前先执行 `npm run build`。
+
+以下事项仍需出包后在真机上确认：
+
+- Android：JNI 调用的类名和方法签名、Keystore 密钥生成、加解密和 `noBackupFilesDir` 读写。可在真机上填写 API Key、退出应用后重新打开，确认 Key 仍在；再清除应用数据，确认 Key 消失且应用不报错。
+- iOS：钥匙串读写，以及重新签名后读不到旧条目时的表现。
+
+## 生成 APK
+
+需要在 Windows 上安装以下工具。它们都要接受 Android SDK 的许可协议，由开发者本人安装和同意：
+
+- Android Studio，或 Android SDK Command-line Tools。用 SDK Manager 安装 Platform（版本与 `tauri android init` 生成工程的 `compileSdk` 一致）、Platform-Tools、Build-Tools、NDK（Side by side，28 或更高，满足 16 KB 页大小要求）。
+- JDK 17 或更高。Android Studio 自带的 `jbr` 可直接使用。
+- Rust 的 Android 目标：`rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`。只给真机出包时 `aarch64-linux-android` 就够了。
+
+在 Git Bash 中设置环境变量（路径按实际安装位置修改；`@tauri-apps/cli` 2.9 起会自动查找 SDK 和 NDK，找不到时再设置）：
+
+```bash
+source scripts/native-env.sh
+export JAVA_HOME="C:/Program Files/Android/Android Studio/jbr"
+export ANDROID_HOME="$LOCALAPPDATA/Android/Sdk"
+export NDK_HOME="$ANDROID_HOME/ndk/<版本号>"
+```
+
+生成 Android 工程并出包：
+
+```bash
+npm ci
+npx tauri android init                              # 生成 src-tauri/gen/android/
+npx tauri android build --apk --target aarch64      # 发布版，未签名
+```
+
+未签名的发布版 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk`，不能直接安装。自用时有两种签名方式：
+
+- 用 Build-Tools 中的 `apksigner` 手动签名：先用 JDK 的 `keytool -genkey -v -keystore sprig.jks -keyalg RSA -keysize 2048 -validity 10000 -alias sprig` 生成自己的签名密钥，再依次执行 `zipalign -p -f 4 app-universal-release-unsigned.apk aligned.apk` 和 `apksigner sign --ks sprig.jks --out sprig.apk aligned.apk`。
+- 按 [Tauri 的 Android 签名说明](https://v2.tauri.app/distribute/sign/android/) 在 `src-tauri/gen/android/keystore.properties` 写入密钥位置，并在 `app/build.gradle.kts` 的 release 构建类型中引用，之后 `tauri android build` 直接输出已签名的 `app-universal-release.apk`。
+
+签名密钥和 `keystore.properties` 不提交到仓库。之后的版本必须用同一把密钥签名，否则无法覆盖安装，只能卸载重装，本机数据（包括 Keystore 中的密钥）随之删除。
+
+`npx tauri android build --apk --debug` 输出用调试密钥签名的 `.../apk/universal/debug/app-universal-debug.apk`，可直接安装，但 Rust 部分未优化，只适合调试。
+
+本机没有 NDK 时，可以用手动触发的 GitHub Actions 流程出未签名的 ARM64 APK，再在本地按上面的方法签名，见 [`packaging.md`](packaging.md)。
+
+## 生成可自签名的 IPA
+
+iOS 出包只能在 macOS 上用 Xcode 完成，Windows 上无法生成 IPA。需要：
+
+- 一台 macOS 设备，安装 Xcode 和 CocoaPods（`brew install cocoapods`）。
+- Rust 目标：`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`。
+- Apple ID。免费的 Personal Team 可以给自己的设备签名，描述文件 7 天后过期，需要重新签名安装；付费的 Apple Developer Program 描述文件有效期一年。
+
+步骤：
+
+```bash
+npm ci
+npx tauri ios init                                    # 生成 src-tauri/gen/apple/
+APPLE_DEVELOPMENT_TEAM=<Team ID> npx tauri ios build --export-method debugging
+```
+
+IPA 位于 `src-tauri/gen/apple/build/arm64/`。`debugging` 导出的 IPA 只能安装到描述文件中登记过的设备。
+
+没有 Mac 时，可以用手动触发的 GitHub Actions 流程在 macOS runner 上出未签名的 IPA，再在 Windows 上用 Sideloadly、AltStore 等工具以自己的 Apple ID 签名安装，见 [`packaging.md`](packaging.md)。

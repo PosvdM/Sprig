@@ -1,0 +1,369 @@
+# 手动出包，自用。每次运行只构建 inputs.platform 选中的一个平台，产物和 SHA-256 存为
+# 保留一天的 artifact。流程不读取 Secrets，也不使用签名证书或密钥。说明见 docs/packaging.md。
+name: Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 目标平台
+        type: choice
+        required: true
+        options:
+          - android-apk
+          - ios-ipa
+          - macos-dmg
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}-${{ inputs.platform }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NODE_VERSION: "24"
+
+jobs:
+  android-apk:
+    name: Android ARM64 未签名 APK
+    if: inputs.platform == 'android-apk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Read app metadata
+        run: |
+          set -euo pipefail
+          product=$(node -p "require('./src-tauri/tauri.conf.json').productName")
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          [[ "$product" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::Unexpected productName: $product"; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version: $version"; exit 1; }
+          echo "SPRIG_PRODUCT=$product" >> "$GITHUB_ENV"
+          echo "SPRIG_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Set up Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
+          rustc --version
+
+      - name: Select JDK 17 and NDK
+        run: |
+          set -euo pipefail
+          : "${JAVA_HOME_17_X64:?JDK 17 is not available on this runner}"
+          : "${ANDROID_HOME:?ANDROID_HOME is not set on this runner}"
+          : "${ANDROID_NDK_LATEST_HOME:?ANDROID_NDK_LATEST_HOME is not set on this runner}"
+          revision=$(sed -n 's/^Pkg\.Revision *= *//p' "$ANDROID_NDK_LATEST_HOME/source.properties")
+          major=${revision%%.*}
+          if ! [[ "$major" =~ ^[0-9]+$ ]] || (( major < 28 )); then
+            echo "::error::NDK 28 or later is required, found ${revision:-unknown} at $ANDROID_NDK_LATEST_HOME"
+            exit 1
+          fi
+          echo "Using NDK $revision"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Generate Android project
+        run: npx tauri android init --ci --skip-targets-install
+
+      - name: Install compile SDK platform
+        run: |
+          set -euo pipefail
+          gradle_file=src-tauri/gen/android/app/build.gradle.kts
+          compile_sdk=$(sed -n 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$gradle_file" | head -n 1)
+          [[ -n "$compile_sdk" ]] || { echo "::error::compileSdk not found in $gradle_file"; exit 1; }
+          if [[ -d "$ANDROID_HOME/platforms/android-$compile_sdk" ]]; then
+            echo "Platform android-$compile_sdk is already installed"
+          else
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-$compile_sdk"
+          fi
+
+      - name: Build APK
+        run: npx tauri android build --ci --apk --target aarch64
+
+      - name: Verify APK
+        id: verify
+        run: |
+          set -euo pipefail
+          apk_dir=src-tauri/gen/android/app/build/outputs/apk/universal/release
+          apk="$apk_dir/app-universal-release-unsigned.apk"
+          found=$(find "$apk_dir" -maxdepth 1 -type f -name '*.apk' | sort)
+          if [[ "$found" != "$apk" ]]; then
+            echo "::error::Expected only $apk, found: ${found:-none}"
+            exit 1
+          fi
+          entries=$(unzip -Z1 "$apk")
+          abis=$(sed -n 's#^lib/\([^/]*\)/.*#\1#p' <<< "$entries" | sort -u | tr '\n' ' ')
+          if [[ "$abis" != "arm64-v8a " ]]; then
+            echo "::error::Expected only the arm64-v8a ABI, found: ${abis:-none}"
+            exit 1
+          fi
+          grep -qx 'lib/arm64-v8a/libsprig_lib.so' <<< "$entries" || { echo "::error::libsprig_lib.so is missing"; exit 1; }
+          if grep -Eq '^META-INF/[^/]+\.(RSA|DSA|EC|SF)$' <<< "$entries"; then
+            echo "::error::APK contains a v1 signature"
+            exit 1
+          fi
+          build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          [[ -x "$build_tools/apksigner" ]] || { echo "::error::apksigner not found under $ANDROID_HOME/build-tools"; exit 1; }
+          if "$build_tools/apksigner" verify "$apk" > /dev/null 2>&1; then
+            echo "::error::APK is signed, expected an unsigned APK"
+            exit 1
+          fi
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Stage artifact
+        id: stage
+        env:
+          SOURCE: ${{ steps.verify.outputs.path }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sprig-package"
+          name="${SPRIG_PRODUCT}_${SPRIG_VERSION}_android_arm64_unsigned.apk"
+          rm -rf "$out"
+          mkdir -p "$out"
+          cp "$SOURCE" "$out/$name"
+          (cd "$out" && sha256sum "$name" > "$name.sha256" && cat "$name.sha256")
+          echo "file=$out/$name" >> "$GITHUB_OUTPUT"
+          echo "checksum=$out/$name.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sprig-android-apk-${{ github.run_number }}
+          path: |
+            ${{ steps.stage.outputs.file }}
+            ${{ steps.stage.outputs.checksum }}
+          if-no-files-found: error
+          retention-days: 1
+
+  ios-ipa:
+    name: iPhone 和 iPad ARM64 未签名 IPA
+    if: inputs.platform == 'ios-ipa'
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Read app metadata
+        run: |
+          set -euo pipefail
+          product=$(node -p "require('./src-tauri/tauri.conf.json').productName")
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          [[ "$product" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::Unexpected productName: $product"; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version: $version"; exit 1; }
+          echo "SPRIG_PRODUCT=$product" >> "$GITHUB_ENV"
+          echo "SPRIG_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Check Xcode
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]] || { echo "::error::Expected an Apple Silicon runner"; exit 1; }
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Set up Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          rustc --version
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          command -v xcodegen > /dev/null || brew install xcodegen
+          xcodegen --version
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Generate Xcode project
+        run: npx tauri ios init --ci --skip-targets-install
+
+      - name: Build IPA
+        run: npx tauri ios build --ci --no-sign --target aarch64
+
+      - name: Verify IPA
+        id: verify
+        run: |
+          set -euo pipefail
+          ipa_dir=src-tauri/gen/apple/build/arm64
+          ipa="$ipa_dir/$SPRIG_PRODUCT.ipa"
+          found=$(find "$ipa_dir" -maxdepth 1 -type f -name '*.ipa' | sort)
+          if [[ "$found" != "$ipa" ]]; then
+            echo "::error::Expected only $ipa, found: ${found:-none}"
+            exit 1
+          fi
+          work="$RUNNER_TEMP/ipa-check"
+          rm -rf "$work"
+          mkdir -p "$work"
+          unzip -q "$ipa" -d "$work"
+          app="$work/Payload/$SPRIG_PRODUCT.app"
+          [[ -f "$app/Info.plist" ]] || { echo "::error::Payload/$SPRIG_PRODUCT.app is missing"; exit 1; }
+          platform=$(plutil -extract DTPlatformName raw -o - "$app/Info.plist")
+          [[ "$platform" == iphoneos ]] || { echo "::error::Expected an iphoneos build, found $platform"; exit 1; }
+          families=$(plutil -extract UIDeviceFamily json -o - "$app/Info.plist" | tr -d '[:space:]')
+          [[ "$families" == "[1,2]" ]] || { echo "::error::Expected UIDeviceFamily [1,2], found $families"; exit 1; }
+          executable=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
+          archs=$(lipo -archs "$app/$executable")
+          [[ "$archs" == arm64 ]] || { echo "::error::Expected arm64 only, found $archs"; exit 1; }
+          if [[ -e "$app/embedded.mobileprovision" || -e "$app/_CodeSignature" ]]; then
+            echo "::error::App bundle is signed, expected an unsigned IPA"
+            exit 1
+          fi
+          echo "path=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Stage artifact
+        id: stage
+        env:
+          SOURCE: ${{ steps.verify.outputs.path }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sprig-package"
+          name="${SPRIG_PRODUCT}_${SPRIG_VERSION}_ios_arm64_unsigned.ipa"
+          rm -rf "$out"
+          mkdir -p "$out"
+          cp "$SOURCE" "$out/$name"
+          (cd "$out" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+          echo "file=$out/$name" >> "$GITHUB_OUTPUT"
+          echo "checksum=$out/$name.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sprig-ios-ipa-${{ github.run_number }}
+          path: |
+            ${{ steps.stage.outputs.file }}
+            ${{ steps.stage.outputs.checksum }}
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-dmg:
+    name: Apple Silicon ad-hoc 签名 DMG
+    if: inputs.platform == 'macos-dmg'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Read app metadata
+        run: |
+          set -euo pipefail
+          product=$(node -p "require('./src-tauri/tauri.conf.json').productName")
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          [[ "$product" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::Unexpected productName: $product"; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version: $version"; exit 1; }
+          echo "SPRIG_PRODUCT=$product" >> "$GITHUB_ENV"
+          echo "SPRIG_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Set up Rust
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]] || { echo "::error::Expected an Apple Silicon runner"; exit 1; }
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin
+          rustc --version
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      # bundle.targets 只列了 nsis，--bundles dmg 覆盖它。APPLE_SIGNING_IDENTITY 为 "-" 时
+      # Tauri 用 ad-hoc 签名 .app，不签 DMG；没有公证凭据时跳过公证。CI=true 时
+      # bundle_dmg.sh 跳过 Finder 窗口布局，不需要图形界面权限。
+      - name: Build DMG
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: npx tauri build --ci --target aarch64-apple-darwin --bundles dmg
+
+      - name: Verify DMG
+        id: verify
+        run: |
+          set -euo pipefail
+          dmg_dir=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+          dmg="$dmg_dir/${SPRIG_PRODUCT}_${SPRIG_VERSION}_aarch64.dmg"
+          found=$(find "$dmg_dir" -maxdepth 1 -type f -name '*.dmg' | sort)
+          if [[ "$found" != "$dmg" ]]; then
+            echo "::error::Expected only $dmg, found: ${found:-none}"
+            exit 1
+          fi
+          mnt="$RUNNER_TEMP/dmg-check"
+          mkdir -p "$mnt"
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" > /dev/null
+          trap 'hdiutil detach "$mnt" > /dev/null || true' EXIT
+          app="$mnt/$SPRIG_PRODUCT.app"
+          [[ -f "$app/Contents/Info.plist" ]] || { echo "::error::$SPRIG_PRODUCT.app is missing from the DMG"; exit 1; }
+          codesign --verify --strict --verbose=2 "$app"
+          signature=$(codesign -dv "$app" 2>&1 | sed -n 's/^Signature=//p')
+          [[ "$signature" == adhoc ]] || { echo "::error::Expected an ad-hoc signature, found ${signature:-none}"; exit 1; }
+          executable=$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")
+          archs=$(lipo -archs "$app/Contents/MacOS/$executable")
+          [[ "$archs" == arm64 ]] || { echo "::error::Expected arm64 only, found $archs"; exit 1; }
+          echo "path=$dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Stage artifact
+        id: stage
+        env:
+          SOURCE: ${{ steps.verify.outputs.path }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sprig-package"
+          name="${SPRIG_PRODUCT}_${SPRIG_VERSION}_macos_aarch64_adhoc.dmg"
+          rm -rf "$out"
+          mkdir -p "$out"
+          cp "$SOURCE" "$out/$name"
+          (cd "$out" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+          echo "file=$out/$name" >> "$GITHUB_OUTPUT"
+          echo "checksum=$out/$name.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sprig-macos-dmg-${{ github.run_number }}
+          path: |
+            ${{ steps.stage.outputs.file }}
+            ${{ steps.stage.outputs.checksum }}
+          if-no-files-found: error
+          retention-days: 1

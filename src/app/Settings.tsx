@@ -1,0 +1,865 @@
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
+import { defaultPreset } from '../engine'
+import { follow, isDirty } from './draft'
+import { checkAddress, live, originOf, providerNames, uid } from './library'
+import { prefsStore, uiNames, type Prefs, type Ui } from './prefs'
+import type { KeySyncState, KeySyncStatus } from '../sync'
+import { syncTarget, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
+
+const keyNotes: Record<KeySyncState, string> = {
+  idle: '',
+  ok: 'API Key 已用同步密码加密同步。',
+  skipped: '未填写同步密码，API Key 没有同步，需在每台设备上分别填写。',
+  wrong_passphrase: '同步密码与云端不一致，API Key 没有同步。云端和本机的 Key 都没有改动。',
+  error: 'API Key 同步失败，其他数据已同步。',
+  conflict: '有服务商在本机和云端保存了不同的 API Key，两边都已保留，没有互相覆盖，其他数据已同步。如需改用云端的 Key，在「模型服务」中点「清除 Key」，再用正确的同步密码同步一次。',
+}
+
+/** Shown after a key sync that skipped providers whose key belongs to another address; the names follow. */
+const mismatchNote = (names: string[]) =>
+  `以下服务商的 API Key 与当前服务地址不匹配，没有同步：${names.join('、')}。本机的 Key 属于原地址时，在「模型服务」中点「清除 Key」，再同步一次即可取回云端为新地址保存的 Key；也可以直接填写新的 Key。`
+
+type Props = {
+  tab: Tab
+  onTab: (tab: Tab) => void
+  onClose: () => void
+  state: Snapshot
+  engine: Engine
+  sync: SyncController
+  status: SyncStatus
+  prefs: Prefs
+  demo: boolean
+}
+
+const tabs: { id: Tab; label: string }[] = [
+  { id: 'models', label: '模型服务' },
+  { id: 'assistants', label: '助手' },
+  { id: 'presets', label: '涩涩预设' },
+  { id: 'sync', label: '同步' },
+  { id: 'appearance', label: '外观' },
+]
+
+const modeNames: Record<Mode, string> = { chat: '普通对话', gemini: '涩涩模式' }
+
+function message(error: unknown) {
+  return error instanceof Error && error.message ? error.message : '操作失败'
+}
+
+export function Settings({ tab, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  return (
+    <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置">
+        <header className="sp-head">
+          <h2>设置</h2>
+          <button className="sp-icon" onClick={onClose} aria-label="关闭设置">×</button>
+        </header>
+        <nav className="sp-tabs" role="tablist">
+          {tabs.map(t => (
+            <button key={t.id} role="tab" aria-selected={t.id === tab} className={t.id === tab ? 'is-on' : ''} onClick={() => onTab(t.id)}>{t.label}</button>
+          ))}
+        </nav>
+        <main className="sp-body">
+          {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
+          {tab === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
+          {tab === 'assistants' && <Assistants state={state} engine={engine} />}
+          {tab === 'presets' && <Presets state={state} engine={engine} />}
+          {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
+          {tab === 'appearance' && <Appearance prefs={prefs} />}
+        </main>
+      </div>
+    </div>
+  )
+}
+
+/* ---------- shared pieces ---------- */
+
+function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="sp-field" role="group" aria-label={label}>
+      <span className="sp-label">{label}</span>
+      {children}
+      {hint && <span className="sp-hint">{hint}</span>}
+    </div>
+  )
+}
+
+function Layout<T extends { id: string; name: string }>({ items, selected, onSelect, onAdd, addLabel, empty, children, badge }: {
+  items: T[]; selected: string | null; onSelect: (id: string) => void; onAdd: () => void; addLabel: string; empty: string; children: ReactNode; badge?: (item: T) => ReactNode
+}) {
+  return (
+    <div className="sp-split">
+      <aside className="sp-list">
+        <button className="sp-add" onClick={onAdd}>＋ {addLabel}</button>
+        {items.map(item => (
+          <button key={item.id} className={item.id === selected ? 'is-on' : ''} onClick={() => onSelect(item.id)}>
+            <span>{item.name || '未命名'}</span>{badge?.(item)}
+          </button>
+        ))}
+      </aside>
+      <section className="sp-editor">{selected ? children : <p className="sp-empty">{empty}</p>}</section>
+    </div>
+  )
+}
+
+function Feedback({ note }: { note: { kind: 'ok' | 'error'; text: string } | null }) {
+  if (!note) return null
+  return <p className={`sp-note is-${note.kind}`} role={note.kind === 'error' ? 'alert' : 'status'}>{note.text}</p>
+}
+
+type Note = { kind: 'ok' | 'error'; text: string } | null
+
+/**
+ * Keeps a local draft of the selected row; `fresh` holds a row that is not saved yet.
+ * When the stored row changes (a save, fetched models or a sync), a draft without unsaved
+ * edits follows it; a draft with unsaved edits is kept.
+ */
+function useDraft<T extends { id: string }>(rows: T[]) {
+  const [selected, setSelected] = useState<string | null>(rows[0]?.id ?? null)
+  const [fresh, setFresh] = useState<T | null>(null)
+  const [draft, setDraft] = useState<T | null>(null)
+  const [note, setNote] = useState<Note>(null)
+  const base = useRef<T | null>(null)
+  const source = fresh && fresh.id === selected ? fresh : rows.find(r => r.id === selected) ?? null
+  const isNew = !!fresh && fresh.id === selected
+  useEffect(() => { setDraft(source ? { ...source } : null); base.current = source; setNote(null) }, [selected]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (selected && !source) setSelected(rows[0]?.id ?? null) }, [selected, source, rows])
+  useEffect(() => {
+    if (!source || !draft || draft.id !== source.id || source === base.current) return
+    const next = follow(draft, base.current, source)
+    if (next) { setDraft({ ...next }); base.current = next }
+  }, [source]) // eslint-disable-line react-hooks/exhaustive-deps
+  const select = (id: string) => { setFresh(null); setSelected(id) }
+  const create = (row: T) => { setFresh(row); setSelected(row.id); setDraft({ ...row }); base.current = row }
+  const saved = () => setFresh(null)
+  const dirty = isDirty(draft, source, isNew)
+  return { selected, select, create, draft, setDraft, isNew, source, saved, note, setNote, dirty }
+}
+
+/* ---------- 模型服务 ---------- */
+
+/** `usable`: a key bound to the current address. `stored`: any key this device keeps for the provider. */
+type KeyInfo = { usable: boolean; stored: boolean }
+type KeyState = { providerId: string; origin: string | null; info: KeyInfo }
+
+/** Unsaved API Key input isolated to the provider and origin visible when it was entered. */
+export type ProviderKeyDraft = { providerId: string; origin: string | null; value: string }
+
+/** Returns the verified origin of a valid provider address, or null when the address is empty or invalid. */
+export function providerKeyOrigin(baseUrl: string): string | null {
+  return checkAddress(baseUrl) ? null : originOf(baseUrl)
+}
+
+/**
+ * Evaluates whether an unsaved API Key input still belongs to the visible provider and origin.
+ * Only new providers may hold an unsaved Key before the address has a verified origin; existing
+ * providers require a non-null origin matching the effective target origin (draft origin when
+ * saving dirty edits, or both draft and saved origins when clean).
+ */
+export function resolveProviderKeyDraft(
+  keyDraft: ProviderKeyDraft | null,
+  ctx: { providerId: string | null; draftOrigin: string | null; savedOrigin: string | null; isNew: boolean; dirty: boolean },
+): { value: string; mismatch: boolean } {
+  if (!keyDraft || !ctx.providerId || keyDraft.providerId !== ctx.providerId) return { value: '', mismatch: false }
+  if (ctx.isNew) return { value: keyDraft.value, mismatch: false }
+  const targetOrigin = ctx.dirty ? ctx.draftOrigin : (ctx.draftOrigin && ctx.draftOrigin === ctx.savedOrigin ? ctx.savedOrigin : null)
+  if (!keyDraft.origin || !targetOrigin || keyDraft.origin !== targetOrigin) {
+    return { value: '', mismatch: true }
+  }
+  return { value: keyDraft.value, mismatch: false }
+}
+
+const KEY_ORIGIN_CHANGED_NOTE = '服务地址已变更，已清空尚未保存的 API Key，请重新填写。'
+
+async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
+  const usable = await engine.hasKey(providerId).catch(() => false)
+  if (usable) return { usable, stored: true }
+  const stored = await Promise.resolve(engine.hasStoredKey?.(providerId) ?? false).catch(() => false)
+  return { usable, stored }
+}
+
+function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine; syncAt?: number }) {
+  const providers = useMemo(() => live(state.providers), [state.providers])
+  const d = useDraft<Provider>(providers)
+  const [keyDraft, setKeyDraft] = useState<ProviderKeyDraft | null>(null)
+  const [keyState, setKeyState] = useState<KeyState | null>(null)
+  const [modelInput, setModelInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const listId = useId()
+  const keyReadSeq = useRef(0)
+  const mountedRef = useRef(true)
+
+  const draft = d.draft
+  const savedBaseUrl = d.source && !d.isNew ? d.source.baseUrl : null
+  const savedOrigin = savedBaseUrl ? providerKeyOrigin(savedBaseUrl) : null
+  const addressProblem = draft ? checkAddress(draft.baseUrl) : null
+  const draftOrigin = draft ? providerKeyOrigin(draft.baseUrl) : null
+  const dirty = d.dirty
+  const keyInputDisabled = !d.isNew && !draftOrigin
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      keyReadSeq.current++
+    }
+  }, [])
+
+  async function refreshKeyInfo(providerId: string, origin: string | null): Promise<KeyInfo> {
+    const seq = ++keyReadSeq.current
+    const info = await readKey(engine, providerId)
+    if (mountedRef.current && seq === keyReadSeq.current) {
+      setKeyState({ providerId, origin, info })
+    }
+    return info
+  }
+
+  // Reset transient inputs only when switching providers or creating a new one;
+  // same-origin background updates keep unsaved Key, model input and draft edits intact.
+  useEffect(() => {
+    setKeyDraft(null)
+    setModelInput('')
+    setKeyState(null)
+  }, [d.selected, d.isNew])
+
+  // Refresh key status when selection, saved baseUrl, local keyRevision or sync completion changes.
+  // Stale out-of-order reads are ignored via keyReadSeq.
+  useEffect(() => {
+    if (!d.selected || d.isNew) {
+      keyReadSeq.current++
+      return
+    }
+    void refreshKeyInfo(d.selected, savedOrigin)
+    return () => { keyReadSeq.current++ }
+  }, [d.selected, d.isNew, savedBaseUrl, state.keyRevision, syncAt, engine]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { value: key, mismatch: keyOriginMismatch } = resolveProviderKeyDraft(keyDraft, {
+    providerId: draft?.id ?? null,
+    draftOrigin,
+    savedOrigin,
+    isNew: d.isNew,
+    dirty,
+  })
+
+  useEffect(() => {
+    if (!keyOriginMismatch) return
+    const hadValue = !!keyDraft?.value.trim()
+    setKeyDraft(null)
+    if (hadValue) d.setNote({ kind: 'error', text: KEY_ORIGIN_CHANGED_NOTE })
+  }, [keyOriginMismatch, keyDraft]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Only a key bound to the current origin is usable; a stale one can be removed but is never sent.
+  const keyInfo = keyState && !d.isNew && keyState.providerId === d.selected && keyState.origin === savedOrigin ? keyState.info : null
+  const hasKey = keyInfo ? keyInfo.usable : null
+  const staleKey = !!keyInfo && !keyInfo.usable && keyInfo.stored
+  const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
+  const users = draft ? live(state.assistants).filter(a => a.providerId === draft.id) : []
+
+  function update(patch: Partial<Provider>) { if (draft) d.setDraft({ ...draft, ...patch }) }
+  function updateKey(value: string) {
+    if (!draft) return
+    if (!value) { setKeyDraft(null); return }
+    const origin = providerKeyOrigin(draft.baseUrl)
+    if (!d.isNew && !origin) {
+      setKeyDraft(null)
+      return
+    }
+    setKeyDraft({ providerId: draft.id, origin, value })
+  }
+  function currentProviderOrigin(providerId: string): string | null {
+    const liveProvider = engine.getSnapshot().providers.find(p => p.id === providerId && !p.deleted)
+    return liveProvider ? providerKeyOrigin(liveProvider.baseUrl) : null
+  }
+  function rejectStaleKeyDraft() {
+    setKeyDraft(null)
+    d.setNote({ kind: 'error', text: KEY_ORIGIN_CHANGED_NOTE })
+  }
+  function addModel(name: string) {
+    const value = name.trim()
+    if (!draft || !value || draft.models.includes(value)) return
+    update({ models: [...draft.models, value] })
+    setModelInput('')
+  }
+
+  async function save() {
+    if (!draft) return
+    if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
+    if (addressProblem) return d.setNote({ kind: 'error', text: addressProblem })
+    const nextBaseUrl = draft.baseUrl.trim()
+    const nextOrigin = providerKeyOrigin(nextBaseUrl)
+    const liveOrigin = d.isNew ? null : currentProviderOrigin(draft.id)
+    const resolvedKey = resolveProviderKeyDraft(keyDraft, {
+      providerId: draft.id,
+      draftOrigin: nextOrigin,
+      savedOrigin: liveOrigin,
+      isNew: d.isNew,
+      dirty,
+    })
+    if (resolvedKey.mismatch) {
+      if (keyDraft?.value.trim()) {
+        rejectStaleKeyDraft()
+        return
+      }
+      setKeyDraft(null)
+    }
+    const trimmedKey = resolvedKey.value.trim()
+    if (!d.isNew && !dirty && !trimmedKey) return
+    setBusy(true)
+    try {
+      if (d.isNew || dirty) {
+        engine.saveProvider({ ...draft, name: draft.name.trim(), baseUrl: nextBaseUrl })
+      }
+      if (trimmedKey) await engine.setKey(draft.id, trimmedKey)
+      d.saved(); setKeyDraft(null)
+      const info = await refreshKeyInfo(draft.id, nextOrigin)
+      d.setNote({ kind: 'ok', text: info.usable ? '已保存' : '已保存。还没有可用的 API Key，请填写后再使用。' })
+    } catch (e) {
+      d.setNote({ kind: 'error', text: message(e) })
+    } finally { setBusy(false) }
+  }
+
+  async function clearKey() {
+    if (!draft || !confirm('清除这台设备保存的 API Key？云端加密保存的 Key 不会删除；填写了同步密码时，下次同步会从云端取回。')) return
+    setBusy(true)
+    try {
+      await engine.setKey(draft.id, '')
+      setKeyDraft(null)
+      await refreshKeyInfo(draft.id, currentProviderOrigin(draft.id))
+      d.setNote({ kind: 'ok', text: '已清除本机的 API Key' })
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+  }
+
+  async function saveKey() {
+    if (!draft || d.isNew) return
+    const liveOrigin = currentProviderOrigin(draft.id)
+    const resolvedKey = resolveProviderKeyDraft(keyDraft, {
+      providerId: draft.id,
+      draftOrigin,
+      savedOrigin: liveOrigin,
+      isNew: false,
+      dirty: false,
+    })
+    if (resolvedKey.mismatch) {
+      if (keyDraft?.value.trim()) rejectStaleKeyDraft()
+      else setKeyDraft(null)
+      return
+    }
+    const trimmed = resolvedKey.value.trim()
+    if (!trimmed || !liveOrigin || dirty) return
+    setBusy(true)
+    try {
+      await engine.setKey(draft.id, trimmed)
+      setKeyDraft(null)
+      await refreshKeyInfo(draft.id, liveOrigin)
+      d.setNote({ kind: 'ok', text: 'API Key 已保存在本机' })
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+  }
+
+  async function fetchModels() {
+    if (!draft) return
+    setBusy(true)
+    try {
+      const models = await engine.fetchModels(draft.id)
+      const merged = [...draft.models, ...models.filter(m => !draft.models.includes(m))]
+      update({ models: merged })
+      d.setNote({ kind: 'ok', text: merged.length > models.length ? `拉取到 ${models.length} 个模型。手动添加的模型保存后保留` : `拉取到 ${models.length} 个模型` })
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+  }
+
+  function remove() {
+    if (!draft || d.isNew) { d.select(providers[0]?.id ?? ''); return }
+    const extra = users.length ? `，${users.length} 个助手正在使用它` : ''
+    if (!confirm(`删除服务商「${draft.name}」${extra}？`)) return
+    engine.saveProvider({ ...draft, ...d.source, deleted: true })
+  }
+
+  return (
+    <Layout items={providers} selected={d.selected} onSelect={d.select} addLabel="添加服务商" empty="还没有模型服务商。添加一个 OpenAI 兼容的服务，填写地址和 API Key。"
+      onAdd={() => d.create({ id: uid(), updated: 0, name: '新服务商', baseUrl: 'https://', models: [] })}>
+      {draft && (
+        <div className="sp-form">
+          <Field label="名称"><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
+          <Field label="接口地址" hint={addressProblem ?? (originChanged ? '地址的域名或端口已变更，保存后需要重新填写 API Key。' : '例如 https://api.example.com/v1')}>
+            <input value={draft.baseUrl} inputMode="url" spellCheck={false} aria-invalid={!!addressProblem} onChange={e => update({ baseUrl: e.target.value })} />
+          </Field>
+          <Field label="API Key" hint={d.isNew ? '保存服务商时一并保存。Key 只保存在本机的安全存储中。' : keyInputDisabled ? '请先填写有效的接口地址，再填写 API Key。' : hasKey === null ? '正在检查…' : hasKey ? '已保存在本机。填写新的 Key 可替换。' : staleKey ? '本机保存的 Key 属于原来的服务地址，不会发往当前地址。请填写新的 Key；如需改用云端同步的 Key，点「清除 Key」后再同步一次。' : '未设置，或地址变更后需要重新填写。'}>
+            <div className="sp-row">
+              <input type="password" autoComplete="off" spellCheck={false} disabled={busy || keyInputDisabled} placeholder={keyInputDisabled ? '请先填写有效的接口地址' : hasKey ? '••••••••（已保存）' : '粘贴 API Key'} value={key} onChange={e => updateKey(e.target.value)} />
+              {!d.isNew && <button className="sp-btn" disabled={busy || !key.trim() || dirty || keyInputDisabled} title={keyInputDisabled ? '请先填写有效的接口地址' : dirty ? '请先保存服务商' : undefined} onClick={saveKey}>保存 Key</button>}
+              {!d.isNew && (hasKey || staleKey) && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
+            </div>
+          </Field>
+          <Field label="模型" hint={d.isNew || dirty ? '保存后可从服务商拉取模型列表，也可以手动填写模型名。' : '从服务商拉取，或手动填写模型名。'}>
+            <div className="sp-chips">
+              {draft.models.map(m => (
+                <span key={m} className="sp-chip">{m}<button aria-label={`移除 ${m}`} onClick={() => update({ models: draft.models.filter(x => x !== m) })}>×</button></span>
+              ))}
+              {!draft.models.length && <span className="sp-muted">暂无模型</span>}
+            </div>
+            <div className="sp-row">
+              <input placeholder="手动填写模型名，回车添加" value={modelInput} list={listId} onChange={e => setModelInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addModel(modelInput) } }} />
+              <button className="sp-btn" disabled={!modelInput.trim()} onClick={() => addModel(modelInput)}>添加</button>
+              <button className="sp-btn" disabled={busy || d.isNew || dirty} onClick={fetchModels}>拉取模型</button>
+            </div>
+          </Field>
+          <Feedback note={d.note} />
+          <footer className="sp-actions">
+            <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
+            <button className="sp-btn is-primary" disabled={busy || !dirty && !key.trim()} onClick={save}>保存</button>
+          </footer>
+        </div>
+      )}
+    </Layout>
+  )
+}
+
+/* ---------- 助手 ---------- */
+
+function optionalNumber(value: string): number | undefined {
+  if (!value.trim()) return undefined
+  const n = Number(value)
+  return Number.isFinite(n) ? n : undefined
+}
+
+function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
+  const assistants = useMemo(() => live(state.assistants), [state.assistants])
+  const providers = useMemo(() => live(state.providers), [state.providers])
+  const presets = useMemo(() => live(state.presets), [state.presets])
+  const d = useDraft<Assistant>(assistants)
+  const listId = useId()
+  const draft = d.draft
+  const provider = providers.find(p => p.id === draft?.providerId)
+  const dirty = d.dirty
+
+  function update(patch: Partial<Assistant>) { if (draft) d.setDraft({ ...draft, ...patch }) }
+
+  function blank(): Assistant {
+    const p = providers[0]
+    return { id: uid(), updated: 0, name: '新助手', system: '', providerId: p?.id ?? '', model: p?.models[0] ?? '', mode: 'chat', presetId: presets[0]?.id ?? '' }
+  }
+
+  function save(choose: boolean) {
+    if (!draft) return
+    if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
+    if (!draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
+    if (!draft.model.trim()) return d.setNote({ kind: 'error', text: '请选择或填写模型' })
+    if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '涩涩模式需要选择预设' })
+    try {
+      engine.saveAssistant({ ...draft, name: draft.name.trim(), model: draft.model.trim() })
+      d.saved()
+      if (choose) engine.chooseAssistant(draft.id)
+      d.setNote({ kind: 'ok', text: choose ? '已保存并切换到该助手' : '已保存' })
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) }
+  }
+
+  function remove() {
+    if (!draft || d.isNew) { d.select(assistants[0]?.id ?? ''); return }
+    if (assistants.length <= 1) return d.setNote({ kind: 'error', text: '至少保留一个助手' })
+    if (!confirm(`删除助手「${draft.name}」？它的话题也将无法从列表打开。`)) return
+    engine.saveAssistant({ ...draft, ...d.source, deleted: true })
+  }
+
+  return (
+    <Layout items={assistants} selected={d.selected} onSelect={d.select} addLabel="添加助手" empty="还没有助手。" onAdd={() => d.create(blank())}
+      badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">涩涩</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
+      {draft && (
+        <div className="sp-form">
+          <Field label="名称"><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
+          <Field label="模式" hint={draft.mode === 'gemini' ? '涩涩模式让模型通过工具读写正文，按预设中的模板和工具说明工作。' : '普通的多轮对话。'}>
+            <div className="sp-seg" role="radiogroup">
+              {(Object.keys(modeNames) as Mode[]).map(m => (
+                <button key={m} role="radio" aria-checked={draft.mode === m} className={draft.mode === m ? 'is-on' : ''} onClick={() => update({ mode: m })}>{modeNames[m]}</button>
+              ))}
+            </div>
+          </Field>
+          <div className="sp-grid">
+            <Field label="服务商" hint={!providers.length ? '请先在「模型服务」中添加服务商' : undefined}>
+              <select value={draft.providerId} onChange={e => { const p = providers.find(x => x.id === e.target.value); update({ providerId: e.target.value, model: p?.models.includes(draft.model) ? draft.model : p?.models[0] ?? draft.model }) }}>
+                {!provider && <option value={draft.providerId}>{draft.providerId ? '（已删除的服务商）' : '请选择'}</option>}
+                {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </Field>
+            <Field label="模型" hint="可从列表选择，也可以直接输入">
+              <input value={draft.model} list={listId} spellCheck={false} onChange={e => update({ model: e.target.value })} />
+              <datalist id={listId}>{provider?.models.map(m => <option key={m} value={m} />)}</datalist>
+            </Field>
+          </div>
+          {draft.mode === 'gemini' && (
+            <Field label="涩涩预设" hint={!presets.length ? '请先在「涩涩预设」中添加预设' : undefined}>
+              <select value={draft.presetId} onChange={e => update({ presetId: e.target.value })}>
+                {!presets.some(p => p.id === draft.presetId) && <option value={draft.presetId}>{draft.presetId ? '（已删除的预设）' : '请选择'}</option>}
+                {presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </Field>
+          )}
+          <Field label="系统提示词"><textarea rows={5} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" /></Field>
+          <div className="sp-grid">
+            <Field label="温度" hint="留空使用服务商默认值">
+              <input type="number" step="0.1" min="0" max="2" value={draft.temperature ?? ''} onChange={e => update({ temperature: optionalNumber(e.target.value) })} />
+            </Field>
+            <Field label="最大输出 tokens" hint="留空使用服务商默认值">
+              <input type="number" step="1" min="1" value={draft.maxTokens ?? ''} onChange={e => update({ maxTokens: optionalNumber(e.target.value) })} />
+            </Field>
+          </div>
+          <Feedback note={d.note} />
+          <footer className="sp-actions">
+            <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
+            {!d.isNew && <button className="sp-btn" onClick={() => d.create({ ...draft, id: uid(), updated: 0, name: `${draft.name} 副本` })}>复制</button>}
+            <button className="sp-btn" disabled={!dirty && draft.id === state.assistantId} onClick={() => save(true)}>保存并使用</button>
+            <button className="sp-btn is-primary" disabled={!dirty} onClick={() => save(false)}>保存</button>
+          </footer>
+        </div>
+      )}
+    </Layout>
+  )
+}
+
+/* ---------- 涩涩预设 ---------- */
+
+type PresetText = Exclude<keyof Preset, keyof Row | 'name'>
+const presetFields: { key: PresetText; label: string; hint: string; rows: number }[] = [
+  { key: 'system', label: '系统提示词', hint: '涩涩模式下发送给模型的系统提示词。', rows: 6 },
+  { key: 'instruction', label: '指令', hint: '每轮附加给模型的工作指令。', rows: 5 },
+  { key: 'template', label: '消息模板', hint: '组装发送内容的模板。', rows: 5 },
+  { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3 },
+  { key: 'writeDescription', label: '写入工具说明', hint: '告诉模型写入正文的工具做什么、何时调用。', rows: 3 },
+  { key: 'textDescription', label: '正文参数说明', hint: '写入工具中正文参数的说明。', rows: 3 },
+  { key: 'expected', label: '期望输出', hint: '描述模型应当返回的结果。', rows: 3 },
+]
+
+function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
+  const presets = useMemo(() => live(state.presets), [state.presets])
+  const d = useDraft<Preset>(presets)
+  const draft = d.draft
+  const dirty = d.dirty
+  const users = draft ? live(state.assistants).filter(a => a.mode === 'gemini' && a.presetId === draft.id) : []
+
+  function update(patch: Partial<Preset>) { if (draft) d.setDraft({ ...draft, ...patch }) }
+  function fresh(name: string): Preset { return { ...defaultPreset(), id: uid(), updated: 0, name, deleted: undefined } }
+
+  function save() {
+    if (!draft) return
+    if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
+    try {
+      engine.savePreset({ ...draft, name: draft.name.trim() })
+      d.saved(); d.setNote({ kind: 'ok', text: '已保存' })
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) }
+  }
+
+  function restore() {
+    if (!draft || !confirm('把这个预设的所有字段恢复为默认内容？名称保持不变，保存后生效。')) return
+    const base = defaultPreset()
+    const patch: Partial<Preset> = {}
+    for (const f of presetFields) patch[f.key] = base[f.key]
+    update(patch)
+    d.setNote({ kind: 'ok', text: '已填入默认内容，保存后生效' })
+  }
+
+  function remove() {
+    if (!draft || d.isNew) { d.select(presets[0]?.id ?? ''); return }
+    const extra = users.length ? `，${users.length} 个使用涩涩模式的助手正在使用它` : ''
+    if (!confirm(`删除预设「${draft.name}」${extra}？`)) return
+    engine.savePreset({ ...draft, ...d.source, deleted: true })
+  }
+
+  return (
+    <Layout items={presets} selected={d.selected} onSelect={d.select} addLabel="添加预设" empty="还没有涩涩预设。添加后可为使用涩涩模式的助手选用。" onAdd={() => d.create(fresh('新预设'))}>
+      {draft && (
+        <div className="sp-form">
+          <Field label="名称" hint={users.length ? `${users.length} 个助手正在使用` : undefined}><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
+          {presetFields.map(f => (
+            <Field key={f.key} label={f.label} hint={<>{f.hint} <code>{f.key}</code></>}>
+              <textarea rows={f.rows} spellCheck={false} value={draft[f.key]} onChange={e => update({ [f.key]: e.target.value } as Partial<Preset>)} />
+            </Field>
+          ))}
+          <Feedback note={d.note} />
+          <footer className="sp-actions">
+            <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
+            <button className="sp-btn" onClick={restore}>恢复默认</button>
+            {!d.isNew && <button className="sp-btn" onClick={() => d.create({ ...draft, id: uid(), updated: 0, name: `${draft.name} 副本` })}>复制</button>}
+            <button className="sp-btn is-primary" disabled={!dirty} onClick={save}>保存</button>
+          </footer>
+        </div>
+      )}
+    </Layout>
+  )
+}
+
+/* ---------- 同步 ---------- */
+
+const statusText: Record<SyncStatus['state'], string> = { off: '未设置', syncing: '正在同步…', ok: '已同步', error: '同步失败' }
+
+function Sync({ sync, status, providers, onModels }: { sync: SyncController; status: SyncStatus; providers: Provider[]; onModels: () => void }) {
+  // The form waits for a readable load: an unreadable or empty placeholder must never be submitted as turning sync off.
+  const [form, setForm] = useState<SyncSettings | null>(null)
+  const [readError, setReadError] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [saved, setSaved] = useState<SyncSettings>(sync.getSettings())
+  const [password, setPassword] = useState('')
+  const [passphrase, setPassphrase] = useState('')
+  const [clearPassphrase, setClearPassphrase] = useState(false)
+  const [clearPassword, setClearPassword] = useState(false)
+  const [stored, setStored] = useState<SyncCredentials>({ password: false, passphrase: false })
+  // `scope` is the saved directory and user name the status was read for; see the effect below.
+  const [keyRead, setKeyRead] = useState<{ scope: string; status: KeySyncStatus | null } | null>(null)
+  const [note, setNote] = useState<Note>(null)
+  const [saving, setSaving] = useState(false)
+  const aliveRef = useRef(true)
+  const loadSeqRef = useRef(0)
+  const loadingRef = useRef(false)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      loadSeqRef.current++
+      loadingRef.current = false
+    }
+  }, [])
+
+  async function loadForm(manualRetry = false) {
+    if (sync.disabled) return
+    const seq = ++loadSeqRef.current
+    loadingRef.current = true
+    if (manualRetry) setRetrying(true)
+    try {
+      await sync.ready()
+      if (!aliveRef.current || seq !== loadSeqRef.current) return
+      if (sync.getLoadState() === 'read_error') {
+        setForm(null)
+        setReadError(true)
+        setSaved(sync.getSettings())
+        setStored({ password: false, passphrase: false })
+        if (manualRetry) setNote({ kind: 'error', text: '重试读取失败，仍无法读取同步设置，本机密码已保留。' })
+        return
+      }
+      const credentials = await sync.credentials().catch((): SyncCredentials => ({ password: false, passphrase: false }))
+      if (!aliveRef.current || seq !== loadSeqRef.current) return
+      if (sync.getLoadState() === 'read_error') {
+        setForm(null)
+        setReadError(true)
+        setSaved(sync.getSettings())
+        setStored({ password: false, passphrase: false })
+        if (manualRetry) setNote({ kind: 'error', text: '重试读取失败，仍无法读取同步设置，本机密码已保留。' })
+        return
+      }
+      const next = sync.getSettings()
+      setReadError(false)
+      setNote(null)
+      setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
+      setForm(next); setSaved(next); setStored(credentials)
+    } finally {
+      if (seq === loadSeqRef.current) {
+        loadingRef.current = false
+        if (aliveRef.current) setRetrying(false)
+      }
+    }
+  }
+
+  async function reload() {
+    const credentials = await sync.credentials().catch((): SyncCredentials => ({ password: false, passphrase: false }))
+    if (!aliveRef.current) return credentials
+    setSaved(sync.getSettings())
+    setStored(credentials)
+    return credentials
+  }
+
+  useEffect(() => {
+    if (sync.disabled) return
+    setForm(null)
+    setReadError(false)
+    setRetrying(false)
+    setNote(null)
+    void loadForm(false)
+    return () => {
+      loadSeqRef.current++
+      loadingRef.current = false
+    }
+  }, [sync])
+
+  // If a background read (e.g. sync or credentials check) recovers while the read-error view is open,
+  // replace the blocked view with the real saved settings automatically.
+  useEffect(() => {
+    if (sync.disabled || !readError || loadingRef.current) return
+    if (sync.getLoadState() === 'read_error') return
+    void loadForm(false)
+  }, [sync, readError, status.state, status.error])
+
+  // The key status belongs to the saved directory and user name. Saving another directory on the same
+  // origin and account may leave status.state and status.at unchanged, so the saved settings are
+  // dependencies too; a read started for the previous directory is dropped and never shown.
+  const loaded = !!form && !readError
+  const keyScope = `${saved.url}\n${saved.username}`
+  useEffect(() => {
+    if (sync.disabled || !loaded || status.state === 'syncing') return
+    let alive = true
+    sync.keyStatus().then(s => { if (alive) setKeyRead({ scope: keyScope, status: s }) }, () => {})
+    return () => { alive = false }
+  }, [sync, loaded, status.state, status.at, keyScope])
+  const keyStatus = keyRead?.scope === keyScope ? keyRead.status : null
+
+  if (sync.disabled) return <p className="sp-empty">演示模式不支持同步。</p>
+  if (readError) {
+    return (
+      <div className="sp-form is-wide">
+        <div className={`sp-status is-${status.state}`}>
+          <span className="sp-dot" />
+          <strong>{statusText[status.state]}</strong>
+          {status.waiting && <span>· 等待当前回复生成完毕</span>}
+          {status.at && status.state !== 'syncing' && <span>· {new Date(status.at).toLocaleString('zh-CN', { hour12: false })}</span>}
+          {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
+        </div>
+        <p className="sp-note is-error" role="status">
+          {note?.kind === 'error' ? note.text : '未能读取同步设置，本机密码已保留。读取成功前不能修改或保存，请重试读取。'}
+        </p>
+        <footer className="sp-actions">
+          <button className="sp-btn is-primary" disabled={retrying} onClick={() => void loadForm(true)}>
+            {retrying ? '正在重试…' : '重试读取'}
+          </button>
+        </footer>
+      </div>
+    )
+  }
+  if (!form) return <p className="sp-empty">正在读取同步设置…</p>
+
+  const keyState = keyStatus?.state ?? 'idle'
+  const conflicted = keyState === 'conflict' ? providerNames(keyStatus?.conflicts, providers) : []
+  // Providers deleted since the last key sync are left out; their keys no longer matter.
+  const mismatched = keyState === 'ok' || keyState === 'conflict' ? providerNames(keyStatus?.skippedOriginMismatch, providers) : []
+  // With skipped providers, the plain success text would claim every key was synced.
+  const keyNote = [
+    keyState === 'ok' && mismatched.length ? '' : keyNotes[keyState],
+    conflicted.length ? `涉及的服务商：${conflicted.join('、')}。` : '',
+    mismatched.length ? mismatchNote(mismatched) : '',
+  ].join('')
+  const keyWarn = keyState !== 'ok' || mismatched.length > 0
+  const problem = form.url.trim() ? checkAddress(form.url) : null
+  const savedTarget = syncTarget(saved)
+  const target = problem ? null : syncTarget(form)
+  const anyStored = stored.password || stored.passphrase || !!stored.legacyPassword || !!stored.legacyPassphrase
+  const storedPassword = stored.password || !!stored.legacyPassword
+  const storedPassphrase = stored.passphrase || !!stored.legacyPassphrase
+  const legacyNames = [stored.legacyPassword && 'WebDAV 密码', stored.legacyPassphrase && '同步密码'].filter(Boolean).join('和')
+  // Secrets are bound to the WebDAV origin and user name; see syncTarget in src/app/sync.ts.
+  const closing = !!savedTarget && !form.url.trim()
+  const moved = !!savedTarget && !!form.url.trim() && target !== savedTarget
+  const keep = !closing && !moved
+  const urlHint = problem
+    ?? (closing && anyStored ? '留空保存会关闭同步，并清除本机保存的 WebDAV 密码和同步密码。'
+      : moved && anyStored ? '域名、端口或用户名已变更。保存时会清除本机为原地址保存的 WebDAV 密码和同步密码，请重新填写。'
+        : '例如 https://dav.example.com/sprig/ ，只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。')
+
+  async function save(thenSync: boolean) {
+    if (!form || readError || sync.getLoadState() === 'read_error') return
+    if (problem) return setNote({ kind: 'error', text: problem })
+    setSaving(true)
+    const hadPassphrase = storedPassphrase
+    try {
+      await sync.save(form, clearPassword ? null : password || undefined, clearPassphrase ? null : passphrase || undefined)
+      setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
+      const next = sync.getSettings()
+      setForm(next)
+      const credentials = await reload()
+      if (!next.url) setNote({ kind: 'ok', text: anyStored ? '已关闭同步，并清除了本机保存的 WebDAV 密码和同步密码' : '已关闭同步' })
+      else {
+        const parts = ['已保存']
+        if (credentials.legacyPassword) parts.push('旧版本保存的 WebDAV 密码仍未确认，同步前请重新填写或清除')
+        else if (!credentials.password) parts.push('没有保存 WebDAV 密码，服务器需要密码时同步会失败')
+        if (moved && hadPassphrase && !credentials.passphrase) parts.push('同步密码已清除，需要同步 API Key 时请重新填写')
+        setNote({ kind: 'ok', text: parts.length > 1 ? `${parts.join('。')}。` : parts[0] })
+      }
+      if (thenSync && next.url) void sync.sync(true)
+    } catch (e) {
+      if (sync.getLoadState() === 'read_error') {
+        setForm(null)
+        setReadError(true)
+        setStored({ password: false, passphrase: false })
+        setNote({ kind: 'error', text: message(e) })
+      } else {
+        setNote({ kind: 'error', text: message(e) })
+        await reload()
+      }
+    } finally { setSaving(false) }
+  }
+
+  return (
+    <div className="sp-form is-wide">
+      <div className={`sp-status is-${status.state}`}>
+        <span className="sp-dot" />
+        <strong>{statusText[status.state]}</strong>
+        {status.waiting && <span>· 等待当前回复生成完毕</span>}
+        {status.at && status.state !== 'syncing' && <span>· {new Date(status.at).toLocaleString('zh-CN', { hour12: false })}</span>}
+        {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
+      </div>
+      {keyNote && <p className={`sp-note is-${keyWarn ? 'error' : 'ok'}`} role="status">{keyNote}</p>}
+      {mismatched.length > 0 && <div className="sp-row"><button className="sp-btn" onClick={onModels}>打开「模型服务」</button></div>}
+      {legacyNames && keep && <p className="sp-note is-error" role="status">本机的{legacyNames}由旧版本保存，没有记录所属的服务器，为避免发往其他服务器暂不使用。请重新填写，或勾选「清除」后保存。</p>}
+      <Field label="WebDAV 地址" hint={urlHint}>
+        <input value={form.url} inputMode="url" spellCheck={false} aria-invalid={!!problem} onChange={e => setForm({ ...form, url: e.target.value })} />
+      </Field>
+      <div className="sp-grid">
+        <Field label="用户名"><input value={form.username} autoComplete="off" onChange={e => setForm({ ...form, username: e.target.value })} /></Field>
+        <Field label="密码" hint="只保存在本机的安全存储中，只用于这个地址和用户名">
+          <div className="sp-row">
+            <input type="password" autoComplete="off" disabled={clearPassword || !form.url.trim()} placeholder={keep && stored.legacyPassword ? '旧版本保存的密码暂不使用，请重新填写' : keep && stored.password ? '已保存，留空不修改' : moved && storedPassword ? '请重新填写' : ''} value={password} onChange={e => setPassword(e.target.value)} />
+            {keep && storedPassword && <label className="sp-check"><input type="checkbox" checked={clearPassword} onChange={e => setClearPassword(e.target.checked)} />清除</label>}
+          </div>
+        </Field>
+      </div>
+      <Field label="同步密码（可选）" hint="只用于加密同步的 API Key，与 WebDAV 密码无关，其他数据不加密。各设备填写相同的同步密码；未填写或填错时，其他数据照常同步，API Key 不同步。">
+        <div className="sp-row">
+          <input type="password" autoComplete="off" disabled={clearPassphrase || !form.url.trim()} placeholder={keep && stored.legacyPassphrase ? '旧版本保存的同步密码暂不使用，请重新填写' : keep && stored.passphrase ? '已保存，留空不修改' : moved && storedPassphrase ? '请重新填写，留空则不同步 API Key' : '不加密'} value={passphrase} onChange={e => setPassphrase(e.target.value)} />
+          {keep && storedPassphrase && <label className="sp-check"><input type="checkbox" checked={clearPassphrase} onChange={e => setClearPassphrase(e.target.checked)} />清除</label>}
+        </div>
+      </Field>
+      <label className="sp-switch">
+        <input type="checkbox" checked={form.auto} onChange={e => setForm({ ...form, auto: e.target.checked })} />
+        <span><strong>自动同步</strong><br /><small>启动、回到前台、回复生成完毕，以及修改设置、话题、消息、分支或 API Key 后自动同步。同步失败后暂停 1 分钟。</small></span>
+      </label>
+      <div className="sp-info">
+        <p>同步内容：模型服务商、助手、涩涩预设、话题和消息。界面风格、主题和同步设置只保存在本机。</p>
+        <p>API Key 不随普通数据同步。未设置同步密码时同步会跳过 API Key，需要在每台设备的「模型服务」中手动填写；服务商地址被修改后，也需要重新填写 Key。</p>
+      </div>
+      <Feedback note={note} />
+      <footer className="sp-actions">
+        <button className="sp-btn" disabled={saving} onClick={() => save(false)}>保存</button>
+        <button className="sp-btn is-primary" disabled={saving || status.state === 'syncing' || !form.url.trim()} onClick={() => save(true)}>保存并立即同步</button>
+      </footer>
+    </div>
+  )
+}
+
+/* ---------- 外观 ---------- */
+
+const themeNames: Record<Theme, string> = { light: '浅色', dark: '深色', system: '跟随系统' }
+
+function Appearance({ prefs }: { prefs: Prefs }) {
+  return (
+    <div className="sp-form is-wide">
+      <Field label="界面风格" hint="只影响这台设备">
+        <div className="sp-cards">
+          {(Object.keys(uiNames) as Ui[]).map(ui => (
+            <button key={ui} className={`sp-card is-${ui}${prefs.ui === ui ? ' is-on' : ''}`} aria-pressed={prefs.ui === ui} onClick={() => prefsStore.set({ ui })}>
+              <span className="sp-swatch" />
+              <strong>{uiNames[ui].name}</strong>
+              <small>{uiNames[ui].note}</small>
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field label="主题">
+        <div className="sp-seg" role="radiogroup">
+          {(Object.keys(themeNames) as Theme[]).map(t => (
+            <button key={t} role="radio" aria-checked={prefs.theme === t} className={prefs.theme === t ? 'is-on' : ''} onClick={() => prefsStore.set({ theme: t })}>{themeNames[t]}</button>
+          ))}
+        </div>
+      </Field>
+    </div>
+  )
+}
