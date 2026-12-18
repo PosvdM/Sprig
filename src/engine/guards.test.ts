@@ -41,14 +41,16 @@ const wait = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms))
 
 describe('starting with the stored library', () => {
   it('starts with defaults when nothing has been stored yet', async () => {
-    for (const library of [null, '', '  \n']) {
-      const m = mock({ library })
-      const engine = await createEngine(m.platform)
-      const s = engine.getSnapshot()
-      expect(s.providers).toHaveLength(1)
-      expect(s.assistants).toHaveLength(1)
-      expect(s.error).toBeUndefined()
-    }
+    const m = mock({ library: null })
+    const engine = await createEngine(m.platform)
+    const s = engine.getSnapshot()
+    expect(s.providers).toHaveLength(1)
+    expect(s.assistants).toHaveLength(1)
+    expect(s.error).toBeUndefined()
+    // The first save writes a complete library.
+    engine.renameTopic(s.topicId, '第一个话题')
+    await wait(10)
+    expect(Object.keys(JSON.parse(m.store.get('library')!)).sort()).toEqual(['assistants', 'messages', 'presets', 'providers', 'topics'])
   })
 
   it('loads valid older data, keeping unknown fields out and dropping malformed rows', async () => {
@@ -84,6 +86,8 @@ describe('starting with the stored library', () => {
   })
 
   it.each([
+    ['an empty string', ''],
+    ['a blank string', '  \n\t'],
     ['broken JSON', `{"messages":[{"text":"${STORED_TEXT}"`],
     ['a JSON array', JSON.stringify([{ text: STORED_TEXT }])],
     ['a JSON string', JSON.stringify(STORED_TEXT)],

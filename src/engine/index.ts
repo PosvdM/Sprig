@@ -54,9 +54,10 @@ export function traceComplete(trace: unknown): boolean {
 }
 
 /**
- * The stored library, or an empty one when none has been stored yet. A library that cannot be
- * read or parsed stops the start: an engine started empty would overwrite it on its first save.
- * The thrown message never contains the stored text or the underlying error.
+ * The stored library, or an empty one when none has been stored yet (`get` returns null). A
+ * library that cannot be read or parsed stops the start: an engine started empty would overwrite
+ * it on its first save. The library is only ever written as JSON, so a stored empty or blank
+ * string is invalid too. The thrown message never contains the stored text or the underlying error.
  */
 async function loadLibrary(platform: Platform): Promise<Library> {
   let raw: string | null
@@ -65,7 +66,7 @@ async function loadLibrary(platform: Platform): Promise<Library> {
   } catch {
     throw new Error(LIBRARY_UNREADABLE)
   }
-  if (raw === null || !raw.trim()) return normalize({})
+  if (raw === null) return normalize({})
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
