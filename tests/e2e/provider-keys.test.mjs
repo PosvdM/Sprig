@@ -46,6 +46,8 @@ const cors = {
 /** 内存 WebDAV：只实现同步用到的 GET 与带前置条件的 PUT。 */
 async function startDav() {
   const files = new Map()
+  /** 每次成功 PUT 的状态码。 */
+  const puts = []
   let seq = 0
   const server = await listen((req, res) => {
     const chunks = []
@@ -70,8 +72,10 @@ async function startDav() {
         }
         const etag = `"e${++seq}"`
         files.set(path, { body: Buffer.concat(chunks).toString('utf8'), etag })
-        // 覆盖时回复 200：浏览器平台的 guardedFetch 在 Chromium 中重建 204 响应会失败，与本用例无关。
-        res.writeHead(existing ? 200 : 201, { ...cors, ETag: etag })
+        // 覆盖时按常见 WebDAV 服务（如 Nextcloud）回复 204 No Content，新建时回复 201。
+        const status = existing ? 204 : 201
+        puts.push(status)
+        res.writeHead(status, { ...cors, ETag: etag })
         res.end()
         return
       }
@@ -79,7 +83,7 @@ async function startDav() {
       res.end()
     })
   })
-  return { ...server, files }
+  return { ...server, files, puts }
 }
 
 /** OpenAI 兼容的模型列表，记录每个请求携带的 Key。 */
@@ -241,6 +245,8 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await b.dialog.getByRole('button', { name: '拉取模型' }).click()
       await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
 
+      // 覆盖已有文件的 PUT 都收到了 204，且同步照常完成。
+      assert.ok(dav.puts.filter((s) => s === 204).length >= 2, JSON.stringify(dav.puts))
       assert.deepEqual(newApi.keys, [NEW_KEY])
       assert.deepEqual(oldApi.keys, [])
       for (const [path, file] of dav.files) if (path !== secretsPath) assert.ok(!file.body.includes('sk-fake'), path)

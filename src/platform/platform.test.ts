@@ -68,9 +68,36 @@ describe('guardedFetch', () => {
     expect(String(err)).not.toContain('sk-123')
   })
   it('流式响应原样返回', async () => {
-    const f = guardedFetch(async () => new Response('data: 1\n\n'))
+    const f = guardedFetch(async () => new Response('data: 1\n\n', { status: 201, headers: { ETag: '"e1"' } }))
     const res = await f('https://a.example/')
+    expect(res.status).toBe(201)
+    expect(res.headers.get('etag')).toBe('"e1"')
     expect(await res.text()).toBe('data: 1\n\n')
+  })
+  // Chromium 的 fetch 对 204、205 也给出一个空的 body 流；Node 的 Response 构造不出这种对象，这里补上 body 模拟。
+  function emptyBodyResponse(status: number, onCancel: () => void) {
+    const res = new Response(null, { status, statusText: 'No Content', headers: { ETag: '"e2"', 'X-Extra': 'kept' } })
+    Object.defineProperty(res, 'body', { value: new ReadableStream({ cancel: onCancel }) })
+    return res
+  }
+  it.each([204, 205])('%i 响应保留状态和响应头，没有内容', async (status) => {
+    let cancelled = false
+    const f = guardedFetch(async () => emptyBodyResponse(status, () => { cancelled = true }))
+    const res = await f('https://a.example/x', { method: 'PUT', body: '{}' })
+    expect(res.status).toBe(status)
+    expect(res.ok).toBe(true)
+    expect(res.statusText).toBe('No Content')
+    expect(res.headers.get('etag')).toBe('"e2"')
+    expect(res.headers.get('x-extra')).toBe('kept')
+    expect(res.body).toBeNull()
+    expect(await res.text()).toBe('')
+    expect(cancelled).toBe(true)
+  })
+  it('带空 body 的 3xx 仍然拒绝', async () => {
+    for (const status of [301, 304, 307]) {
+      const f = guardedFetch(async () => emptyBodyResponse(status, () => {}))
+      await expect(f('https://a.example/')).rejects.toThrow('重定向')
+    }
   })
 })
 

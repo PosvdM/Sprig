@@ -55,9 +55,20 @@ export function guardedFetch(
   }
 }
 
+/**
+ * 不带内容的成功状态码。Chromium 的 fetch 对它们也给出一个空的 body 流，
+ * 但 `new Response` 不允许为这些状态码传入 body。101 和 103 不会交给脚本，304 已按重定向拒绝。
+ */
+const NO_CONTENT = new Set([204, 205])
+
 /** 读取响应体出错时同样换成 `AbortError` 或笼统错误；底层实现取消时抛出的错误不一定带 `name`。 */
 function guardBody(res: Response, signal: AbortSignal | undefined): Response {
   if (!res.body) return res
+  if (NO_CONTENT.has(res.status)) {
+    // 状态码和响应头原样保留，空流不再读取。
+    void res.body.cancel().catch(() => {})
+    return new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers })
+  }
   const reader = res.body.getReader()
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
