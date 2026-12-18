@@ -374,4 +374,147 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
       await c.context.close()
     }
   })
+
+  it('读取同步设置失败时不显示空表单且禁止保存；重试读取、后台恢复与主动关闭和损坏重配均正常', async () => {
+    const dir = `${dav.base}/sprig-e2e-read-fault/`
+    const target = JSON.stringify([new URL(dir).origin, USER])
+    const boundPassword = JSON.stringify({ kind: 'sprig.sync-secret', target, value: DAV_PASSWORD })
+    const boundVault = JSON.stringify({ kind: 'sprig.sync-secret', target, value: VAULT })
+    const storedSettings = JSON.stringify({ url: dir, username: USER, auto: false })
+
+    // 改写开发服务器返回的 browser.ts 与 sync.ts：支持可控的 sync:settings 读失败、
+    // 持久检查内存秘密，以及在页面打开时触发真实的后台 SyncController 重读。
+    let patchedBrowser = false
+    let patchedSync = false
+    const dev = await openDevice(browser, vite.url, async (page) => {
+      await page.route(/\/src\/platform\/browser\.ts(\?|$)/, async (route) => {
+        const response = await route.fetch()
+        const source = await response.text()
+        const mapPattern = /const secrets = (\/\* @__PURE__ \*\/ )?new Map\(\)/
+        const getPattern = /async get\(name\) \{/
+        assert.match(source, mapPattern, 'browser.ts 的 secrets 定义变了，请更新测试')
+        assert.match(source, getPattern, 'browser.ts 的 get 定义变了，请更新测试')
+        patchedBrowser = true
+        const next = source
+          .replace(mapPattern, 'const secrets = new Map(globalThis.__sprigE2eSecrets ?? []); globalThis.__sprigE2eLiveSecrets = secrets')
+          .replace(getPattern, 'async get(name) { if (name === "sync:settings" && globalThis.__sprigE2eFailSyncRead) throw new Error("SQLITE_BUSY");')
+        await route.fulfill({ response, body: next })
+      })
+      await page.route(/\/src\/app\/sync\.ts(\?|$)/, async (route) => {
+        const response = await route.fetch()
+        const source = await response.text()
+        const ctorPattern = /this\.options = \{ \.\.\.defaults, \.\.\.options \}/
+        assert.match(source, ctorPattern, 'sync.ts 构造函数结构变了，请更新测试')
+        patchedSync = true
+        const next = source.replace(ctorPattern, 'this.options = { ...defaults, ...options }; globalThis.__sprigE2eSync = this')
+        await route.fulfill({ response, body: next })
+      })
+      await page.addInitScript(([settings, pw, vault]) => {
+        const mode = sessionStorage.getItem('sprig-e2e-read-mode')
+        if (!mode) return
+        globalThis.__sprigE2eSecrets = [['sync:password', pw], ['sync:passphrase', vault]]
+        if (mode === 'fail') {
+          localStorage.setItem('sprig:sync:settings', settings)
+          globalThis.__sprigE2eFailSyncRead = true
+        } else if (mode === 'corrupt') {
+          localStorage.setItem('sprig:sync:settings', '{corrupt')
+          globalThis.__sprigE2eFailSyncRead = false
+        }
+      }, [storedSettings, boundPassword, boundVault])
+    })
+
+    const readSecrets = () => dev.page.evaluate(() => Object.fromEntries(globalThis.__sprigE2eLiveSecrets.entries()))
+    const openSyncBlocked = async () => {
+      await dev.dialog.getByRole('tab', { name: '同步' }).click()
+      await dev.dialog.getByRole('button', { name: '重试读取' }).waitFor()
+    }
+
+    try {
+      assert.ok(patchedBrowser && patchedSync)
+
+      // 场景 1：读 sync:settings 持续失败 -> 打开同步页不渲染伪空表单和保存按钮；点重试仍失败也不清密码；
+      // 存储恢复后点「重试读取」以真实状态显示，点保存不丢密码，主动留空关闭才清除两个密码。
+      await dev.page.evaluate(() => { sessionStorage.setItem('sprig-e2e-read-mode', 'fail') })
+      await dev.reload()
+      await openSyncBlocked()
+      await dev.dialog.locator('.sp-status.is-error .sp-status-error', { hasText: '读取同步设置失败' }).waitFor()
+      await dev.dialog.locator('.sp-note.is-error', { hasText: '未能读取同步设置' }).waitFor()
+      assert.equal(await addressInput(dev.dialog).count(), 0)
+      assert.equal(await dev.dialog.getByRole('button', { name: '保存', exact: true }).count(), 0)
+      assert.equal(await dev.dialog.getByRole('button', { name: '保存并立即同步' }).count(), 0)
+
+      // 存储仍报错时点击「重试读取」：依然阻塞保存，且原设置与两个密码保持不动。
+      await dev.dialog.getByRole('button', { name: '重试读取' }).click()
+      await dev.dialog.locator('.sp-note.is-error', { hasText: '重试读取失败' }).waitFor()
+      assert.equal(await addressInput(dev.dialog).count(), 0)
+      assert.equal(await dev.dialog.getByRole('button', { name: '保存', exact: true }).count(), 0)
+      assert.equal(await dev.page.evaluate(() => localStorage.getItem('sprig:sync:settings')), storedSettings)
+      assert.deepEqual(await readSecrets(), { 'sync:password': boundPassword, 'sync:passphrase': boundVault })
+
+      // 存储恢复但尚未重试：表单仍被阻塞；点击「重试读取」后回填真实设置与已保存密码状态。
+      await dev.page.evaluate(() => { globalThis.__sprigE2eFailSyncRead = false })
+      assert.equal(await dev.dialog.getByRole('button', { name: '保存', exact: true }).count(), 0)
+      await dev.dialog.getByRole('button', { name: '重试读取' }).click()
+      await addressInput(dev.dialog).waitFor()
+      assert.equal(await addressInput(dev.dialog).inputValue(), dir)
+      assert.equal(await syncField(dev.dialog, '用户名').locator('input').inputValue(), USER)
+      assert.equal(await passwordInput(dev.dialog).getAttribute('placeholder'), '已保存，留空不修改')
+      assert.equal(await passphraseInput(dev.dialog).getAttribute('placeholder'), '已保存，留空不修改')
+      assert.equal(await dev.dialog.locator('.sp-check').count(), 2)
+      await dev.dialog.locator('.sp-status.is-ok').waitFor()
+
+      // 直接点「保存」不会误清设置或密码。
+      await dev.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await dev.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      assert.equal(await addressInput(dev.dialog).inputValue(), dir)
+      assert.deepEqual(await readSecrets(), { 'sync:password': boundPassword, 'sync:passphrase': boundVault })
+
+      // 主动留空地址并点「保存」：正常关闭同步并清除两个密码。
+      await addressInput(dev.dialog).fill('')
+      await dev.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await dev.dialog.locator('.sp-note.is-ok', { hasText: '已关闭同步，并清除了本机保存的 WebDAV 密码和同步密码' }).waitFor()
+      await dev.dialog.locator('.sp-status.is-off').waitFor()
+      assert.deepEqual(await readSecrets(), {})
+
+      // 场景 2：读失败时打开同步页，存储恢复且后台先重读成功 -> 页面自动刷新为真实设置而非旧空表单，
+      // 再点「保存」不会误关同步或删掉两个密码。
+      await dev.page.evaluate(() => { sessionStorage.setItem('sprig-e2e-read-mode', 'fail') })
+      await dev.reload()
+      await openSyncBlocked()
+      assert.equal(await addressInput(dev.dialog).count(), 0)
+
+      await dev.page.evaluate(async () => {
+        globalThis.__sprigE2eFailSyncRead = false
+        await globalThis.__sprigE2eSync.ready()
+      })
+      await addressInput(dev.dialog).waitFor()
+      assert.equal(await addressInput(dev.dialog).inputValue(), dir)
+      assert.equal(await syncField(dev.dialog, '用户名').locator('input').inputValue(), USER)
+      assert.equal(await passwordInput(dev.dialog).getAttribute('placeholder'), '已保存，留空不修改')
+      assert.equal(await passphraseInput(dev.dialog).getAttribute('placeholder'), '已保存，留空不修改')
+
+      await dev.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await dev.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      assert.equal(await dev.page.evaluate(() => JSON.parse(localStorage.getItem('sprig:sync:settings')).url), dir)
+      assert.deepEqual(await readSecrets(), { 'sync:password': boundPassword, 'sync:passphrase': boundVault })
+
+      // 场景 3：sync:settings 损坏（非读失败）时仍允许在页面重新配置并保留匹配目标的两个密码。
+      await dev.page.evaluate(() => { sessionStorage.setItem('sprig-e2e-read-mode', 'corrupt') })
+      await dev.reload()
+      await syncTab(dev.dialog)
+      await dev.dialog.locator('.sp-status.is-error .sp-status-error', { hasText: '同步设置已损坏' }).waitFor()
+      await addressInput(dev.dialog).fill(dir)
+      await syncField(dev.dialog, '用户名').locator('input').fill(USER)
+      await dev.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await dev.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await dev.dialog.locator('.sp-status.is-ok').waitFor()
+      assert.equal(await passwordInput(dev.dialog).getAttribute('placeholder'), '已保存，留空不修改')
+      assert.equal(await passphraseInput(dev.dialog).getAttribute('placeholder'), '已保存，留空不修改')
+      assert.deepEqual(await readSecrets(), { 'sync:password': boundPassword, 'sync:passphrase': boundVault })
+
+      dev.assertClean()
+    } finally {
+      await dev.context.close()
+    }
+  })
 })

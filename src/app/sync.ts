@@ -19,6 +19,7 @@ export type SyncOptions = { configDelay: number; idleDelay: number; errorPause: 
  * kept but never used until the user enters a new one or clears it.
  */
 export type SyncCredentials = { password: boolean; passphrase: boolean; legacyPassword?: boolean; legacyPassphrase?: boolean }
+export type SyncLoadState = 'unloaded' | 'fresh' | 'off' | 'ok' | 'read_error' | 'corrupt'
 
 // Storage names. Address and user name are plain device-local settings; the WebDAV password
 // and the optional sync passphrase are platform secrets. None of them enter the Library.
@@ -74,9 +75,8 @@ const BOUND = 'sprig.sync-secret'
 const LEGACY_PASSWORD_ERROR = '本机的 WebDAV 密码由旧版本保存，没有记录所属的服务器，为避免发往其他服务器暂不使用。请在「设置 → 同步」中重新填写密码，或勾选「清除」后保存。'
 const SETTINGS_READ_ERROR = '读取同步设置失败，已暂停同步并保留本机密码。请重试或重启应用。'
 const SETTINGS_CORRUPT_ERROR = '同步设置已损坏，已暂停同步并保留本机密码。请在「设置 → 同步」中重新填写并保存。'
-const SETTINGS_SAVE_READ_ERROR = '无法读取原有同步设置，已保留本机密码且未保存修改，请稍后重试'
+const SETTINGS_SAVE_READ_ERROR = '无法读取原有同步设置，已保留本机密码且未保存修改，请重试读取后再保存'
 type Bound = { target: string; value: string }
-type LoadState = 'unloaded' | 'fresh' | 'off' | 'ok' | 'read_error' | 'corrupt'
 
 function parseStoredSettings(raw: string): { kind: 'ok' | 'off'; settings: SyncSettings } | { kind: 'corrupt' } {
   let parsed: unknown
@@ -177,7 +177,7 @@ export class SyncController {
   private disposed = false
   private started = false
   private epoch = 0
-  private loadState: LoadState = 'unloaded'
+  private loadState: SyncLoadState = 'unloaded'
   private loading: Promise<void> | undefined
   // Key status of the last sync of the current folder; null after the folder or target changed, undefined until read.
   private key: KeySyncStatus | null | undefined
@@ -193,6 +193,7 @@ export class SyncController {
 
   getStatus = () => this.status
   getSettings = () => this.settings
+  getLoadState = (): SyncLoadState => this.loadState
   subscribe = (fn: () => void) => {
     this.listeners.add(fn)
     return () => { this.listeners.delete(fn) }
@@ -288,10 +289,13 @@ export class SyncController {
         }
       }
     } finally {
-      if (this.loadError()) {
+      const nextError = this.loadError()
+      if (nextError) {
         this.loading = undefined
-      } else if (previousError && this.started && !this.disposed && this.status.state === 'error' && this.status.error === previousError) {
-        this.publish(this.configured() ? { state: 'ok', at: this.status.at } : { state: 'off' })
+      }
+      if (this.started && !this.disposed && previousError && this.status.state === 'error' && this.status.error === previousError) {
+        if (!nextError) this.publish(this.configured() ? { state: 'ok', at: this.status.at } : { state: 'off' })
+        else if (nextError !== previousError) this.publish(this.idleStatus())
       }
     }
   }
@@ -412,10 +416,15 @@ export class SyncController {
    *
    * The settings are written next. If a secret write then fails, the settings stay saved and
    * the error is thrown; the target check still keeps an old secret away from the new target.
+   *
+   * While the controller is in `read_error`, `save` refuses to run (even if storage has since
+   * become readable) until settings are successfully read again via `ready()` or `credentials()`,
+   * so an unread placeholder form can never overwrite saved settings or clear secrets.
    */
   save(next: SyncSettings, password?: string | null, passphrase?: string | null): Promise<void> {
+    const blocked = this.loadState === 'read_error'
     this.savingCount++
-    const run = this.saving.then(() => this.saveNow(next, password, passphrase))
+    const run = this.saving.then(() => this.saveNow(next, password, passphrase, blocked))
     this.saving = run.then(
       () => { this.savingCount-- },
       () => { this.savingCount-- },
@@ -429,11 +438,12 @@ export class SyncController {
     }
   }
 
-  private async saveNow(next: SyncSettings, password?: string | null, passphrase?: string | null) {
+  private async saveNow(next: SyncSettings, password?: string | null, passphrase?: string | null, blocked = false) {
     if (this.options.disabled) throw new Error('演示模式不支持同步')
+    if (blocked || this.getLoadState() === 'read_error') throw new Error(SETTINGS_SAVE_READ_ERROR)
     await this.ready()
-    if (this.loadState === 'read_error') throw new Error(SETTINGS_SAVE_READ_ERROR)
-    const wasCorrupt = this.loadState === 'corrupt'
+    if (this.getLoadState() === 'read_error') throw new Error(SETTINGS_SAVE_READ_ERROR)
+    const wasCorrupt = this.getLoadState() === 'corrupt'
     const settings = { url: next.url.trim(), username: next.username.trim(), auto: next.auto }
     if (settings.url) {
       const problem = checkAddress(settings.url)

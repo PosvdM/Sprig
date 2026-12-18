@@ -720,11 +720,90 @@ describe('startup settings resilience', () => {
     // Once storage recovers, ready()/credentials()/sync() restore the saved settings and secrets.
     failRead = false
     expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    expect(t.ctl.getLoadState()).toBe('ok')
     expect(t.ctl.configured()).toBe(true)
     expect(t.ctl.getStatus().state).toBe('ok')
     await t.ctl.sync()
     expect(t.run).toHaveBeenCalledTimes(1)
     expect(t.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'u', password: 'pw', passphrase: 'phrase' })
+    t.ctl.dispose()
+  })
+
+  it('refuses a stale empty save after storage recovers until settings are explicitly re-read, then allows active turn-off', async () => {
+    const t = await setup({ auto: false })
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    const savedSecrets = new Map(t.platform.secrets)
+    const savedSettings = t.platform.values.get(SYNC_SETTINGS)!
+    const baseGet = t.platform.get
+    let failRead = true
+    t.platform.get = async n => {
+      if (n === SYNC_SETTINGS && failRead) throw new Error('EIO')
+      return baseGet(n)
+    }
+
+    await t.ctl.start()
+    expect(t.ctl.getLoadState()).toBe('read_error')
+
+    // Storage recovers, but the controller has not successfully re-read settings yet.
+    // Saving a stale empty form must still be rejected instead of silently recovering and clearing both secrets.
+    failRead = false
+    await expect(t.ctl.save({ url: '', username: '', auto: false })).rejects.toThrow('无法读取原有同步设置')
+    expect(t.ctl.getLoadState()).toBe('read_error')
+    expect(t.platform.values.get(SYNC_SETTINGS)).toBe(savedSettings)
+    expect(t.platform.secrets).toEqual(savedSecrets)
+    expect(t.keys.suspend).not.toHaveBeenCalled()
+
+    // Even a save queued right before a concurrent ready() must not slip through after ready() recovers.
+    const staleSave = t.ctl.save({ url: '', username: '', auto: false })
+    const recovery = t.ctl.ready()
+    await expect(staleSave).rejects.toThrow('无法读取原有同步设置')
+    await recovery
+    expect(t.ctl.getLoadState()).toBe('ok')
+    expect(t.ctl.getSettings()).toEqual({ url: A.url, username: 'u', auto: false })
+    expect(t.ctl.getStatus().state).toBe('ok')
+    expect(t.platform.values.get(SYNC_SETTINGS)).toBe(savedSettings)
+    expect(t.platform.secrets).toEqual(savedSecrets)
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
+
+    // Once recovered and read, explicitly clearing the URL turns sync off and deletes both secrets.
+    await t.ctl.save({ url: '', username: 'u', auto: false })
+    expect(t.ctl.getLoadState()).toBe('off')
+    expect(t.ctl.getStatus().state).toBe('off')
+    expect(t.platform.secrets.size).toBe(0)
+    t.ctl.dispose()
+  })
+
+  it('updates status when load transitions between read_error and corrupt', async () => {
+    const t = await setup({ auto: false })
+    t.platform.secrets.set(SYNC_PASSPHRASE, bound('phrase'))
+    const savedSecrets = new Map(t.platform.secrets)
+    const baseGet = t.platform.get
+    let mode: 'throw' | 'corrupt' = 'throw'
+    t.platform.get = async n => {
+      if (n === SYNC_SETTINGS) {
+        if (mode === 'throw') throw new Error('EIO')
+        return '{corrupt'
+      }
+      return baseGet(n)
+    }
+
+    await t.ctl.start()
+    expect(t.ctl.getLoadState()).toBe('read_error')
+    expect(t.ctl.getStatus().error).toContain('读取同步设置失败')
+
+    // Storage now returns corrupt JSON: retrying exposes corrupt status and lets the user reconfigure.
+    mode = 'corrupt'
+    await t.ctl.ready()
+    expect(t.ctl.getLoadState()).toBe('corrupt')
+    expect(t.ctl.getStatus().error).toContain('同步设置已损坏')
+    expect(t.platform.secrets).toEqual(savedSecrets)
+
+    // If storage throws again during a corrupt-recovery save, save is blocked and status switches back to read_error.
+    mode = 'throw'
+    await expect(t.ctl.save({ ...A, auto: false })).rejects.toThrow('无法读取原有同步设置')
+    expect(t.ctl.getLoadState()).toBe('read_error')
+    expect(t.ctl.getStatus().error).toContain('读取同步设置失败')
+    expect(t.platform.secrets).toEqual(savedSecrets)
     t.ctl.dispose()
   })
 

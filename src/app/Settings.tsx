@@ -461,8 +461,10 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 const statusText: Record<SyncStatus['state'], string> = { off: '未设置', syncing: '正在同步…', ok: '已同步', error: '同步失败' }
 
 function Sync({ sync, status, providers, onModels }: { sync: SyncController; status: SyncStatus; providers: Provider[]; onModels: () => void }) {
-  // The form waits for the stored settings: saving an empty form would turn sync off and clear the secrets.
+  // The form waits for a readable load: an unreadable or empty placeholder must never be submitted as turning sync off.
   const [form, setForm] = useState<SyncSettings | null>(null)
+  const [readError, setReadError] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [saved, setSaved] = useState<SyncSettings>(sync.getSettings())
   const [password, setPassword] = useState('')
   const [passphrase, setPassphrase] = useState('')
@@ -473,9 +475,61 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
   const [keyRead, setKeyRead] = useState<{ scope: string; status: KeySyncStatus | null } | null>(null)
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
+  const aliveRef = useRef(true)
+  const loadSeqRef = useRef(0)
+  const loadingRef = useRef(false)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      loadSeqRef.current++
+      loadingRef.current = false
+    }
+  }, [])
+
+  async function loadForm(manualRetry = false) {
+    if (sync.disabled) return
+    const seq = ++loadSeqRef.current
+    loadingRef.current = true
+    if (manualRetry) setRetrying(true)
+    try {
+      await sync.ready()
+      if (!aliveRef.current || seq !== loadSeqRef.current) return
+      if (sync.getLoadState() === 'read_error') {
+        setForm(null)
+        setReadError(true)
+        setSaved(sync.getSettings())
+        setStored({ password: false, passphrase: false })
+        if (manualRetry) setNote({ kind: 'error', text: '重试读取失败，仍无法读取同步设置，本机密码已保留。' })
+        return
+      }
+      const credentials = await sync.credentials().catch((): SyncCredentials => ({ password: false, passphrase: false }))
+      if (!aliveRef.current || seq !== loadSeqRef.current) return
+      if (sync.getLoadState() === 'read_error') {
+        setForm(null)
+        setReadError(true)
+        setSaved(sync.getSettings())
+        setStored({ password: false, passphrase: false })
+        if (manualRetry) setNote({ kind: 'error', text: '重试读取失败，仍无法读取同步设置，本机密码已保留。' })
+        return
+      }
+      const next = sync.getSettings()
+      setReadError(false)
+      setNote(null)
+      setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
+      setForm(next); setSaved(next); setStored(credentials)
+    } finally {
+      if (seq === loadSeqRef.current) {
+        loadingRef.current = false
+        if (aliveRef.current) setRetrying(false)
+      }
+    }
+  }
 
   async function reload() {
     const credentials = await sync.credentials().catch((): SyncCredentials => ({ password: false, passphrase: false }))
+    if (!aliveRef.current) return credentials
     setSaved(sync.getSettings())
     setStored(credentials)
     return credentials
@@ -483,27 +537,60 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
 
   useEffect(() => {
     if (sync.disabled) return
-    let alive = true
-    sync.ready().then(() => sync.credentials()).catch(() => ({ password: false, passphrase: false })).then(credentials => {
-      if (!alive) return
-      setForm(sync.getSettings()); setSaved(sync.getSettings()); setStored(credentials)
-    })
-    return () => { alive = false }
+    setForm(null)
+    setReadError(false)
+    setRetrying(false)
+    setNote(null)
+    void loadForm(false)
+    return () => {
+      loadSeqRef.current++
+      loadingRef.current = false
+    }
   }, [sync])
+
+  // If a background read (e.g. sync or credentials check) recovers while the read-error view is open,
+  // replace the blocked view with the real saved settings automatically.
+  useEffect(() => {
+    if (sync.disabled || !readError || loadingRef.current) return
+    if (sync.getLoadState() === 'read_error') return
+    void loadForm(false)
+  }, [sync, readError, status.state, status.error])
 
   // The key status belongs to the saved directory and user name. Saving another directory on the same
   // origin and account may leave status.state and status.at unchanged, so the saved settings are
   // dependencies too; a read started for the previous directory is dropped and never shown.
+  const loaded = !!form && !readError
   const keyScope = `${saved.url}\n${saved.username}`
   useEffect(() => {
-    if (sync.disabled || status.state === 'syncing') return
+    if (sync.disabled || !loaded || status.state === 'syncing') return
     let alive = true
     sync.keyStatus().then(s => { if (alive) setKeyRead({ scope: keyScope, status: s }) }, () => {})
     return () => { alive = false }
-  }, [sync, status.state, status.at, keyScope])
+  }, [sync, loaded, status.state, status.at, keyScope])
   const keyStatus = keyRead?.scope === keyScope ? keyRead.status : null
 
   if (sync.disabled) return <p className="sp-empty">演示模式不支持同步。</p>
+  if (readError) {
+    return (
+      <div className="sp-form is-wide">
+        <div className={`sp-status is-${status.state}`}>
+          <span className="sp-dot" />
+          <strong>{statusText[status.state]}</strong>
+          {status.waiting && <span>· 等待当前回复生成完毕</span>}
+          {status.at && status.state !== 'syncing' && <span>· {new Date(status.at).toLocaleString('zh-CN', { hour12: false })}</span>}
+          {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
+        </div>
+        <p className="sp-note is-error" role="status">
+          {note?.kind === 'error' ? note.text : '未能读取同步设置，本机密码已保留。读取成功前不能修改或保存，请重试读取。'}
+        </p>
+        <footer className="sp-actions">
+          <button className="sp-btn is-primary" disabled={retrying} onClick={() => void loadForm(true)}>
+            {retrying ? '正在重试…' : '重试读取'}
+          </button>
+        </footer>
+      </div>
+    )
+  }
   if (!form) return <p className="sp-empty">正在读取同步设置…</p>
 
   const keyState = keyStatus?.state ?? 'idle'
@@ -534,7 +621,7 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
         : '例如 https://dav.example.com/sprig/ ，只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。')
 
   async function save(thenSync: boolean) {
-    if (!form) return
+    if (!form || readError || sync.getLoadState() === 'read_error') return
     if (problem) return setNote({ kind: 'error', text: problem })
     setSaving(true)
     const hadPassphrase = storedPassphrase
@@ -554,8 +641,15 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
       }
       if (thenSync && next.url) void sync.sync(true)
     } catch (e) {
-      setNote({ kind: 'error', text: message(e) })
-      await reload()
+      if (sync.getLoadState() === 'read_error') {
+        setForm(null)
+        setReadError(true)
+        setStored({ password: false, passphrase: false })
+        setNote({ kind: 'error', text: message(e) })
+      } else {
+        setNote({ kind: 'error', text: message(e) })
+        await reload()
+      }
     } finally { setSaving(false) }
   }
 
