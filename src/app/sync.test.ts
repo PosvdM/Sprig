@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Engine, Library, Platform, Snapshot } from '../contracts'
+import type { Engine, Library, Message, Platform, Snapshot, Topic } from '../contracts'
+import { KEY_SYNC_STATUS_KEY } from '../sync'
 import { checkAddress, pickLibrary } from './library'
 import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, type SyncFn } from './sync'
 
@@ -160,15 +161,16 @@ describe('SyncController', () => {
     t.ctl.dispose()
   })
 
-  it('stores passwords as secrets and settings without them', async () => {
+  it('stores passwords as secrets bound to the target and settings without them', async () => {
     const t = await setup({ auto: false })
     await t.ctl.start()
     await t.ctl.save({ url: ' https://dav.test/x/ ', username: 'me', auto: true }, 'pw2', 'phrase')
     expect(JSON.parse(t.platform.values.get(SYNC_SETTINGS)!)).toEqual({ url: 'https://dav.test/x/', username: 'me', auto: true })
-    expect(t.platform.secrets.get(SYNC_PASSWORD)).toBe('pw2')
-    expect(t.platform.secrets.get(SYNC_PASSPHRASE)).toBe('phrase')
+    expect(t.platform.secrets.get(SYNC_PASSWORD)).toContain('pw2')
+    expect(t.platform.secrets.get(SYNC_PASSWORD)).toContain('https://dav.test')
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
     await t.ctl.save({ url: 'https://dav.test/x/', username: 'me', auto: true }, undefined, null)
-    expect(t.platform.secrets.get(SYNC_PASSWORD)).toBe('pw2')
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: false })
     expect(t.platform.secrets.has(SYNC_PASSPHRASE)).toBe(false)
     await expect(t.ctl.save({ url: 'http://dav.test/', username: '', auto: false })).rejects.toThrow()
     t.ctl.dispose()
@@ -182,6 +184,264 @@ describe('SyncController', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(t.run).not.toHaveBeenCalled()
     expect(ctl.getStatus().state).toBe('off')
+  })
+})
+
+const A = { url: 'https://dav.test/sprig/', username: 'u', auto: true }
+const topic = (id: string, updated = 1, extra: Partial<Topic> = {}) => ({ id, updated, assistantId: 'a', title: id, leafId: null, ...extra })
+const message = (id: string, updated = 1, extra: Partial<Message> = {}): Message => ({ id, updated, topicId: 't', parentId: null, role: 'user', text: 'x', status: 'done', mode: 'chat', ...extra })
+
+describe('sync secrets bound to the target', () => {
+  it('clears the password and passphrase when the address origin changes without new ones', async () => {
+    const t = await setup({ auto: false })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    await t.ctl.start()
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: true })
+    await t.ctl.save({ ...A, url: 'https://other.test/sprig/', auto: false })
+    expect(t.platform.secrets.size).toBe(0)
+    await t.ctl.sync()
+    expect(t.run.mock.calls[0][1]).toEqual({ url: 'https://other.test/sprig/', username: 'u', password: '' })
+    t.ctl.dispose()
+  })
+
+  it('clears the secrets when the user name changes, and binds new ones to the new target', async () => {
+    const t = await setup({ auto: false })
+    await t.ctl.start()
+    await t.ctl.save({ ...A, username: 'v', auto: false }, 'pv')
+    expect(await t.ctl.credentials()).toEqual({ password: true, passphrase: false })
+    await t.ctl.sync()
+    expect(t.run.mock.calls[0][1]).toEqual({ url: A.url, username: 'v', password: 'pv' })
+    t.ctl.dispose()
+  })
+
+  it('keeps the secrets for the same origin and user, such as another folder or the auto switch', async () => {
+    const t = await setup({ auto: false })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    await t.ctl.start()
+    await t.ctl.save({ url: 'https://DAV.test:443/elsewhere/', username: ' u ', auto: true })
+    await t.ctl.save({ url: 'https://dav.test/elsewhere/', username: 'u', auto: false })
+    await t.ctl.sync()
+    expect(t.run.mock.calls[0][1]).toEqual({ url: 'https://dav.test/elsewhere/', username: 'u', password: 'pw', passphrase: 'phrase' })
+    t.ctl.dispose()
+  })
+
+  it('turning sync off clears both secrets and does not reuse them when sync is turned on again', async () => {
+    const t = await setup({ auto: false })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    await t.ctl.start()
+    await t.ctl.save({ ...A, url: '' })
+    expect(t.ctl.getStatus().state).toBe('off')
+    expect(t.platform.secrets.size).toBe(0)
+    await t.ctl.save({ ...A, auto: false })
+    expect(await t.ctl.credentials()).toEqual({ password: false, passphrase: false })
+    t.ctl.dispose()
+  })
+
+  it('on start binds plain values to the saved target and removes secrets of another target or with sync off', async () => {
+    const t = await setup({ auto: false })
+    await t.ctl.start()
+    await t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb')
+    const boundToB = t.platform.secrets.get(SYNC_PASSWORD)!
+    // A crash after the settings write, before the secrets: settings point to A, the password to B.
+    t.platform.values.set(SYNC_SETTINGS, JSON.stringify({ ...A, auto: false }))
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'plain')
+    const again = new SyncController(t.platform, t.engine, t.run)
+    await again.start()
+    expect(t.platform.secrets.has(SYNC_PASSWORD)).toBe(false)
+    expect(await again.credentials()).toEqual({ password: false, passphrase: true })
+    again.dispose()
+
+    t.platform.values.set(SYNC_SETTINGS, JSON.stringify({ ...A, url: '' }))
+    t.platform.secrets.set(SYNC_PASSWORD, boundToB)
+    const off = new SyncController(t.platform, t.engine, t.run)
+    await off.start()
+    expect(t.platform.secrets.size).toBe(0)
+    off.dispose(); t.ctl.dispose()
+  })
+
+  it('a failed settings write changes nothing', async () => {
+    const t = await setup({ auto: false })
+    await t.ctl.start()
+    t.platform.set = async () => { throw new Error('disk full') }
+    await expect(t.ctl.save({ ...A, url: 'https://b.test/' }, 'pb')).rejects.toThrow('disk full')
+    expect(t.ctl.getSettings().url).toBe(A.url)
+    await t.ctl.sync()
+    expect(t.run.mock.calls[0][1]).toMatchObject({ url: A.url, password: 'pw' })
+    t.ctl.dispose()
+  })
+
+  it('a failed secret write keeps the new settings and never sends the old password to the new target', async () => {
+    const t = await setup({ auto: false })
+    await t.ctl.start()
+    const setSecret = t.platform.setSecret
+    t.platform.setSecret = async () => { throw new Error('keystore locked') }
+    await expect(t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb')).rejects.toThrow('WebDAV 密码没有保存')
+    t.platform.setSecret = setSecret
+    expect(t.ctl.getSettings().url).toBe('https://b.test/')
+    await t.ctl.sync()
+    expect(t.run.mock.calls[0][1]).toEqual({ url: 'https://b.test/', username: 'u', password: '' })
+    t.ctl.dispose()
+  })
+
+  it('a sync started before a target change neither reads the new password nor applies its result', async () => {
+    let release!: () => void
+    const t = await setup({ auto: false, run: (_p, _c, l) => new Promise(r => { release = () => r(l) }) })
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    await t.ctl.save({ ...A, url: 'https://b.test/', auto: true }, 'pb')
+    void t.ctl.sync()
+    release(); await first
+    expect(t.applied).toHaveLength(0)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.run.mock.calls[1][1]).toEqual({ url: 'https://b.test/', username: 'u', password: 'pb' })
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.applied).toHaveLength(1)
+    t.ctl.dispose()
+  })
+
+  it('a sync reading secrets while the target changes stops before contacting either server', async () => {
+    const t = await setup({ auto: false })
+    await t.ctl.start()
+    const getSecret = t.platform.getSecret
+    let open!: () => void
+    const gate = new Promise<void>(r => { open = r })
+    t.platform.getSecret = async n => { await gate; return getSecret(n) }
+    const first = t.ctl.sync()
+    t.platform.getSecret = getSecret
+    await t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb')
+    open(); await first
+    expect(t.run).not.toHaveBeenCalled()
+    t.ctl.dispose()
+  })
+
+  it('turning sync off during a sync drops its result and reports off', async () => {
+    let release!: () => void
+    const t = await setup({ auto: false, run: (_p, _c, l) => new Promise(r => { release = () => r(l) }) })
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    await t.ctl.save({ ...A, url: '' })
+    release(); await first
+    expect(t.applied).toHaveLength(0)
+    expect(t.ctl.getStatus().state).toBe('off')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    t.ctl.dispose()
+  })
+
+  it('turning auto sync off cancels a pending automatic sync', async () => {
+    const t = await setup()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.run.mockClear()
+    t.set({ providers: [provider('p')] })
+    await t.ctl.save({ ...A, auto: false })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.run).not.toHaveBeenCalled()
+    t.ctl.dispose()
+  })
+})
+
+describe('automatic sync triggers', () => {
+  async function started() {
+    const t = await setup()
+    t.set({ topics: [topic('t'), topic('u')], messages: [message('m1'), message('m2', 1, { parentId: 'm1', role: 'assistant' })] })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.run.mockClear()
+    return t
+  }
+
+  it.each([
+    ['deleting a topic', (s: Snapshot) => ({ topics: s.topics.map(x => x.id === 'u' ? { ...x, deleted: true, updated: 9 } : x) })],
+    ['renaming a topic', (s: Snapshot) => ({ topics: s.topics.map(x => x.id === 't' ? { ...x, title: 'new', updated: 9 } : x) })],
+    ['switching a branch', (s: Snapshot) => ({ topics: s.topics.map(x => x.id === 't' ? { ...x, leafId: 'm2', updated: 9 } : x) })],
+    ['editing a reply', (s: Snapshot) => ({ messages: [...s.messages, message('m3', 9, { parentId: 'm1', role: 'assistant' })] })],
+    ['deleting messages', (s: Snapshot) => ({ messages: s.messages.map(m => ({ ...m, deleted: true, updated: 9 })) })],
+    ['changing an API Key', () => ({ keyRevision: 1 } as Partial<Snapshot>)],
+  ])('syncs after %s', async (_name, change) => {
+    const t = await started()
+    t.set(change(t.snap()))
+    await vi.advanceTimersByTimeAsync(99)
+    expect(t.run).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    t.ctl.dispose()
+  })
+
+  it('choosing a topic or assistant alone does not sync', async () => {
+    const t = await started()
+    t.set({ topicId: 'u', assistantId: 'b' })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.run).not.toHaveBeenCalled()
+    t.ctl.dispose()
+  })
+
+  it('does not read the messages while streaming and syncs once afterwards', async () => {
+    const t = await started()
+    t.set({ busy: true })
+    const poisoned = new Proxy([] as Message[], { get(target, key) { if (key === 'length' || key === Symbol.iterator) throw new Error('messages read during streaming'); return Reflect.get(target, key) } })
+    for (let i = 0; i < 200; i++) t.set({ messages: poisoned })
+    t.set({ messages: [message('m1'), message('m2', 50, { parentId: 'm1', role: 'assistant' })] })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.run).not.toHaveBeenCalled()
+    t.set({ busy: false })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    t.ctl.dispose()
+  })
+
+  it('a local edit made while applyLibrary saves is still synced', async () => {
+    const t = await setup({ auto: true })
+    let finish!: () => void
+    const base = vi.mocked(t.engine.applyLibrary)
+    const apply = base.getMockImplementation()!
+    base.mockImplementation(async (l: Library) => { await apply(l); await new Promise<void>(r => { finish = r }) })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(1)
+    t.set({ topics: [topic('late', 5)] })
+    finish()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    finish()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+})
+
+describe('API Key failures', () => {
+  it('applies the library when only the API Key part failed and keeps the key error', async () => {
+    const t = await setup({ auto: false })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    const keyError = JSON.stringify({ state: 'error', updated: Date.now(), message: 'bad secrets file' })
+    t.run.mockImplementationOnce(async (p: Platform) => { await p.set(KEY_SYNC_STATUS_KEY, keyError); throw new Error('bad secrets file') })
+    t.run.mockImplementationOnce(async (p: Platform, _c: unknown, l: Library) => { await p.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'skipped', updated: Date.now(), message: '' })); return l })
+    await t.ctl.start()
+    await t.ctl.sync()
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.run.mock.calls[1][1]).not.toHaveProperty('passphrase')
+    expect(t.applied).toHaveLength(1)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    expect(await t.ctl.keyStatus()).toBe('error')
+    t.ctl.dispose()
+  })
+
+  it('a library failure is reported without a second attempt', async () => {
+    const t = await setup({ auto: false, run: async () => { throw new Error('503') } })
+    t.platform.secrets.set(SYNC_PASSPHRASE, 'phrase')
+    t.platform.values.set(KEY_SYNC_STATUS_KEY, JSON.stringify({ state: 'error', updated: 0, message: 'old' }))
+    await t.ctl.start()
+    await t.ctl.sync()
+    expect(t.run).toHaveBeenCalledTimes(1)
+    expect(t.ctl.getStatus()).toMatchObject({ state: 'error', error: '503' })
+    t.ctl.dispose()
   })
 })
 

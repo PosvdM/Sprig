@@ -1,26 +1,82 @@
-import type { Dav, Engine, Library, Platform, Snapshot } from '../contracts'
+import type { Dav, Engine, Library, Platform, Row, Snapshot } from '../contracts'
 import type { KeySyncState } from '../sync'
-import { checkAddress, pickLibrary } from './library'
+import { checkAddress, originOf, pickLibrary } from './library'
 
 export type SyncSettings = { url: string; username: string; auto: boolean }
 export type SyncStatus = { state: 'off' | 'syncing' | 'ok' | 'error'; error?: string; at?: number; waiting?: boolean }
 export type SyncFn = (platform: Platform, config: Dav, library: Library) => Promise<Library>
 export type SyncOptions = { configDelay: number; idleDelay: number; errorPause: number; disabled: boolean }
+/** Which of the two sync secrets this device holds for the saved sync target. */
+export type SyncCredentials = { password: boolean; passphrase: boolean }
 
 // Storage names. Address and user name are plain device-local settings; the WebDAV password
 // and the optional sync passphrase are platform secrets. None of them enter the Library.
 export const SYNC_SETTINGS = 'sync:settings'
 export const SYNC_PASSWORD = 'sync:password'
 export const SYNC_PASSPHRASE = 'sync:passphrase'
+type SecretName = typeof SYNC_PASSWORD | typeof SYNC_PASSPHRASE
+const SECRET_NAMES: SecretName[] = [SYNC_PASSWORD, SYNC_PASSPHRASE]
+// Same name as KEY_SYNC_STATUS_KEY in src/sync/secrets.ts; kept here so the controller does not load the sync module eagerly.
+const KEY_STATUS = 'sync:keyStatus'
 
 const defaults: SyncOptions = { configDelay: 3000, idleDelay: 1500, errorPause: 60000, disabled: false }
 
-// Fingerprint of the configuration rows. Message traffic is covered by the
-// "generation finished" trigger, so messages and topics are left out.
-export function configSignature(s: Library) {
-  const part = (rows: { id: string; updated: number; deleted?: boolean }[]) =>
-    rows.map(r => `${r.id}:${r.updated}:${r.deleted ? 1 : 0}`).sort().join(',')
-  return [part(s.providers), part(s.assistants), part(s.presets)].join('|')
+/**
+ * The server account the sync secrets belong to: WebDAV origin plus user name, or null when
+ * sync is off. Secrets are stored together with this target and are only used for it, so a
+ * password or passphrase saved for one server never reaches another one. The path is left
+ * out: moving the sync folder on the same server and account keeps both secrets.
+ */
+export function syncTarget(settings: Pick<SyncSettings, 'url' | 'username'>): string | null {
+  const url = settings.url.trim()
+  const origin = url ? originOf(url) : null
+  return origin ? JSON.stringify([origin, settings.username.trim()]) : null
+}
+
+const BOUND = 'sprig.sync-secret'
+type Bound = { target: string; value: string }
+
+function encodeBound(target: string, value: string) {
+  return JSON.stringify({ kind: BOUND, target, value })
+}
+
+/** A stored value is either `{ kind, target, value }` or a plain string written before secrets were bound. */
+function decodeBound(raw: string): Bound | { legacy: string } {
+  try {
+    const v = JSON.parse(raw) as { kind?: unknown; target?: unknown; value?: unknown }
+    if (v && typeof v === 'object' && v.kind === BOUND && typeof v.target === 'string' && typeof v.value === 'string') return { target: v.target, value: v.value }
+  } catch { /* plain value */ }
+  return { legacy: raw }
+}
+
+// Order-independent fingerprint of id, updated and deleted. Arrays the engine did not replace keep their cached value.
+const tableCache = new WeakMap<Row[], string>()
+function tableSignature(rows: Row[]) {
+  const cached = tableCache.get(rows)
+  if (cached !== undefined) return cached
+  let sum = 0
+  let xor = 0
+  for (const row of rows) {
+    let h = 2166136261
+    for (let i = 0; i < row.id.length; i++) h = Math.imul(h ^ row.id.charCodeAt(i), 16777619)
+    h = Math.imul(h ^ (row.updated >>> 0), 16777619)
+    h = Math.imul(h ^ Math.floor(row.updated / 4294967296), 16777619)
+    h = Math.imul(h ^ (row.deleted ? 1 : 2), 16777619)
+    sum = (sum + h) | 0
+    xor ^= h
+  }
+  const value = `${rows.length}.${sum >>> 0}.${xor >>> 0}`
+  tableCache.set(rows, value)
+  return value
+}
+
+/**
+ * Fingerprint of everything sync uploads: all five Library tables and the engine's API Key
+ * revision. Only computed while the engine is idle, so streamed tokens cost nothing; message
+ * text is never read.
+ */
+export function changeSignature(s: Snapshot & { keyRevision?: number }) {
+  return [s.providers, s.assistants, s.presets, s.topics, s.messages].map(tableSignature).join('|') + `|k${s.keyRevision ?? 0}`
 }
 
 function describe(error: unknown) {
@@ -34,9 +90,11 @@ function describe(error: unknown) {
  * - Only one sync runs at a time; requests arriving meanwhile collapse into one follow-up run.
  * - While the engine is generating, sync waits and runs once generation finishes, because
  *   `applyLibrary` rejects busy engines.
- * - Changes made by `applyLibrary` itself do not count as configuration edits, so a sync
- *   never schedules another sync.
+ * - The snapshot change caused by `applyLibrary` itself is not a local edit, so a sync never
+ *   schedules another sync.
  * - After an error, automatic triggers pause for `errorPause` ms; manual sync still runs.
+ * - Changing the sync target (see `syncTarget`) or turning sync off makes a running sync stale:
+ *   its result is dropped and it never reads the secrets saved for the new target.
  */
 export class SyncController {
   private status: SyncStatus = { state: 'off' }
@@ -52,6 +110,10 @@ export class SyncController {
   private busy = false
   private pausedUntil = 0
   private disposed = false
+  private started = false
+  private epoch = 0
+  private loading: Promise<void> | undefined
+  private saving: Promise<unknown> = Promise.resolve()
   private cleanups: (() => void)[] = []
 
   constructor(private platform: Platform, private engine: Engine, private run: SyncFn, options: Partial<SyncOptions> = {}) {
@@ -78,16 +140,42 @@ export class SyncController {
     return this.status.state === 'syncing' || this.status.state === 'off' ? { state: 'ok', at: this.status.at } : this.status
   }
 
-  async start() {
-    if (this.options.disabled) return
+  /** Resolves once the stored settings are loaded; the settings page waits for it before showing the form. */
+  ready(): Promise<void> {
+    if (this.options.disabled) return Promise.resolve()
+    return (this.loading ??= this.load())
+  }
+
+  /**
+   * Loads the settings and repairs the stored secrets: a secret bound to another target, or
+   * any secret while sync is off, is removed; a plain value from before binding is bound to
+   * the saved target. Removal is best effort, as a secret for another target is never used.
+   */
+  private async load() {
     try {
       const raw = JSON.parse((await this.platform.get(SYNC_SETTINGS)) ?? 'null') as Partial<SyncSettings> | null
       if (raw) this.settings = { url: String(raw.url ?? ''), username: String(raw.username ?? ''), auto: !!raw.auto }
     } catch { /* unreadable settings: treat as not configured */ }
+    const target = syncTarget(this.settings)
+    for (const name of SECRET_NAMES) {
+      try {
+        const raw = await this.platform.getSecret(name)
+        if (raw === null) continue
+        const stored = decodeBound(raw)
+        if ('legacy' in stored) await this.platform.setSecret(name, target && stored.legacy ? encodeBound(target, stored.legacy) : null)
+        else if (stored.target !== target) await this.platform.setSecret(name, null)
+      } catch { /* left for the next start */ }
+    }
+  }
+
+  async start() {
+    if (this.options.disabled || this.started) return
+    this.started = true
+    await this.ready()
     if (this.disposed) return
     const snapshot = this.engine.getSnapshot()
-    this.signature = configSignature(snapshot)
     this.busy = snapshot.busy
+    if (!snapshot.busy) this.signature = changeSignature(snapshot)
     this.cleanups.push(this.engine.subscribe(this.onEngine))
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisible)
@@ -111,41 +199,104 @@ export class SyncController {
     return (await getKeySyncStatus(this.platform)).state
   }
 
-  async hasSecret(name: typeof SYNC_PASSWORD | typeof SYNC_PASSPHRASE) {
-    return !!(await this.platform.getSecret(name))
+  /** Reads a secret only if it was saved for `target`. */
+  private async readBound(name: SecretName, target: string | null): Promise<string | null> {
+    const raw = await this.platform.getSecret(name)
+    if (raw === null || !target) return null
+    const stored = decodeBound(raw)
+    // A plain value is only trusted after `load` bound it, which happens before any sync.
+    if ('legacy' in stored) return null
+    return stored.target === target && stored.value ? stored.value : null
   }
 
-  /** `password` / `passphrase`: undefined keeps the stored value, '' or null clears it. */
-  async save(next: SyncSettings, password?: string | null, passphrase?: string | null) {
+  /** Which secrets are stored for the saved target. */
+  async credentials(): Promise<SyncCredentials> {
+    if (this.options.disabled) return { password: false, passphrase: false }
+    await this.ready()
+    const target = syncTarget(this.settings)
+    const [password, passphrase] = await Promise.all(SECRET_NAMES.map(name => this.readBound(name, target).catch(() => null)))
+    return { password: !!password, passphrase: !!passphrase }
+  }
+
+  /**
+   * Saves the settings. `password` / `passphrase`: a string replaces the stored value, '' or
+   * null clears it, undefined keeps it only while the target (WebDAV origin and user name)
+   * stays the same. Changing the target or turning sync off clears every secret not given
+   * here, so the old password and passphrase never reach the new server.
+   *
+   * The settings are written first. If a secret write then fails, the settings stay saved and
+   * the error is thrown; the target check still keeps an old secret away from the new target.
+   */
+  save(next: SyncSettings, password?: string | null, passphrase?: string | null): Promise<void> {
+    const run = this.saving.then(() => this.saveNow(next, password, passphrase))
+    this.saving = run.catch(() => undefined)
+    return run
+  }
+
+  private async saveNow(next: SyncSettings, password?: string | null, passphrase?: string | null) {
     if (this.options.disabled) throw new Error('演示模式不支持同步')
+    await this.ready()
     const settings = { url: next.url.trim(), username: next.username.trim(), auto: next.auto }
     if (settings.url) {
       const problem = checkAddress(settings.url)
       if (problem) throw new Error(problem)
     }
-    if (password !== undefined) await this.platform.setSecret(SYNC_PASSWORD, password || null)
-    if (passphrase !== undefined) await this.platform.setSecret(SYNC_PASSPHRASE, passphrase || null)
+    const before = syncTarget(this.settings)
+    const target = syncTarget(settings)
+    const moved = before !== target
     await this.platform.set(SYNC_SETTINGS, JSON.stringify(settings))
     this.settings = settings
     this.pausedUntil = 0
-    this.publish(settings.url ? (this.status.state === 'off' ? { state: 'ok' } : this.status) : { state: 'off' })
+    if (moved) {
+      // Drop a running sync and every pending trigger made for the previous target.
+      this.epoch++
+      clearTimeout(this.timer)
+      this.waitIdle = false
+      this.again = false
+      this.publish(target ? { state: 'ok' } : { state: 'off' })
+    } else {
+      if (!settings.auto) clearTimeout(this.timer)
+      this.publish(target ? (this.status.state === 'off' ? { state: 'ok' } : this.status) : { state: 'off' })
+    }
+
+    const failed: string[] = []
+    const values: [SecretName, string | null | undefined, string][] = [[SYNC_PASSWORD, password, 'WebDAV 密码'], [SYNC_PASSPHRASE, passphrase, '同步密码']]
+    for (const [name, value, label] of values) {
+      if (value === undefined && !moved) continue
+      const stored = target && value ? encodeBound(target, value) : null
+      try {
+        await this.platform.setSecret(name, stored)
+      } catch {
+        // A leftover secret of the old target is never used and is removed on the next start.
+        if (value !== undefined) failed.push(label)
+      }
+    }
+    if (failed.length) throw new Error(`同步设置已保存，但${failed.join('和')}没有保存，请重新填写`)
   }
 
   private onEngine = () => {
     const snapshot: Snapshot = this.engine.getSnapshot()
-    if (this.busy && !snapshot.busy) {
+    const wasBusy = this.busy
+    this.busy = snapshot.busy
+    // Streaming emits a snapshot per received chunk; finishing generation triggers a sync anyway.
+    if (snapshot.busy) return
+    const signature = changeSignature(snapshot)
+    const changed = signature !== this.signature
+    this.signature = signature
+    if (this.applying) {
+      // `applyLibrary` emits once, synchronously, before it awaits storage: that emit is the merge.
+      this.applying = false
+      return
+    }
+    if (wasBusy) {
       if (this.waitIdle) {
         this.waitIdle = false
         this.later(this.options.idleDelay, true)
       } else {
         this.schedule(this.options.idleDelay)
       }
-    }
-    this.busy = snapshot.busy
-    const signature = configSignature(snapshot)
-    if (signature !== this.signature) {
-      this.signature = signature
-      if (!this.applying) this.schedule(this.options.configDelay)
+    } else if (changed) {
+      this.schedule(this.options.configDelay)
     }
   }
 
@@ -165,10 +316,26 @@ export class SyncController {
     this.timer = setTimeout(() => { void this.sync(manual) }, delay)
   }
 
+  /**
+   * The library part of `syncDav` finishes before the API Key part. When only the API Key part
+   * failed (the sync module stored an error key status during this run), the library is synced
+   * again without the passphrase and the key status of the failed run is kept, so a broken
+   * secrets file never blocks the other data.
+   */
+  private async keyFailure(since: number): Promise<string | null> {
+    try {
+      const raw = await this.platform.get(KEY_STATUS)
+      const parsed = raw ? JSON.parse(raw) as { state?: unknown; updated?: unknown } : null
+      return parsed && parsed.state === 'error' && typeof parsed.updated === 'number' && parsed.updated >= since ? raw : null
+    } catch {
+      return null
+    }
+  }
+
   /** Runs a sync now. Manual calls ignore the error pause. */
   async sync(manual = true): Promise<void> {
     if (!this.configured() || this.disposed) return
-    if (!manual && Date.now() < this.pausedUntil) return
+    if (!manual && (!this.settings.auto || Date.now() < this.pausedUntil)) return
     if (this.running) { this.again = true; return }
     if (this.engine.getSnapshot().busy) {
       this.waitIdle = true
@@ -176,25 +343,39 @@ export class SyncController {
       return
     }
     this.running = true
+    const epoch = this.epoch
+    const settings = this.settings
+    const stale = () => this.disposed || epoch !== this.epoch
     const previous = this.status
+    const startedAt = Date.now()
     this.publish({ state: 'syncing', at: previous.at })
     try {
-      const password = (await this.platform.getSecret(SYNC_PASSWORD)) ?? ''
-      const passphrase = await this.platform.getSecret(SYNC_PASSPHRASE)
-      const config: Dav = { url: this.settings.url, username: this.settings.username, password, ...(passphrase ? { passphrase } : {}) }
-      const merged = await this.run(this.platform, config, pickLibrary(this.engine.getSnapshot()))
-      if (this.disposed) return
+      const target = syncTarget(settings)
+      const password = (await this.readBound(SYNC_PASSWORD, target)) ?? ''
+      const passphrase = await this.readBound(SYNC_PASSPHRASE, target)
+      if (stale()) return
+      const config: Dav = { url: settings.url, username: settings.username, password, ...(passphrase ? { passphrase } : {}) }
+      let merged: Library
+      try {
+        merged = await this.run(this.platform, config, pickLibrary(this.engine.getSnapshot()))
+      } catch (error) {
+        const keyError = passphrase && !stale() ? await this.keyFailure(startedAt) : null
+        if (!keyError) throw error
+        merged = await this.run(this.platform, { url: config.url, username: config.username, password }, pickLibrary(this.engine.getSnapshot()))
+        await this.platform.set(KEY_STATUS, keyError).catch(() => undefined)
+      }
+      if (stale()) return
       this.applying = true
       try {
         await this.engine.applyLibrary(pickLibrary(merged))
       } finally {
         this.applying = false
       }
-      this.signature = configSignature(this.engine.getSnapshot())
+      if (stale()) return
       this.pausedUntil = 0
       this.publish({ state: 'ok', at: Date.now() })
     } catch (error) {
-      if (this.disposed) return
+      if (stale()) return
       if (this.engine.getSnapshot().busy) {
         // Generation started during the upload; retry once it finishes.
         this.waitIdle = true
@@ -205,6 +386,11 @@ export class SyncController {
       }
     } finally {
       this.running = false
+      if (stale() && !this.disposed) {
+        // The target changed or sync was turned off meanwhile; save() already published the new state.
+        if (this.status.state === 'syncing') this.publish(this.idleStatus())
+        if (this.settings.auto) this.again = true
+      }
       if (this.again && !this.disposed) {
         this.again = false
         if (this.status.state !== 'error') this.later(0, true)

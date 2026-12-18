@@ -1,18 +1,20 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Assistant, Engine, Mode, Preset, Provider, Snapshot, Tab, Theme } from '../contracts'
+import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
 import { defaultPreset } from '../engine'
 import { follow, isDirty } from './draft'
 import { checkAddress, live, originOf, uid } from './library'
 import { prefsStore, uiNames, type Prefs, type Ui } from './prefs'
 import type { KeySyncState } from '../sync'
-import { SYNC_PASSPHRASE, SYNC_PASSWORD, type SyncController, type SyncSettings, type SyncStatus } from './sync'
+import { syncTarget, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
 
-const keyNotes: Record<KeySyncState, string> = {
+// 'conflict' is listed ahead of the sync module: once KeySyncState includes it, keyStatus() returns it.
+const keyNotes: Record<KeySyncState | 'conflict', string> = {
   idle: '',
   ok: 'API Key 已用同步密码加密同步。',
   skipped: '未填写同步密码，API Key 没有同步，需在每台设备上分别填写。',
   wrong_passphrase: '同步密码与云端不一致，API Key 没有同步。云端和本机的 Key 都没有改动。',
   error: 'API Key 同步失败，其他数据已同步。',
+  conflict: '有服务商在本机和云端保存了不同的 API Key，两边都已保留，没有互相覆盖，其他数据已同步。如需改用云端的 Key，在「模型服务」中点「清除 Key」，再用正确的同步密码同步一次。',
 }
 
 type Props = {
@@ -188,6 +190,16 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
     } finally { setBusy(false) }
   }
 
+  async function clearKey() {
+    if (!draft || !confirm('清除这台设备保存的 API Key？云端加密保存的 Key 不会删除；填写了同步密码时，下次同步会从云端取回。')) return
+    setBusy(true)
+    try {
+      await engine.setKey(draft.id, '')
+      setKey(''); setHasKey(await engine.hasKey(draft.id))
+      d.setNote({ kind: 'ok', text: '已清除本机的 API Key' })
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+  }
+
   async function saveKey() {
     if (!draft || !key.trim()) return
     setBusy(true)
@@ -229,6 +241,7 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
             <div className="sp-row">
               <input type="password" autoComplete="off" spellCheck={false} placeholder={hasKey ? '••••••••（已保存）' : '粘贴 API Key'} value={key} onChange={e => setKey(e.target.value)} />
               {!d.isNew && <button className="sp-btn" disabled={busy || !key.trim() || dirty} title={dirty ? '请先保存服务商' : undefined} onClick={saveKey}>保存 Key</button>}
+              {!d.isNew && hasKey && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
             </div>
           </Field>
           <Field label="模型" hint={d.isNew || dirty ? '保存后可从服务商拉取模型列表，也可以手动填写模型名。' : '从服务商拉取，或手动填写模型名。'}>
@@ -358,7 +371,7 @@ function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
 
 /* ---------- 涩涩预设 ---------- */
 
-type PresetText = Exclude<keyof Preset, 'id' | 'updated' | 'deleted' | 'name'>
+type PresetText = Exclude<keyof Preset, keyof Row | 'name'>
 const presetFields: { key: PresetText; label: string; hint: string; rows: number }[] = [
   { key: 'system', label: '系统提示词', hint: '涩涩模式下发送给模型的系统提示词。', rows: 6 },
   { key: 'instruction', label: '指令', hint: '每轮附加给模型的工作指令。', rows: 5 },
@@ -432,20 +445,31 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 const statusText: Record<SyncStatus['state'], string> = { off: '未设置', syncing: '正在同步…', ok: '已同步', error: '同步失败' }
 
 function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
-  const [form, setForm] = useState<SyncSettings>(sync.getSettings())
+  // The form waits for the stored settings: saving an empty form would turn sync off and clear the secrets.
+  const [form, setForm] = useState<SyncSettings | null>(null)
+  const [saved, setSaved] = useState<SyncSettings>(sync.getSettings())
   const [password, setPassword] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [clearPassphrase, setClearPassphrase] = useState(false)
-  const [stored, setStored] = useState({ password: false, passphrase: false })
-  const [keyState, setKeyState] = useState<KeySyncState>('idle')
+  const [stored, setStored] = useState<SyncCredentials>({ password: false, passphrase: false })
+  const [keyState, setKeyState] = useState<KeySyncState | 'conflict'>('idle')
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
+
+  async function reload() {
+    const credentials = await sync.credentials().catch(() => ({ password: false, passphrase: false }))
+    setSaved(sync.getSettings())
+    setStored(credentials)
+    return credentials
+  }
 
   useEffect(() => {
     if (sync.disabled) return
     let alive = true
-    Promise.all([sync.hasSecret(SYNC_PASSWORD), sync.hasSecret(SYNC_PASSPHRASE)])
-      .then(([a, b]) => { if (alive) setStored({ password: a, passphrase: b }) }, () => {})
+    sync.ready().then(() => sync.credentials()).catch(() => ({ password: false, passphrase: false })).then(credentials => {
+      if (!alive) return
+      setForm(sync.getSettings()); setSaved(sync.getSettings()); setStored(credentials)
+    })
     return () => { alive = false }
   }, [sync])
 
@@ -457,19 +481,44 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
   }, [sync, status.state, status.at])
 
   if (sync.disabled) return <p className="sp-empty">演示模式不支持同步。</p>
+  if (!form) return <p className="sp-empty">正在读取同步设置…</p>
 
   const problem = form.url.trim() ? checkAddress(form.url) : null
+  const savedTarget = syncTarget(saved)
+  const target = problem ? null : syncTarget(form)
+  const anyStored = stored.password || stored.passphrase
+  // Secrets are bound to the WebDAV origin and user name; see syncTarget in src/app/sync.ts.
+  const closing = !!savedTarget && !form.url.trim()
+  const moved = !!savedTarget && !!form.url.trim() && target !== savedTarget
+  const keep = !closing && !moved
+  const urlHint = problem
+    ?? (closing && anyStored ? '留空保存会关闭同步，并清除本机保存的 WebDAV 密码和同步密码。'
+      : moved && anyStored ? '域名、端口或用户名已变更。保存时会清除本机为原地址保存的 WebDAV 密码和同步密码，请重新填写。'
+        : '例如 https://dav.example.com/sprig/ ，只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。')
 
   async function save(thenSync: boolean) {
+    if (!form) return
     if (problem) return setNote({ kind: 'error', text: problem })
     setSaving(true)
+    const hadPassphrase = stored.passphrase
     try {
       await sync.save(form, password || undefined, clearPassphrase ? null : passphrase || undefined)
-      setStored({ password: stored.password || !!password, passphrase: clearPassphrase ? false : stored.passphrase || !!passphrase })
       setPassword(''); setPassphrase(''); setClearPassphrase(false)
-      setNote({ kind: 'ok', text: form.url.trim() ? '已保存' : '已关闭同步' })
-      if (thenSync && form.url.trim()) void sync.sync(true)
-    } catch (e) { setNote({ kind: 'error', text: message(e) }) } finally { setSaving(false) }
+      const next = sync.getSettings()
+      setForm(next)
+      const credentials = await reload()
+      if (!next.url) setNote({ kind: 'ok', text: anyStored ? '已关闭同步，并清除了本机保存的 WebDAV 密码和同步密码' : '已关闭同步' })
+      else {
+        const parts = ['已保存']
+        if (!credentials.password) parts.push('没有保存 WebDAV 密码，服务器需要密码时同步会失败')
+        if (moved && hadPassphrase && !credentials.passphrase) parts.push('同步密码已清除，需要同步 API Key 时请重新填写')
+        setNote({ kind: 'ok', text: parts.length > 1 ? `${parts.join('。')}。` : parts[0] })
+      }
+      if (thenSync && next.url) void sync.sync(true)
+    } catch (e) {
+      setNote({ kind: 'error', text: message(e) })
+      await reload()
+    } finally { setSaving(false) }
   }
 
   return (
@@ -482,24 +531,24 @@ function Sync({ sync, status }: { sync: SyncController; status: SyncStatus }) {
         {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
       </div>
       {keyNotes[keyState] && <p className={`sp-note is-${keyState === 'ok' ? 'ok' : 'error'}`} role="status">{keyNotes[keyState]}</p>}
-      <Field label="WebDAV 地址" hint={problem ?? '例如 https://dav.example.com/sprig/ ，只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。'}>
+      <Field label="WebDAV 地址" hint={urlHint}>
         <input value={form.url} inputMode="url" spellCheck={false} aria-invalid={!!problem} onChange={e => setForm({ ...form, url: e.target.value })} />
       </Field>
       <div className="sp-grid">
         <Field label="用户名"><input value={form.username} autoComplete="off" onChange={e => setForm({ ...form, username: e.target.value })} /></Field>
-        <Field label="密码" hint="只保存在本机的安全存储中">
-          <input type="password" autoComplete="off" placeholder={stored.password ? '已保存，留空不修改' : ''} value={password} onChange={e => setPassword(e.target.value)} />
+        <Field label="密码" hint="只保存在本机的安全存储中，只用于这个地址和用户名">
+          <input type="password" autoComplete="off" disabled={!form.url.trim()} placeholder={keep && stored.password ? '已保存，留空不修改' : moved && stored.password ? '请重新填写' : ''} value={password} onChange={e => setPassword(e.target.value)} />
         </Field>
       </div>
-      <Field label="同步密码（可选）" hint="只用于加密同步的 API Key，其他数据不加密。各设备填写相同的同步密码；未填写或填错时，其他数据照常同步，API Key 不同步。">
+      <Field label="同步密码（可选）" hint="只用于加密同步的 API Key，与 WebDAV 密码无关，其他数据不加密。各设备填写相同的同步密码；未填写或填错时，其他数据照常同步，API Key 不同步。">
         <div className="sp-row">
-          <input type="password" autoComplete="off" disabled={clearPassphrase} placeholder={stored.passphrase ? '已保存，留空不修改' : '不加密'} value={passphrase} onChange={e => setPassphrase(e.target.value)} />
-          {stored.passphrase && <label className="sp-check"><input type="checkbox" checked={clearPassphrase} onChange={e => setClearPassphrase(e.target.checked)} />清除</label>}
+          <input type="password" autoComplete="off" disabled={clearPassphrase || !form.url.trim()} placeholder={keep && stored.passphrase ? '已保存，留空不修改' : moved && stored.passphrase ? '请重新填写，留空则不同步 API Key' : '不加密'} value={passphrase} onChange={e => setPassphrase(e.target.value)} />
+          {keep && stored.passphrase && <label className="sp-check"><input type="checkbox" checked={clearPassphrase} onChange={e => setClearPassphrase(e.target.checked)} />清除</label>}
         </div>
       </Field>
       <label className="sp-switch">
         <input type="checkbox" checked={form.auto} onChange={e => setForm({ ...form, auto: e.target.checked })} />
-        <span><strong>自动同步</strong><br /><small>启动、回到前台、回复生成完毕和修改设置后自动同步。同步失败后暂停 1 分钟。</small></span>
+        <span><strong>自动同步</strong><br /><small>启动、回到前台、回复生成完毕，以及修改设置、话题、消息、分支或 API Key 后自动同步。同步失败后暂停 1 分钟。</small></span>
       </label>
       <div className="sp-info">
         <p>同步内容：模型服务商、助手、涩涩预设、话题和消息。界面风格、主题和同步设置只保存在本机。</p>
