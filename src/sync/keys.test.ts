@@ -12,7 +12,7 @@ import { allowedUrl } from '../platform/net'
 import { decryptSecretsEnvelope, encryptSecretsPayload, type SecretEntry } from './crypto'
 import { DavError, isLoopbackHost, resolveDavConfig, validateSafeOrigin } from './dav'
 import { getKeySyncStatus, KEY_SYNC_STATUS_KEY, syncDav } from './index'
-import { computeKeyScope, parseKeySyncStatus } from './secrets'
+import { computeKeyScope, parseKeySyncStatus, suspendKeyBaselines } from './secrets'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -318,6 +318,101 @@ describe('API Key sync between two devices over loopback WebDAV', () => {
     expect(await localKey(b)).toBe('sk-fake-prod')
     expect(await b.engine.hasKey(PROVIDER_ID)).toBe(true)
     expect(remoteFile()).toEqual(cloud)
+  })
+
+  for (const interruption of ['skipped', 'wrong_passphrase'] as const) {
+    for (const order of ['key-after-interrupted-sync', 'key-before-interrupted-sync'] as const) {
+      it(`does not upload a temporary key entered around a ${interruption} sync (${order})`, async () => {
+        const { a, b } = await seededPair('sk-fake-official')
+        const cloud = remoteFile()!
+        const interrupted = interruption === 'skipped' ? config() : config('FAKE-WRONG-PASSPHRASE')
+
+        if (order === 'key-before-interrupted-sync') await b.engine.setKey(PROVIDER_ID, 'sk-fake-temporary')
+        await sync(b, interrupted)
+        expect((await getKeySyncStatus(b.platform)).state).toBe(interruption)
+        if (order === 'key-after-interrupted-sync') await b.engine.setKey(PROVIDER_ID, 'sk-fake-temporary')
+        await sync(b, interrupted)
+        expect(remoteFile()).toEqual(cloud)
+
+        // The correct passphrase again: both sides are kept and the conflict is reported.
+        await sync(b, config(VAULT))
+        const status = await getKeySyncStatus(b.platform)
+        expect(status.state).toBe('conflict')
+        expect(status.conflicts).toEqual([PROVIDER_ID])
+        expect(status.uploadedCount).toBe(0)
+        expect(remoteFile()).toEqual(cloud)
+        expect(await localKey(b)).toBe('sk-fake-temporary')
+
+        // The conflict stays on later syncs with the correct passphrase.
+        await sync(b, config(VAULT))
+        expect((await getKeySyncStatus(b.platform)).state).toBe('conflict')
+        expect(remoteFile()).toEqual(cloud)
+        await sync(a, config(VAULT))
+        expect(await localKey(a)).toBe('sk-fake-official')
+
+        // Clearing the local key adopts the cloud key, and normal rotation works again afterwards.
+        await b.engine.setKey(PROVIDER_ID, '')
+        await sync(b, config(VAULT))
+        expect(await localKey(b)).toBe('sk-fake-official')
+        expect((await getKeySyncStatus(b.platform)).state).toBe('ok')
+        await b.engine.setKey(PROVIDER_ID, 'sk-fake-rotated-after')
+        await sync(b, config(VAULT))
+        await sync(a, config(VAULT))
+        expect(await localKey(a)).toBe('sk-fake-rotated-after')
+      })
+    }
+
+    it(`imports a normal cloud update after a ${interruption} sync when the local key is unchanged`, async () => {
+      const { a, b } = await seededPair('sk-fake-before')
+      await sync(b, interruption === 'skipped' ? config() : config('FAKE-WRONG-PASSPHRASE'))
+      await a.engine.setKey(PROVIDER_ID, 'sk-fake-cloud-update')
+      await sync(a, config(VAULT))
+
+      await sync(b, config(VAULT))
+      const status = await getKeySyncStatus(b.platform)
+      expect(status.state).toBe('ok')
+      expect(status.importedCount).toBe(1)
+      expect(await localKey(b)).toBe('sk-fake-cloud-update')
+
+      // Once a correct sync has completed, a local rotation uploads again.
+      await b.engine.setKey(PROVIDER_ID, 'sk-fake-b-rotation')
+      await sync(b, config(VAULT))
+      await sync(a, config(VAULT))
+      expect(await localKey(a)).toBe('sk-fake-b-rotation')
+    })
+  }
+
+  it('holds a key entered after the app reports a cleared passphrase even when no sync ran in between', async () => {
+    const { b } = await seededPair('sk-fake-official-app')
+    const cloud = remoteFile()!
+    // The settings screen clears the passphrase and, without any sync, the user enters a temporary key.
+    await suspendKeyBaselines(b.platform)
+    await b.engine.setKey(PROVIDER_ID, 'sk-fake-temporary-app')
+    await sync(b, config(VAULT))
+    expect((await getKeySyncStatus(b.platform)).state).toBe('conflict')
+    expect(remoteFile()).toEqual(cloud)
+    expect(await localKey(b)).toBe('sk-fake-temporary-app')
+  })
+
+  it('does not upload a temporary key to another target after skipping key sync on one target', async () => {
+    const { b } = await seededPair('sk-fake-official-x')
+    const first = space
+    const cloudFirst = remoteFile(first)!
+    spaceSeq += 1
+    const second = `keys-${spaceSeq}`
+    await writeRemoteEntries([{ providerId: PROVIDER_ID, origin: ORIGIN, apiKey: 'sk-fake-official-x', updated: 1 }], second)
+    await sync(b, config(VAULT, second))
+    expect((await getKeySyncStatus(b.platform)).state).toBe('ok')
+    const cloudSecond = remoteFile(second)!
+
+    await sync(b, config(undefined, second))
+    await b.engine.setKey(PROVIDER_ID, 'sk-fake-temporary-x')
+    await sync(b, config(VAULT, first))
+    expect((await getKeySyncStatus(b.platform)).state).toBe('conflict')
+    expect(remoteFile(first)).toEqual(cloudFirst)
+    await sync(b, config(VAULT, second))
+    expect((await getKeySyncStatus(b.platform)).state).toBe('conflict')
+    expect(remoteFile(second)).toEqual(cloudSecond)
   })
 
   it('propagates a one-sided rotation and reports a conflict when both devices rotate the same key', async () => {

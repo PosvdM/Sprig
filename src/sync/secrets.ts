@@ -46,6 +46,10 @@ export interface KeySyncStatus {
 /**
  * 同步基线：本设备上次与某个 WebDAV 目标确认一致的 Key 摘要。
  * 只存加盐摘要，不存 Key 本身。
+ *
+ * `suspended`：基线建立后，本机曾在没有同步密码或密码错误的情况下同步（或应用层报告同步密码被清空、更换）。
+ * 这期间本机填写的 Key 可能只是临时的，因此本机 Key 与基线不同时不再当作单边轮换上传，
+ * 只在本机 Key 与基线相同（可安全导入云端更新）或与云端相同时重新建立基线并清除标记。
  */
 interface StoredKeyMeta {
   providerId: string
@@ -53,6 +57,7 @@ interface StoredKeyMeta {
   salt: string
   hash: string
   updated: number
+  suspended?: true
 }
 
 /** 本机某个服务商的 Key 槽位：`api:<id>` 和 `origin:<id>` 的原始值。 */
@@ -193,13 +198,15 @@ function parseMetaList(value: unknown): Map<string, StoredKeyMeta> {
       typeof item.updated === 'number' &&
       Number.isFinite(item.updated)
     ) {
-      map.set(item.providerId, {
+      const meta: StoredKeyMeta = {
         providerId: item.providerId,
         origin: item.origin,
         salt: item.salt,
         hash: item.hash,
         updated: item.updated,
-      })
+      }
+      if (item.suspended === true) meta.suspended = true
+      map.set(item.providerId, meta)
     }
   }
   return map
@@ -239,6 +246,29 @@ async function writeAllKeyMeta(
     )
   }
   await platform.set(KEY_SYNC_META_KEY, JSON.stringify({ version: KEY_SYNC_META_VERSION, scopes: out }))
+}
+
+/**
+ * 给全部 WebDAV 目标的全部基线加上 `suspended` 标记，见 `StoredKeyMeta`。
+ * 本机 Key 不区分目标，在一个目标上跳过同步期间填写的临时 Key 同样不能上传到其他目标，因此不只标记当前目标。
+ *
+ * 同步模块在没有同步密码或密码错误时自动调用。应用层在保存设置时清空或更换了同步密码，
+ * 应在保存后调用一次：这样即使期间没有运行过同步，之后填写的 Key 也不会被当作单边轮换上传。
+ * 不能在 `withKeyAccess` 的操作内调用。
+ */
+export async function suspendKeyBaselines(platform: Platform): Promise<void> {
+  await withKeyAccess(platform, async () => {
+    const all = await readAllKeyMeta(platform)
+    let changed = false
+    for (const map of all.values()) {
+      for (const [providerId, meta] of map) {
+        if (meta.suspended) continue
+        map.set(providerId, { ...meta, suspended: true })
+        changed = true
+      }
+    }
+    if (changed) await writeAllKeyMeta(platform, all)
+  })
 }
 
 /**
@@ -306,8 +336,10 @@ interface LocalSnapshot {
  * 加密同步 API Key。普通数据已经同步完成，这里的任何失败只记录到 `sync:keyStatus`，不抛出。
  *
  * 判断以本设备与同一 WebDAV 目标上次确认一致的基线为准，不比较时间戳：
- * - 只有一方相对基线有变化时，采用变化的一方；
+ * - 只有一方相对基线有变化时，采用变化的一方；基线带 `suspended` 标记时，本机一方的变化不上传，记为冲突；
  * - 双方都有变化，或没有基线而双方不同，记为冲突，本机和云端都不改动。
+ *
+ * 同步密码为空或错误时，给全部基线加上 `suspended` 标记，见 `suspendKeyBaselines`。
  */
 export async function syncSecrets(
   platform: Platform,
@@ -322,6 +354,13 @@ export async function syncSecrets(
       state: 'skipped',
       updated: Date.now(),
       message: '未配置同步口令，已跳过 API Key 加密同步',
+    }
+    try {
+      await suspendKeyBaselines(platform)
+    } catch (err) {
+      const message = errorMessage(err, '保存 API Key 同步记录失败')
+      await reportKeyError(platform, message)
+      return { state: 'error', updated: Date.now(), message }
     }
     try {
       await writeKeySyncStatus(platform, status)
@@ -373,7 +412,8 @@ async function runSecretsSync(
         remoteEntries = (await decryptSecretsEnvelope(remoteRes.body, passphrase)).entries
       } catch (err) {
         if (err instanceof WrongPassphraseError) {
-          // 口令错误时不覆盖远端密文，也不改动本机 Key。
+          // 口令错误时不覆盖远端密文，也不改动本机 Key；之后本机 Key 的变化需要重新确认。
+          await suspendKeyBaselines(platform)
           const status: KeySyncStatus = {
             state: 'wrong_passphrase',
             updated: Date.now(),
@@ -479,7 +519,7 @@ async function runSecretsSync(
       const remoteChanged = !(await matchesMeta(meta, providerId, origin, remoteEntry.apiKey))
       if (hasBase && !localChanged && remoteChanged) {
         actions.push({ kind: 'import', entry: remoteEntry, expected: slot })
-      } else if (hasBase && localChanged && !remoteChanged) {
+      } else if (hasBase && localChanged && !remoteChanged && !meta.suspended) {
         const entry: SecretEntry = {
           providerId,
           origin,
@@ -565,7 +605,7 @@ async function applyActions(
     // 基线在本次同步期间被另一次同步改过时，不用本次的结果覆盖。
     const before = baseMeta.get(providerId)
     const now = currentMeta.get(providerId)
-    if (before?.hash !== now?.hash || before?.origin !== now?.origin) continue
+    if (before?.hash !== now?.hash || before?.origin !== now?.origin || before?.suspended !== now?.suspended) continue
     try {
       if (action.kind === 'import') {
         const current = await readSlot(platform, providerId)

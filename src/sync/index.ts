@@ -16,6 +16,7 @@ export { mergeLibraries } from './merge'
 export {
   getKeySyncStatus,
   parseKeySyncStatus,
+  suspendKeyBaselines,
   KEY_SYNC_STATUS_KEY,
   type KeySyncState,
   type KeySyncStatus,
