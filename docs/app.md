@@ -44,7 +44,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
   - 本机修改服务商来源或删除服务商时，`saveProvider` 会排队解绑（先清 `origin:<id>` 再删 `api:<id>`）。每次本机成功写入或清除 Key 后，引擎递增内存字段 `Snapshot.keyRevision`（不落盘、不同步），供同步调度触发同步。
 - `assistants`（「助手」）：助手的增删改和复制，可切换普通对话和涩涩模式，选择服务商、模型、涩涩预设，设置温度和最大输出 tokens。
 - `presets`（「涩涩预设」）：涩涩预设的增删改、复制和恢复默认。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。
-- `sync`（「同步」）：WebDAV 设置、自动同步开关、同步状态、旧版本无归属密码提示，以及上次同步中 API Key 部分的结果（`SyncController.keyStatus()` 读取 `sync:keyStatus`）：已加密同步、未填写同步密码而跳过、同步密码与云端不一致、冲突、来源不符跳过或失败。存在来源不符的服务商时提供「打开「模型服务」」入口。
+- `sync`（「同步」）：WebDAV 设置、自动同步开关、同步状态、旧版本无归属密码提示，以及上次同步中 API Key 部分的结果（`SyncController.keyStatus()` 读取 `sync:keyStatus`）：已加密同步、未填写同步密码而跳过、同步密码与云端不一致、冲突、来源不符跳过或失败。如果有服务商的 Key 与当前地址不符，用户可点击“打开「模型服务」”查看详情。
 - `appearance`（「外观」）：界面风格和主题。
 
 列表只显示 `deleted` 不为真的行。删除操作保存一条 `deleted: true` 的墓碑，`updated` 由引擎刷新，并在墓碑的 `base` 字段记录删除前可见版本的 `updated`。
@@ -85,7 +85,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 | `sync:keyStatusScope` | `platform.set` | `sync:keyStatus` 对应的规范目录与用户名 |
 | `sync:keyMeta` | `platform.set` | 按密钥文件完整 URL 与用户名隔离的加盐摘要基线（v2） |
 
-WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.json`（PBKDF2-SHA256 600,000 次 + AES-256-GCM），两者均通过 `If-None-Match` / `If-Match` / `If-Unmodified-Since` 做乐观并发控制，412 冲突最多重试 4 次。
+WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.json`（PBKDF2-SHA256 600,000 次 + AES-256-GCM），两者均通过 `If-None-Match` / `If-Match` / `If-Unmodified-Since` 做乐观并发控制。每个文件最多尝试 4 次。首次写入遇到 HTTP 412 冲突后，最多再试 3 次。
 
 ### 凭据绑定与读失败保护
 
@@ -105,8 +105,8 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 `SyncController`（`src/app/sync.ts`）把 `pickLibrary(snapshot)` 的五张表交给 `syncDav`，再把结果交给 `engine.applyLibrary`。调度与并发规则：
 
 - **触发来源**：变更指纹 `changeSignature` 覆盖全部五张表（每行的 `id`、`updated`、`deleted`）以及引擎内存中的 `keyRevision`；仅在引擎空闲时计算，流式输出时不读取消息正文。开启自动同步且配置有效时，在启动、页面回到前台（`visibilitychange`）、回复生成完毕（`busy` 由真变假）以及五张表或 `keyRevision` 变化后触发。本地变动防抖 3 秒（`configDelay`），生成完毕后延迟 1.5 秒（`idleDelay`）。
-- **单飞与空闲等待**：同一时间只运行一次同步，期间的请求合并为一次后续同步（区分手动和自动）。引擎生成回复期间不执行同步，等生成完毕后再运行；上传期间引擎开始生成导致 `applyLibrary` 被拒时，同样标记等待并在生成完毕后重试。`applyLibrary` 引起的快照变化不计为本地变动，不会触发二次同步。
-- **失败退避与补同步**：同步失败后暂停自动触发 1 分钟（`errorPause`），手动同步不受影响。退避期间纯回前台或周期触发不会反复重试永久性错误；但在失败过程或退避 1 分钟内产生的本地改动（`dirty`）会排期到退避结束且引擎空闲后补同步一次。
+- **同步排队与空闲等待**：同一时间只运行一次同步，期间的请求合并为一次后续同步（区分手动和自动）。引擎生成回复期间不执行同步，等生成完毕后再运行；上传期间引擎开始生成导致 `applyLibrary` 被拒时，同样标记等待并在生成完毕后重试。`applyLibrary` 引起的快照变化不计为本地变动，不会触发二次同步。
+- **失败退避与补同步**：同步失败后暂停自动触发 1 分钟（`errorPause`），手动同步不受影响。暂停期间回到前台不会触发重试。如果本地在同步过程中或暂停期间有改动（`dirty`），控制器会在暂停结束且引擎空闲后补同步一次。
 - **保存队列与请求排队**：`save()` 调用通过内部 Promise 队列串行执行，不等待旧的网络请求完成。在 `save()` 写入设置与两种密码期间调用 `sync()` 时，同步会先等待当前保存队列结束再以新配置发起，避免读写半更新凭据或串目录。
 - **切目录/换凭据与 `options.current` 失效**：修改同步目标（来源或用户名）、切换同源同账号下的目录路径、修改任一密码或从损坏设置恢复时，`save()` 先在 `withKeyAccess` 密钥锁内递增 `epoch`，清空待执行定时器与等待状态，并在目标或目录变更时清空内存和持久化的 `sync:keyStatus` 与 `sync:keyStatusScope`。进行中的同步通过 `syncDav(..., { current })` 的 `options.current` 回调检查 `epoch` 是否仍有效；一旦失效，该次同步不再写入远端密钥文件，也不在密钥锁内写入本机 API Key、基线或 `sync:keyStatus`，调用方同时丢弃其返回的 `Library`。
 
