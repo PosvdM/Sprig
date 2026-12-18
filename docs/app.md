@@ -18,7 +18,7 @@
 ## 对话模式、预设与工具记录
 
 - **模式与标识**：代码和存储中使用内部模式值 `chat`（界面显示「普通对话」）和 `gemini`（界面显示「涩涩模式」，助手列表、消息标签和模式切换短标签为「涩涩」）。内置默认涩涩预设的内部 ID 为 `preset-gemini`，默认名称为「涩涩模式」。引擎与界面不限制模型名，兼容任意真实模型 ID。每次请求使用哪个服务商和模型见[模型选择](#模型选择)。
-- **助手系统提示词**：普通对话把非空的 `assistant.system` 作为请求的 system 消息。涩涩模式的 system 消息只有 `preset.system`，轮次指令只有 `preset.instruction`；助手的系统提示词可能包含涩涩内容，因此作为文档的一部分放进本轮 `read_document` 的工具结果：去除首尾空白后非空时，第二、三次请求里的工具结果为 `{"assistant_setting": <设定>, "request": <套用模板后的本轮输入>}`，为空时为 `{"request": ...}`。第一次请求还没有工具结果，不含设定。保存的 `trace` 只记录 `{"request": ...}`，所以回放历史轮次时不会重复发送旧设定，每轮只带发送时助手的当前设定，已保存的助手和预设也不被改写。
+- **助手系统提示词**：普通对话把非空的 `assistant.system` 作为请求的 system 消息。涩涩模式的 system 消息只有 `preset.system`，轮次指令只有 `preset.instruction`；助手的系统提示词可能包含涩涩内容，因此作为文档的一部分放进本轮 `read_document` 的工具结果：去除首尾空白后非空时，第二、三次请求里的工具结果为 `{"assistant_setting": <设定>, "request": <套用模板后的本轮输入>}`，为空时为 `{"request": ...}`。引擎按对象本身替换本轮这一条 `read_document` 结果，服务商给读、写两次工具调用使用相同 ID 时，`write_document` 的保存回执不受影响。第一次请求还没有工具结果，不含设定。保存的 `trace` 只记录 `{"request": ...}`，所以回放历史轮次时不会重复发送旧设定，每轮只带发送时助手的当前设定，已保存的助手和预设也不被改写。
 - **涩涩预设缺失行为**：助手处于 `gemini` 模式时，引擎按 `assistant.presetId` 查找未删除的预设，不回退到其他预设。仅当 `presetId === 'preset-gemini'` 且库中完全不存在 `preset-gemini` 记录（包括墓碑）时，才回退到 `defaultPreset()`。若指定的预设不存在或已删除，引擎不发起网络请求，直接将本轮助手回复记为 `error`（提示在「设置 → 助手」中重新选择预设），重新选定预设后可直接重试。
 - **工具记录（`Message.trace`）**：涩涩模式按 `read_document` → `write_document` → 最终普通回复（等于 `preset.expected`）三段往返执行，正文落盘并完成最终回复后才标记 `done`。构造下一轮上下文（`contextFor`）时只回放当前分支上状态为 `done` 的轮次；双方均为 `gemini` 模式且 `traceComplete(reply.trace)` 为真（每次工具调用均有对应响应、恰好一次 `write_document` 且末尾为无工具调用的普通回复）时回放完整工具轨迹，否则回放纯文本。编辑助手回复生成同级版本时，完整 `trace` 会同步更新 `write_document` 的参数和返回字数，不完整则丢弃 `trace`。
 - **界面展示与脱敏**：两个界面共用 `src/trace.ts` 解析工具明细。折叠态通过 `hasTraceIssue` 做轻量异常检查；展开时通过 `redactTraceValue` 和 `redactTraceString` 对敏感字段名、鉴权头、带凭据 URL、常见 Key 模式和本机用户目录做脱敏与截断，并兼容旧格式记录。
@@ -42,7 +42,7 @@
 
 ## 话题分支与生成状态
 
-- `engine.forkTopic(messageId)` 把从根消息到该消息的当前路径复制为同一助手下的新话题并选中。新话题沿用原标题和 `modelOverride`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成或正在写入最终状态的回复时拒绝分支。
+- `engine.forkTopic(messageId)` 把从根消息到该消息的当前路径复制为同一助手下的新话题并选中。新话题标题为「分支 · 」加原标题（原标题已有该前缀时不再叠加），并沿用原话题的 `modelOverride`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成或正在写入最终状态的回复时拒绝分支。
 - `Snapshot.generation`（`{ messageId, startedAt }`）在每次生成开始时记录助手回复的 ID 和 `Date.now()`，与 `busy` 同时设置和清除，供界面显示已等待的秒数。它只存在于内存快照，不入库、不同步。未发请求就记为错误的回复（如缺少模型或预设）不设置该字段。
 
 ## 界面偏好
@@ -83,7 +83,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 
 同步模块（`src/sync/merge.ts` 的 `mergeLibraries`）与引擎（`src/engine/library.ts` 的 `mergeLibrary`）共用 `src/sync/recovery.ts` 的 `mergeRowMaps`，按行 ID 合并 `Library` 的五张表（`providers`、`assistants`、`presets`、`topics`、`messages`）：
 
-- **单行胜出规则**：`pickRowWinner` 优先选择 `updated` 较大的版本；时间相同时墓碑优先，其次非 `pending` 消息优先，再其次规范 JSON 较大者优先，与参数顺序无关。上传前 `prepareUploadLibrary` 会剔除本地 `pending` 消息并临时将指向 `pending` 消息的话题 `leafId` 回退到已落定祖先；合并后 `restoreLocalActiveState` 在话题未被更新的远端删除覆盖的前提下恢复本地 `pending` 状态。
+- **单行胜出规则**：`pickRowWinner` 优先选择 `updated` 较大的版本；时间相同时墓碑优先，其次非 `pending` 消息优先，再其次比较去掉 `legacyDroppedFields`（话题的 `modelOverride`、消息的 `providerId`）后的规范 JSON，较大者优先；仍相同时保留带有这些字段的版本，最后比较完整规范 JSON。每一步都只按单行自身的值比较，结果与参数顺序无关且满足传递性。上传前 `prepareUploadLibrary` 会剔除本地 `pending` 消息并临时将指向 `pending` 消息的话题 `leafId` 回退到已落定祖先；合并后 `restoreLocalActiveState` 在话题未被更新的远端删除覆盖的前提下恢复本地 `pending` 状态。
 - **`Row.base` 与配置删除冲突副本**：删除服务商、助手、预设或话题时，墓碑在 `base` 字段记录删除设备当时看到的版本 `updated`（同步文档仅保留墓碑上 `0 <= base <= updated` 的值）。合并服务商、助手或预设时，若删除方胜出但另一方有未被删除涵盖的修改（内容不同，且墓碑缺少 `base` 或修改版 `updated > tomb.base`），生成派生 ID（追加 `~r`，已有被删副本且未涵盖时继续追加，最多 16 层）并带「（冲突）」后缀的副本。副本使用新 ID，不会自动带走原服务商的 API Key，也不会改写其他行的引用。
 - **话题删除、离线续写与恢复叶节点**：
   - 删除话题会为删除设备可见的全部消息写入墓碑。合并时，已删除话题下仍存活的非 `pending` 消息迁入恢复话题（ID 为 `<topicId>~r`，已删除则顺延），标题加「（已恢复）」；仅当父消息同属该次恢复且在任一输入中确实位于原话题时才保留 `parentId`，已删除的祖先不重新接回。
@@ -94,7 +94,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 - **助手删除与话题恢复**：被删除的助手下若有删除方未见过的新消息（或接收了恢复消息的话题），会创建带「（已恢复）」标记的助手副本并将这些话题迁过去；没有新消息的旧话题保持隐藏。
 - **合并局限**：
   - 两台设备离线同时修改同一条服务商、助手、预设或话题元数据（包括 `modelOverride`）时，不做字段级合并，按 `pickRowWinner` 保留较新的一份。
-  - `Topic.modelOverride` 和 `Message.providerId` 由同步模块校验：覆盖值必须是只含字符串 `providerId`、`model` 的对象（多余字段丢弃），`providerId` 必须是字符串，否则整行无效，避免只丢弃覆盖值后把请求发给默认服务商。不认识这两个字段的旧版本在同步时会去掉它们且不改变 `updated`，而时间相同时 `pickRowWinner` 可能选中去掉字段的版本，所以与旧版本设备同步同一目录时，话题的模型选择和回复记录的服务商可能丢失，话题回到跟随助手默认模型。
+  - `Topic.modelOverride` 和 `Message.providerId` 由同步模块校验：覆盖值必须是只含字符串 `providerId`、`model` 的对象（多余字段丢弃），`providerId` 必须是字符串，否则整行无效，避免只丢弃覆盖值后把请求发给默认服务商。不认识这两个字段的旧版本在同步时会去掉它们且不改变 `updated`；这样的行与原行只差这两个字段，合并时保留原行。本机清除话题模型时总会写入更大的 `updated`，不会被旧值撤回。旧版本设备对同一行做了新的修改（如重命名话题、切换分支，或合并恢复时迁移消息）后，新版本更新且不含这两个字段，话题会回到跟随助手默认模型。
   - 已经在旧版本中被拆散、且双方输入都不再保留父消息原话题归属证据的旧记录，不会自动重新拼接。
 
 ## WebDAV 凭据、API Key 同步与调度

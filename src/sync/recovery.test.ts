@@ -422,6 +422,89 @@ describe('row winner', () => {
     expect(mergeLibrary(lib({ topics: [y] }), lib({ topics: [x] })).topics[0]).toEqual(fromSync)
   })
 
+  describe('fields older versions drop', () => {
+    const override = { providerId: 'p2', model: 'm2' }
+    /** What an older version uploads: the same row without the fields it does not know. */
+    const legacyTopic = (t: Topic): Topic => {
+      const { modelOverride: _dropped, ...rest } = t
+      return rest
+    }
+    const legacyMsg = (m: Message): Message => {
+      const { providerId: _dropped, ...rest } = m
+      return rest
+    }
+
+    it('keeps modelOverride and providerId over the same row synced by an older version', () => {
+      const t = topic({ modelOverride: override })
+      const m = msg({ id: 'm2', parentId: 'm1', role: 'assistant', model: 'm2', providerId: 'p2' })
+      expect(pickRowWinner(t, legacyTopic(t))).toBe(t)
+      expect(pickRowWinner(legacyTopic(t), t)).toBe(t)
+      expect(pickRowWinner(m, legacyMsg(m))).toBe(m)
+      expect(pickRowWinner(legacyMsg(m), m)).toBe(m)
+      const local = lib({ topics: [t], messages: [m1, m] })
+      const old = lib({ topics: [legacyTopic(t)], messages: [m1, legacyMsg(m)] })
+      for (const merged of [mergeLibraries(local, old), mergeLibraries(old, local), mergeLibrary(local, old), mergeLibrary(old, local)]) {
+        expect(byId(merged.topics, 't1')!.modelOverride).toEqual(override)
+        expect(byId(merged.messages, 'm2')!.providerId).toBe('p2')
+      }
+      // The document an older version reads and writes back changes nothing on the next merge.
+      const roundTrip = parseRemoteLibraryDocument(serializeLibraryDocument(mergeLibraries(local, old)))
+      expect(mergeLibraries(roundTrip, old)).toEqual(mergeLibraries(local, old))
+    })
+
+    it('keeps a newer clear and newer content', () => {
+      const t = topic({ modelOverride: override })
+      const cleared = legacyTopic({ ...t, updated: t.updated + 1 })
+      expect(pickRowWinner(t, cleared)).toBe(cleared)
+      expect(pickRowWinner(cleared, t)).toBe(cleared)
+      expect('modelOverride' in mergeLibraries(lib({ topics: [t] }), lib({ topics: [cleared] })).topics[0]).toBe(false)
+      // At the same time, other content decides first; the fields only break a tie of equal content.
+      // '甲' sorts after '乙', so the renamed version without the field wins on content.
+      const renamed = legacyTopic(topic({ title: '甲' }))
+      const original = topic({ title: '乙', modelOverride: override })
+      expect(pickRowWinner(original, renamed)).toBe(renamed)
+      expect(pickRowWinner(renamed, original)).toBe(renamed)
+    })
+
+    it('keeps tombstones and settled messages first', () => {
+      const t = topic({ modelOverride: override })
+      const tomb = legacyTopic({ ...t, deleted: true, base: 40 })
+      expect(pickRowWinner(t, tomb)).toBe(tomb)
+      expect(pickRowWinner(tomb, t)).toBe(tomb)
+      const pending = msg({ id: 'm2', role: 'assistant', status: 'pending', providerId: 'p2' })
+      const settled = legacyMsg({ ...pending, status: 'error' })
+      expect(pickRowWinner(pending, settled)).toBe(settled)
+      expect(pickRowWinner(settled, pending)).toBe(settled)
+    })
+
+    it('orders versions with equal timestamps transitively', () => {
+      const versions: Topic[] = [
+        topic({ modelOverride: override }),
+        topic({ modelOverride: { providerId: 'p3', model: 'm3' } }),
+        legacyTopic(topic()),
+        topic({ title: '乙', modelOverride: override }),
+        legacyTopic(topic({ title: '乙' })),
+        topic({ deleted: true, base: 40 }),
+      ]
+      const fold = (rows: Topic[]) => rows.reduce((a, b) => pickRowWinner(a, b))
+      const expected = fold(versions)
+      const permutations = (rows: Topic[]): Topic[][] => (rows.length <= 1 ? [rows] : rows.flatMap((r, i) => permutations([...rows.slice(0, i), ...rows.slice(i + 1)]).map((p) => [r, ...p])))
+      for (const order of permutations(versions)) expect(fold(order)).toBe(expected)
+      for (const a of versions)
+        for (const b of versions)
+          for (const c of versions) {
+            if (pickRowWinner(a, b) === a && pickRowWinner(b, c) === b) expect(pickRowWinner(a, c)).toBe(a)
+          }
+    })
+
+    it('does not treat an assistant providerId as droppable', () => {
+      const x = assistant({ providerId: 'p1' })
+      const y = assistant({ providerId: 'p2' })
+      expect(pickRowWinner(x, y)).toBe(pickRowWinner(y, x))
+      expect(pickRowWinner(x, y)).toBe(y)
+    })
+  })
+
   it('keeps the local order in the engine merge and appends new rows', () => {
     const local = lib({ assistants: [assistant({ id: 'z' }), assistant({ id: 'b' })] })
     const incoming = lib({ assistants: [assistant({ id: 'a' }), assistant({ id: 'b', updated: 99 })] })

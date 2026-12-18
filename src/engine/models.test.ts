@@ -350,6 +350,20 @@ describe('Gemini mode assistant setting', () => {
     expect(JSON.parse(currentRead(ctx.calls[8], 'r3').content)).toEqual({ assistant_setting: SETTING, request: '要求：c' })
   })
 
+  it('adds the setting only to the read result when the provider reuses the read call id for the write call', async () => {
+    const ctx = await setup()
+    toGemini(ctx, SETTING)
+    ctx.replies.push(() => tool('read_document', {}, 'call_0'), () => tool('write_document', { text: '正文' }, 'call_0'), () => text('OK'))
+    await ctx.engine.send('a')
+    expect(path(ctx)[1]).toMatchObject({ status: 'done', text: '正文' })
+    const tools = ctx.calls[2].body.messages.filter((m: any) => m.role === 'tool')
+    expect(tools).toEqual([
+      { role: 'tool', tool_call_id: 'call_0', content: JSON.stringify({ assistant_setting: SETTING, request: 'a' }) },
+      { role: 'tool', tool_call_id: 'call_0', content: JSON.stringify({ saved: true, characters: 2 }) },
+    ])
+    expect(path(ctx)[1].trace!.filter((s) => s.role === 'tool').map((s) => s.content)).toEqual([JSON.stringify({ request: 'a' }), JSON.stringify({ saved: true, characters: 2 })])
+  })
+
   it('sends the document unchanged for an assistant without a setting', async () => {
     const ctx = await setup()
     toGemini(ctx, '   ')
@@ -392,7 +406,8 @@ describe('forkTopic', () => {
     const fork = topicOf(ctx)
     expect(fork.id).not.toBe(source.id)
     expect(s.topicId).toBe(fork.id)
-    expect(fork).toMatchObject({ assistantId: source.assistantId, title: source.title, modelOverride: { providerId: B, model: 'mb' } })
+    expect(fork).toMatchObject({ assistantId: source.assistantId, title: `分支 · ${source.title}`, modelOverride: { providerId: B, model: 'mb' } })
+    expect(source.title).toBe('q1')
     const copied = path(ctx)
     expect(copied.map((m) => m.text)).toEqual(['q1', 'r1', 'q2', 'r2b'])
     expect(copied[0].parentId).toBeNull()
@@ -411,6 +426,17 @@ describe('forkTopic', () => {
     ctx.replies.push(() => text('r4'))
     await reopened.send('q4')
     expect(ctx.calls.at(-1)!.body.messages.map((m: any) => m.content)).toEqual(['q1', 'r1', 'q2', 'r2b', 'q4'])
+  })
+
+  it('marks the title once, also for a fork of a fork', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('r1'))
+    await ctx.engine.send('提问')
+    ctx.engine.forkTopic(path(ctx)[1].id)
+    expect(topicOf(ctx).title).toBe('分支 · 提问')
+    ctx.engine.forkTopic(path(ctx)[1].id)
+    expect(topicOf(ctx).title).toBe('分支 · 提问')
+    expect(ctx.engine.getSnapshot().topics.filter((t) => !t.deleted).map((t) => t.title).sort()).toEqual(['分支 · 提问', '分支 · 提问', '提问'])
   })
 
   it('copies Gemini traces without changing them', async () => {

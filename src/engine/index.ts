@@ -9,6 +9,9 @@ export { defaultPreset, topicModel } from './library'
 const LIBRARY_KEY = 'library'
 const STREAM_SAVE_MS = 1000
 const UI_KEY = 'ui'
+/** Marks the title of a topic made by forkTopic; a fork of a fork keeps a single prefix. */
+export const FORK_PREFIX = '分支 · '
+const forkTitle = (title: string) => (title.startsWith(FORK_PREFIX) ? title : FORK_PREFIX + title)
 const MISSING_PRESET = '助手没有可用的涩涩预设，请在「设置 → 助手」中重新选择预设'
 const LIBRARY_UNREADABLE = '无法读取本机的聊天记录。为避免覆盖已有数据，Sprig 没有继续启动，请稍后重新打开。'
 const LIBRARY_INVALID = '本机的聊天记录无法识别，可能已损坏。为避免覆盖已有数据，Sprig 没有继续启动。'
@@ -394,9 +397,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     // next to the document (see readResult). The trace stores the document alone, so saved and
     // replayed history never contains a setting.
     const setting = turn.assistant.system.trim()
-    let readId = ''
+    // The read_document result step of this turn, matched by identity: a provider may reuse the
+    // read call's id for the write call, and the write receipt must stay as stored.
+    let readStep: Wire | undefined
     let readSent = ''
-    const sent = () => (readSent ? trace.map((s) => (s.role === 'tool' && s.tool_call_id === readId ? { ...s, content: readSent } : s)) : trace)
+    const sent = () => (readStep ? trace.map((s) => (s === readStep ? { ...s, content: readSent } : s)) : trace)
     const ask = async () => {
       try {
         return await complete(turn, [...base, ...sent()], true, signal, () => undefined)
@@ -421,9 +426,10 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (r.toolCalls.length !== 1 || r.toolCalls[0].function.name !== 'read_document') reject('模型没有先单独调用 read_document', r)
     const read = r.toolCalls[0]
     const doc = p.template.split('{{input}}').join(turn.input)
-    trace.push(assistantWire(r), { role: 'tool', tool_call_id: read.id, content: readResult(doc) })
+    const readTool: Wire = { role: 'tool', tool_call_id: read.id, content: readResult(doc) }
+    trace.push(assistantWire(r), readTool)
     if (setting) {
-      readId = read.id
+      readStep = readTool
       readSent = readResult(doc, setting)
     }
     keep()
@@ -756,7 +762,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       })
       const topic: Topic = {
         ...newTopicRow(tid, source.assistantId, now()),
-        title: source.title,
+        title: forkTitle(source.title),
         leafId: parentId,
         ...(source.modelOverride !== undefined ? { modelOverride: structuredClone(source.modelOverride) } : {}),
       }
