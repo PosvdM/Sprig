@@ -178,14 +178,18 @@
   user-select: none;
 }
 
+.sn-sprig-mark {
+  display: block;
+  flex-shrink: 0;
+  object-fit: contain;
+  user-select: none;
+}
+
 .sn-rail-brand {
   width: 36px;
   height: 36px;
   display: grid;
   place-items: center;
-  border-radius: 11px;
-  color: var(--sn-accent);
-  background: var(--sn-accent-soft);
   margin-bottom: 14px;
   flex-shrink: 0;
 }
@@ -1051,9 +1055,6 @@
 .sn-empty-mark {
   width: 52px;
   height: 52px;
-  border-radius: 16px;
-  background: var(--sn-accent-soft);
-  color: var(--sn-accent);
   display: grid;
   place-items: center;
   margin-bottom: 4px;
@@ -1179,9 +1180,6 @@
 .sn-assistant-glyph {
   width: 24px;
   height: 24px;
-  border-radius: 8px;
-  background: var(--sn-accent-soft);
-  color: var(--sn-accent);
   display: grid;
   place-items: center;
   flex-shrink: 0;

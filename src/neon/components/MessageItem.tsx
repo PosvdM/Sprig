@@ -241,7 +241,7 @@ export function MessageItem({
     >
       <div className="sn-assistant-head">
         <span className="sn-assistant-glyph" aria-hidden="true">
-          <SprigMark width={16} height={16} />
+          <SprigMark width={24} height={24} />
         </span>
         <span className="sn-assistant-model">{message.model || '助手'}</span>
         {isGeminiMode && (

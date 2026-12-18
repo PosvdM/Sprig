@@ -50,6 +50,7 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 - Rust 只安装 `aarch64-linux-android` 目标，`tauri android init` 带 `--skip-targets-install`，不安装其他三个 Android 目标。
 - `src-tauri/gen/android/` 不在仓库中，每次运行由 `npx tauri android init --ci` 生成。之后读取生成的 `app/build.gradle.kts` 中的 `compileSdk`（`@tauri-apps/cli` 2.13.1 的模板为 37，使用 AGP 9.5.2），对应的 SDK Platform 未预装时用 `sdkmanager` 安装。
 - API 37 起 SDK Platform 的包名带次版本号，没有 `platforms;android-37`，AGP 把整数 `compileSdk = 37` 对应到 `platforms;android-37.0`。因此 `compileSdk` 为 37 或更高时安装 `platforms;android-<N>.0`，36 及以下安装 `platforms;android-<N>`。`compileSdk` 不是整数赋值（如 `release(37) { minorApiLevel = 1 }`）时，该步骤失败，需要同步修改。本次仅实测了 API 37，`ubuntu-24.04` 镜像 20261129.29.1 已预装 `android-37.0`。升级 `compileSdk` 时需核对 SDK 仓库的实际包名。
+- 生成工程后运行 `node scripts/native-icon.mjs --install android`，把模板自带的 Tauri 默认图标换成 `src-tauri/icons/android/` 中的图标，见 [`src-tauri/README.md` 的“图标”](../src-tauri/README.md#图标)。
 - 出包命令为 `npx tauri android build --ci --apk --target aarch64`。release 构建类型没有签名配置，产物是 `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk`。
 - 核对条件：该目录下只有这一个 APK；APK 内只有 `arm64-v8a` 一种 ABI，且包含 `lib/arm64-v8a/libsprig_lib.so`；`META-INF/` 下没有 v1 签名文件，`apksigner verify` 不通过。
 
@@ -59,6 +60,7 @@ APK 下载后在本地用自己保留的固定密钥签名，步骤见 [`mobile.
 
 - 使用 runner 默认选中的 Xcode，先确认机器是 Apple Silicon 且能找到 iPhoneOS SDK。
 - `xcodegen` 未安装时用 Homebrew 安装。`npx tauri ios init --ci` 还会用 Homebrew 或 gem 安装缺少的 `libimobiledevice` 和 CocoaPods；流程设置了 `HOMEBREW_NO_AUTO_UPDATE`，安装时不更新 Homebrew 本身。
+- `npx tauri ios init --ci` 之后运行 `node scripts/native-icon.mjs --install ios`，把模板自带的 Tauri 默认图标换成 `src-tauri/icons/ios/` 中的图标。
 - Rust 只安装 `aarch64-apple-ios` 目标，出包命令为 `npx tauri ios build --ci --no-sign --target aarch64`。`--no-sign` 时 Tauri CLI 跳过 Xcode 的签名和导出，把 xcarchive 中的 `.app` 打包为 `src-tauri/gen/apple/build/arm64/Sprig.ipa`，不需要 Team ID 或证书。
 - Tauri CLI 用 XcodeGen 生成 Xcode 工程，XcodeGen 的 iOS 预设把 `TARGETED_DEVICE_FAMILY` 设为 `1,2`，应用同时支持 iPhone 和 iPad。
 - 核对条件：该目录下只有这一个 IPA；`Payload/Sprig.app/Info.plist` 的 `DTPlatformName` 为 `iphoneos`，`UIDeviceFamily` 为 `[1,2]`；可执行文件只含 `arm64`；`.app` 中没有 `_CodeSignature` 和 `embedded.mobileprovision`。
@@ -86,5 +88,5 @@ IPA 下载后在 Windows 上用 Sideloadly、AltStore 等工具以自己的 Appl
 
 ## 修改约定
 
-- 修改 `productName`、`version`、`Cargo.toml` 中的库名 `sprig_lib`，或升级 `@tauri-apps/cli` 后，检查核对步骤中的产物路径和文件名。目前的路径与 `@tauri-apps/cli` 2.13.1 的源码和实际运行时生成的路径一致。
+- 修改 `productName`、`version`、`Cargo.toml` 中的库名 `sprig_lib`，或升级 `@tauri-apps/cli` 后，检查核对步骤中的产物路径和文件名，以及 `scripts/native-icon.mjs --install` 依赖的模板图标文件名。目前的路径与 `@tauri-apps/cli` 2.13.1 的源码和实际运行时生成的路径一致。
 - runner 标签固定为 `ubuntu-24.04` 和 `macos-15`。GitHub 停用这些镜像时改用新的标签，并重新确认 JDK、NDK、Xcode 的环境变量和版本。

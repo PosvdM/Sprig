@@ -1,57 +1,35 @@
-import type { SVGProps } from 'react'
+import type { ImgHTMLAttributes, SVGProps } from 'react'
+import sprigAppIcon from '../assets/sprig-app.svg'
+import sprigAppSmallIcon from '../assets/sprig-app-small.svg'
 
-export function SprigMark(props: SVGProps<SVGSVGElement>) {
+export interface SprigMarkProps extends Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> {
+  variant?: 'small' | 'large'
+}
+
+export function SprigMark({
+  variant,
+  width = 24,
+  height,
+  alt = '',
+  className,
+  draggable = false,
+  ...props
+}: SprigMarkProps) {
+  const resolvedHeight = height ?? width
+  const numericSize = Number(width)
+  const useLarge = variant ? variant === 'large' : Number.isFinite(numericSize) && numericSize >= 40
+  const decorative = alt === ''
   return (
-    <svg
-      viewBox="0 0 28 28"
-      fill="none"
-      aria-hidden="true"
+    <img
+      src={useLarge ? sprigAppIcon : sprigAppSmallIcon}
+      width={width}
+      height={resolvedHeight}
+      alt={alt}
+      aria-hidden={decorative ? true : undefined}
+      draggable={draggable}
+      className={className ? `sn-sprig-mark ${className}` : 'sn-sprig-mark'}
       {...props}
-    >
-      {/* Main upright stem curving gently like a fresh branch */}
-      <path
-        d="M11.5 23.5V11.2C11.5 8.1 13.4 5.5 16.5 4.4"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      {/* Secondary diverging fork echoing branching conversations */}
-      <path
-        d="M11.5 16.8C11.5 13.8 14.1 12.1 18.2 11.4"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
-      {/* Tender upper leaf */}
-      <path
-        d="M16.4 4.5C19.8 3.7 22.3 5.1 22.5 8.1C19.5 8.8 16.9 7.6 16.4 4.5Z"
-        fill="currentColor"
-        fillOpacity="0.18"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      {/* Side leaf bud */}
-      <path
-        d="M18.1 11.4C20.9 10.9 23.1 12.2 23 14.7C20.5 15.2 18.4 14 18.1 11.4Z"
-        fill="currentColor"
-        fillOpacity="0.32"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-      {/* Subtle left sprouting leaf */}
-      <path
-        d="M11.4 12.6C8.3 12.4 6.2 10.7 6.3 7.9C9.1 8 11.2 9.6 11.4 12.6Z"
-        fill="currentColor"
-        fillOpacity="0.16"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-      {/* Root anchor node */}
-      <circle cx="11.5" cy="23.2" r="1.7" fill="currentColor" />
-    </svg>
+    />
   )
 }
 

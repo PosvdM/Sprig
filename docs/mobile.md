@@ -37,7 +37,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 - 桌面端单实例插件（`tauri-plugin-single-instance`）只在桌面目标启用，Android 和 iOS 不引入该依赖。
 - `tauri.conf.json` 的窗口尺寸只对桌面端生效。`bundle.targets` 只列了 `nsis`，移动端打包不读取它。
 - `npm run dev` 固定监听 `127.0.0.1:1420`。在 iPhone、iPad 真机上运行 `tauri ios dev` 时，开发服务器需要监听 Tauri CLI 通过 `TAURI_DEV_HOST` 给出的局域网地址，目前的脚本不支持；出包不受影响。
-- `src-tauri/icons/android/` 和 `src-tauri/icons/ios/` 已有由 `icons/source.png` 生成的图标。修改图标后用 `npx tauri icon src-tauri/icons/source.png` 重新生成。
+- 移动端图标在 `src-tauri/icons/android/` 和 `src-tauri/icons/ios/`，由 `scripts/native-icon.mjs` 生成。`tauri android init`、`tauri ios init` 生成的工程带 Tauri 默认图标，init 后要运行 `node scripts/native-icon.mjs --install android` 或 `--install ios` 替换，见 [`src-tauri/README.md` 的“图标”](../src-tauri/README.md#图标)。
 
 ## 已验证的范围
 
@@ -78,6 +78,7 @@ export NDK_HOME="$ANDROID_HOME/ndk/<版本号>"
 ```bash
 npm ci
 npx tauri android init                              # 生成 src-tauri/gen/android/
+node scripts/native-icon.mjs --install android      # 换上应用图标
 npx tauri android build --apk --target aarch64      # 发布版，未签名
 ```
 
@@ -105,6 +106,7 @@ iOS 出包只能在 macOS 上用 Xcode 完成，Windows 上无法生成 IPA。�
 ```bash
 npm ci
 npx tauri ios init                                    # 生成 src-tauri/gen/apple/
+node scripts/native-icon.mjs --install ios            # 换上应用图标
 APPLE_DEVELOPMENT_TEAM=<Team ID> npx tauri ios build --export-method debugging
 ```
 

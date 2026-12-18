@@ -62,7 +62,7 @@
 .op-muted { color: var(--muted); }
 .op-small { font-size: 12px; }
 .op-pad { padding: 10px 12px; margin: 0; }
-.op-sprig { color: var(--green); flex: none; }
+.op-sprig { display: block; flex: none; object-fit: contain; user-select: none; }
 
 .op-icon { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; color: var(--muted); flex: none; transition: background .12s, color .12s; }
 .op-icon:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }
@@ -79,7 +79,7 @@
 /* 侧栏 */
 .op-side { width: 264px; flex: none; display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--line); min-height: 0; padding-bottom: env(safe-area-inset-bottom); }
 .op-brand { display: flex; align-items: center; gap: 4px; height: 52px; padding: 0 10px 0 16px; flex: none; }
-.op-brand-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--green-soft); margin-right: 6px; }
+.op-brand-mark { display: grid; place-items: center; width: 26px; height: 26px; margin-right: 6px; flex: none; }
 .op-brand-name { font-size: 15px; letter-spacing: .02em; font-weight: 600; }
 .op-sync.is-ok { color: var(--green); }
 .op-sync.is-error { color: var(--danger); }
