@@ -6,7 +6,7 @@ Sprig 的移动端与桌面端共用 `src-tauri/` 的 Tauri 2 壳和同一套前
 
 ### 秘密存储
 
-秘密（API Key、同步密码和加密口令）由 `src-tauri/src/secret.rs` 存进各平台的系统安全存储，不写入 `sprig.db`，也没有明文降级。前端通过命令 `secret_get`、`secret_set` 读写，各平台的接口和出错时的返回相同。
+秘密（API Key、WebDAV 密码和同步密码）由 `src-tauri/src/secret.rs` 存进各平台的系统安全存储，不写入 `sprig.db`，也没有明文降级。前端通过命令 `secret_get`、`secret_set` 读写，各平台的接口和出错时的返回相同。
 
 | 平台 | 存储位置 | 依赖 |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 - 普通数据和桌面端一样存在应用数据目录的 `sprig.db`，`rusqlite` 的 `bundled` 特性随应用编译 SQLite。
 - 原生 HTTP（`tauri-plugin-http`）和 `capabilities/default.json` 的地址范围在各平台相同。
+- 桌面端单实例插件（`tauri-plugin-single-instance`）只在桌面目标启用，Android 和 iOS 不引入该依赖。
 - `tauri.conf.json` 的窗口尺寸只对桌面端生效。`bundle.targets` 只列了 `nsis`，移动端打包不读取它。
 - `npm run dev` 固定监听 `127.0.0.1:1420`。在 iPhone、iPad 真机上运行 `tauri ios dev` 时，开发服务器需要监听 Tauri CLI 通过 `TAURI_DEV_HOST` 给出的局域网地址，目前的脚本不支持；出包不受影响。
 - `src-tauri/icons/android/` 和 `src-tauri/icons/ios/` 已有由 `icons/source.png` 生成的图标。修改图标后用 `npx tauri icon src-tauri/icons/source.png` 重新生成。

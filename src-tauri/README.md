@@ -6,14 +6,20 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/lib.rs` | 注册 `tauri-plugin-http` 和命令 `kv_get`、`kv_set`、`secret_get`、`secret_set` |
+| `src/lib.rs` | 最先注册桌面端单实例插件 `tauri-plugin-single-instance`（`#[cfg(desktop)]`），再注册 `tauri-plugin-http` 和命令 `kv_get`、`kv_set`、`secret_get`、`secret_set` |
 | `src/store.rs` | 普通数据：应用数据目录下的 `sprig.db`，表 `kv(name TEXT PRIMARY KEY, value TEXT)` |
 | `src/secret.rs`、`src/secret/sealed_files.rs` | 秘密：Windows 凭据管理器（DPAPI 按当前用户加密）、macOS 和 iOS 钥匙串，服务名取 `tauri.conf.json` 的 `identifier`（`com.posvdm.sprig`），由 `secret::init` 在启动时设置；Android 用 Keystore 中的 AES 密钥加密，见 [`docs/mobile.md`](../docs/mobile.md#秘密存储) |
 | `capabilities/default.json` | 主窗口权限，只开放 `http:default`，地址限定为 HTTPS 和回环 HTTP |
 | `src/platform/index.ts` | `createPlatform()`：Tauri 中用 `tauri.ts`，浏览器中用 `browser.ts` |
-| `src/platform/net.ts` | 所有请求共用的检查：只允许 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，`redirect: 'error'`，拒绝 3xx；请求和读取响应体出错时，取消抛 `AbortError`，其他错误换成不含地址和请求内容的 `TypeError`。返回的 `Response` 经过包装，`url` 为空 |
+| `src/platform/net.ts` | 所有请求共用的检查：只允许 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，拒绝内嵌用户名或密码的 URL，`redirect: 'error'`，拒绝 `3xx`；对 `204`、`205` 空响应取消空流并构造 `body` 为 `null` 的 `Response`，保留状态码和响应头；请求和读取响应体出错时，取消抛 `AbortError`，其他错误换成不含地址和请求内容的 `TypeError`。返回的 `Response` 经过包装，`url` 为空 |
 
 命令出错时只返回笼统描述，不带键名、值或路径。
+
+## 桌面端单实例
+
+- `src-tauri/Cargo.toml` 仅在桌面目标（`windows`、`macos`、`linux`）引入 `tauri-plugin-single-instance = "2"`；Android 和 iOS 不包含该依赖。
+- 每个实例都在内存中持有整库并整库写回 `sprig.db`，并发运行会用旧快照覆盖另一实例的新消息，因此按应用标识（`identifier`）互斥。正式版标识为 `com.posvdm.sprig`，测试版使用 `com.posvdm.sprig.e2etest`，两者数据目录和互斥标识彼此隔离。
+- `src/lib.rs` 在 `#[cfg(desktop)]` 下最先注册单实例插件。第二个同标识进程在插件 `setup` 阶段通知已有实例后直接退出，不创建窗口也不打开数据库；已有实例的回调调用 `focus_main_window` 对主窗口执行显示、取消最小化并聚焦。
 
 ## 平台差异
 
@@ -24,7 +30,7 @@
 
 - CSP 在 `tauri.conf.json` 的 `app.security.csp` 中设置：脚本只允许本应用，`connect-src` 只允许 IPC，外部请求必须经原生 HTTP。
 - 原生 HTTP 的地址范围在 `capabilities/default.json` 中设置。scope 中任何一条规则解析失败都会让全部原生请求失败；`http://[::1]:*` 不是合法的 URL pattern，因此不支持 IPv6 回环地址。
-- 回环 HTTP 只允许 `127.0.0.1` 和 `localhost`。这条规则在 `capabilities/default.json`、`src/platform/net.ts`、`src/engine/net.ts`（`checkUrl`）和 `src/app/library.ts`（`isLoopback`，设置表单的校验）中各写了一次，修改时同步修改四处。`src/sync/dav.ts` 的校验更宽，多出的地址由 `src/platform/net.ts` 拒绝。
+- 回环 HTTP 只允许 `127.0.0.1` 和 `localhost`。这条规则在 `capabilities/default.json`、`src/platform/net.ts`、`src/engine/net.ts`（`checkUrl`）、`src/app/library.ts`（`isLoopback`）和 `src/sync/dav.ts`（`isLoopbackHost`）中各写了一次，修改时需同步更新五处。前端四处校验同时拒绝内嵌用户名或密码的 URL。
 
 ## 构建
 
@@ -46,18 +52,27 @@ npm run tauri build                                # 发布版 EXE 和 NSIS 安�
 
 `tests/native/` 用隔离的测试版驱动真实的 WebView2 窗口，不读写正式版的数据和凭据：
 
-- 测试版只改应用标识：`npm run tauri build -- --no-bundle --config '{"identifier":"com.posvdm.sprig.e2etest"}'`。数据目录、WebView2 数据和凭据的服务名都随标识变为 `com.posvdm.sprig.e2etest`。构建后把 `sprig.exe` 复制出来再测，之后重新构建正式版，因为两者共用 `$CARGO_TARGET_DIR`。
+- 测试版只改应用标识：`npm run tauri build -- --no-bundle --config '{"identifier":"com.posvdm.sprig.e2etest"}'`。数据目录、WebView2 数据、凭据的服务名以及单实例互斥标识都随标识变为 `com.posvdm.sprig.e2etest`。构建后把 `sprig.exe` 复制出来再测，之后重新构建正式版，因为两者共用 `$CARGO_TARGET_DIR`。
 - `tests/native/fake.mjs` 在 `127.0.0.1:18431` 提供 OpenAI 兼容的假接口（Key 为 `sk-loopback-e2e-0000`），在 `127.0.0.1:18432` 提供只支持 GET 和 PUT 的 WebDAV（用户 `e2e`、密码 `dav-pass`）。
-- `tests/native/native.mjs` 用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9339` 启动测试版，通过 `playwright-core` 的 `connectOverCDP` 操作窗口。它从空数据开始配置服务商和助手，覆盖流式对话、编辑和重试、出错重试、取消、涩涩模式、两种界面、WebDAV 同步和同步密码，并三次启动应用，检查重启后的数据、凭据和生成中关闭的恢复。结果写入 `<logDir>/native-results.json`，截图写入 `<shotDir>`；`tests/native/shot-window.ps1` 截取含标题栏的原生窗口。
+- `tests/native/native.mjs` 用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9339` 启动测试版，通过 `playwright-core` 的 `connectOverCDP` 操作窗口。运行前需先手动启动 `fake.mjs`。它从空数据开始配置服务商和助手，覆盖流式对话、编辑和重试、出错重试、取消、涩涩模式、两种界面、WebDAV 同步和同步密码，并三次启动应用，检查重启后的数据、凭据和生成中关闭的恢复。结果写入 `<日志目录>/native-results.json`，截图写入 `<截图目录>`；`tests/native/shot-window.ps1` 截取含标题栏的原生窗口。
+- `tests/native/single-instance.mjs` 验证桌面端单实例行为，自身负责启动和停止 `fake.mjs`（同样占用端口 `9339`、`18431`、`18432`）。覆盖首次配置与对话、再次启动退出并保持窗口可见、最小化后再次启动还原窗口、连续启动 3 个进程全部退出、后续对话与重启持久化，以及两个进程同时冷启动只保留一个实例。结果写入 `<日志目录>/single-instance-results.json`。
+- `tests/native/window-state.ps1` 供 `single-instance.mjs` 查询或最小化主窗口状态（`powershell -NoProfile -ExecutionPolicy Bypass -File tests/native/window-state.ps1 -ProcessId <PID> -Action state|minimize`），输出包含 `title`、`visible`、`minimized`、`foreground`、`foregroundOwner` 的单行 JSON。工作站锁屏时 Windows 会保持锁屏界面在前台（`foregroundOwner` 为 `LockApp`），此时 `single-instance.mjs` 只校验窗口可见且已取消最小化，不校验窗口回到前台。
 - `tests/native/clean-test-data.sh` 删除测试版的数据目录和凭据，只匹配 `com.posvdm.sprig.e2etest`。
 
+`tests/native/native.mjs` 和 `tests/native/single-instance.mjs` 共用测试版应用标识 `com.posvdm.sprig.e2etest` 以及端口 `9339`、`18431`、`18432`，必须串行运行；切换脚本前需确认上一次的测试进程与 `fake.mjs` 均已退出并执行清理脚本：
+
 ```bash
+# 功能与重启测试（需手动启停 fake.mjs）
 bash tests/native/clean-test-data.sh
 node tests/native/fake.mjs /tmp/sprig-fake.log &
 node tests/native/native.mjs <测试版 exe> <截图目录> <日志目录>
+
+# 单实例测试（停止上面的 fake.mjs 并清理后串行运行，脚本自带 fake.mjs 启停）
+bash tests/native/clean-test-data.sh
+node tests/native/single-instance.mjs <测试版 exe> <日志目录>
 ```
 
-测试只在 Windows 上运行，测试结束后停止 `fake.mjs` 并再次执行清理脚本。
+测试只在 Windows 上运行，测试结束后再次执行 `bash tests/native/clean-test-data.sh` 清理。
 
 ## 图标
 
