@@ -16,6 +16,10 @@ const keyNotes: Record<KeySyncState, string> = {
   conflict: '有服务商在本机和云端保存了不同的 API Key，两边都已保留，没有互相覆盖，其他数据已同步。如需改用云端的 Key，在「模型服务」中点「清除 Key」，再用正确的同步密码同步一次。',
 }
 
+/** Shown after a key sync that skipped providers whose key belongs to another address; the names follow. */
+const mismatchNote = (names: string[]) =>
+  `以下服务商的 API Key 与当前服务地址不匹配，没有同步：${names.join('、')}。本机的 Key 属于原地址时，在「模型服务」中点「清除 Key」，再同步一次即可取回云端为新地址保存的 Key；也可以直接填写新的 Key。`
+
 type Props = {
   tab: Tab
   onTab: (tab: Tab) => void
@@ -66,7 +70,7 @@ export function Settings({ tab, onTab, onClose, state, engine, sync, status, pre
           {tab === 'models' && <Providers state={state} engine={engine} />}
           {tab === 'assistants' && <Assistants state={state} engine={engine} />}
           {tab === 'presets' && <Presets state={state} engine={engine} />}
-          {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} />}
+          {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
           {tab === 'appearance' && <Appearance prefs={prefs} />}
         </main>
       </div>
@@ -140,24 +144,37 @@ function useDraft<T extends { id: string }>(rows: T[]) {
 
 /* ---------- 模型服务 ---------- */
 
+/** `usable`: a key bound to the current address. `stored`: any key this device keeps for the provider. */
+type KeyInfo = { usable: boolean; stored: boolean }
+
+async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
+  const usable = await engine.hasKey(providerId).catch(() => false)
+  if (usable) return { usable, stored: true }
+  const stored = await Promise.resolve(engine.hasStoredKey?.(providerId) ?? false).catch(() => false)
+  return { usable, stored }
+}
+
 function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
   const providers = useMemo(() => live(state.providers), [state.providers])
   const d = useDraft<Provider>(providers)
   const [key, setKey] = useState('')
-  const [hasKey, setHasKey] = useState<boolean | null>(null)
+  const [keyInfo, setKeyInfo] = useState<KeyInfo | null>(null)
   const [modelInput, setModelInput] = useState('')
   const [busy, setBusy] = useState(false)
   const listId = useId()
 
   useEffect(() => {
-    setKey(''); setModelInput(''); setHasKey(null)
+    setKey(''); setModelInput(''); setKeyInfo(null)
     if (d.selected && !d.isNew) {
       let alive = true
-      engine.hasKey(d.selected).then(v => { if (alive) setHasKey(v) }, () => { if (alive) setHasKey(false) })
+      readKey(engine, d.selected).then(v => { if (alive) setKeyInfo(v) })
       return () => { alive = false }
     }
   }, [d.selected, d.isNew, engine])
 
+  // Only a key bound to the current origin is usable; a stale one can be removed but is never sent.
+  const hasKey = keyInfo ? keyInfo.usable : null
+  const staleKey = !!keyInfo && !keyInfo.usable && keyInfo.stored
   const draft = d.draft
   const addressProblem = draft ? checkAddress(draft.baseUrl) : null
   const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
@@ -181,9 +198,9 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
       engine.saveProvider({ ...draft, name: draft.name.trim(), baseUrl: draft.baseUrl.trim() })
       if (key.trim()) await engine.setKey(draft.id, key.trim())
       d.saved(); setKey('')
-      const stored = await engine.hasKey(draft.id).catch(() => false)
-      setHasKey(stored)
-      d.setNote({ kind: 'ok', text: stored ? '已保存' : '已保存。还没有可用的 API Key，请填写后再使用。' })
+      const info = await readKey(engine, draft.id)
+      setKeyInfo(info)
+      d.setNote({ kind: 'ok', text: info.usable ? '已保存' : '已保存。还没有可用的 API Key，请填写后再使用。' })
     } catch (e) {
       d.setNote({ kind: 'error', text: message(e) })
     } finally { setBusy(false) }
@@ -194,7 +211,7 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
     setBusy(true)
     try {
       await engine.setKey(draft.id, '')
-      setKey(''); setHasKey(await engine.hasKey(draft.id))
+      setKey(''); setKeyInfo(await readKey(engine, draft.id))
       d.setNote({ kind: 'ok', text: '已清除本机的 API Key' })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
@@ -204,7 +221,7 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
     setBusy(true)
     try {
       await engine.setKey(draft.id, key.trim())
-      setKey(''); setHasKey(await engine.hasKey(draft.id))
+      setKey(''); setKeyInfo(await readKey(engine, draft.id))
       d.setNote({ kind: 'ok', text: 'API Key 已保存在本机' })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
@@ -236,11 +253,11 @@ function Providers({ state, engine }: { state: Snapshot; engine: Engine }) {
           <Field label="接口地址" hint={addressProblem ?? (originChanged ? '地址的域名或端口已变更，保存后需要重新填写 API Key。' : '例如 https://api.example.com/v1')}>
             <input value={draft.baseUrl} inputMode="url" spellCheck={false} aria-invalid={!!addressProblem} onChange={e => update({ baseUrl: e.target.value })} />
           </Field>
-          <Field label="API Key" hint={d.isNew ? '保存服务商时一并保存。Key 只保存在本机的安全存储中。' : hasKey === null ? '正在检查…' : hasKey ? '已保存在本机。填写新的 Key 可替换。' : '未设置，或地址变更后需要重新填写。'}>
+          <Field label="API Key" hint={d.isNew ? '保存服务商时一并保存。Key 只保存在本机的安全存储中。' : hasKey === null ? '正在检查…' : hasKey ? '已保存在本机。填写新的 Key 可替换。' : staleKey ? '本机保存的 Key 属于原来的服务地址，不会发往当前地址。请填写新的 Key；如需改用云端同步的 Key，点「清除 Key」后再同步一次。' : '未设置，或地址变更后需要重新填写。'}>
             <div className="sp-row">
               <input type="password" autoComplete="off" spellCheck={false} placeholder={hasKey ? '••••••••（已保存）' : '粘贴 API Key'} value={key} onChange={e => setKey(e.target.value)} />
               {!d.isNew && <button className="sp-btn" disabled={busy || !key.trim() || dirty} title={dirty ? '请先保存服务商' : undefined} onClick={saveKey}>保存 Key</button>}
-              {!d.isNew && hasKey && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
+              {!d.isNew && (hasKey || staleKey) && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
             </div>
           </Field>
           <Field label="模型" hint={d.isNew || dirty ? '保存后可从服务商拉取模型列表，也可以手动填写模型名。' : '从服务商拉取，或手动填写模型名。'}>
@@ -443,7 +460,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 
 const statusText: Record<SyncStatus['state'], string> = { off: '未设置', syncing: '正在同步…', ok: '已同步', error: '同步失败' }
 
-function Sync({ sync, status, providers }: { sync: SyncController; status: SyncStatus; providers: Provider[] }) {
+function Sync({ sync, status, providers, onModels }: { sync: SyncController; status: SyncStatus; providers: Provider[]; onModels: () => void }) {
   // The form waits for the stored settings: saving an empty form would turn sync off and clear the secrets.
   const [form, setForm] = useState<SyncSettings | null>(null)
   const [saved, setSaved] = useState<SyncSettings>(sync.getSettings())
@@ -485,7 +502,15 @@ function Sync({ sync, status, providers }: { sync: SyncController; status: SyncS
 
   const keyState = keyStatus?.state ?? 'idle'
   const conflicted = keyState === 'conflict' ? providerNames(keyStatus?.conflicts, providers) : []
-  const keyNote = keyNotes[keyState] + (conflicted.length ? `涉及的服务商：${conflicted.join('、')}。` : '')
+  // Providers deleted since the last key sync are left out; their keys no longer matter.
+  const mismatched = keyState === 'ok' || keyState === 'conflict' ? providerNames(keyStatus?.skippedOriginMismatch, providers) : []
+  // With skipped providers, the plain success text would claim every key was synced.
+  const keyNote = [
+    keyState === 'ok' && mismatched.length ? '' : keyNotes[keyState],
+    conflicted.length ? `涉及的服务商：${conflicted.join('、')}。` : '',
+    mismatched.length ? mismatchNote(mismatched) : '',
+  ].join('')
+  const keyWarn = keyState !== 'ok' || mismatched.length > 0
   const problem = form.url.trim() ? checkAddress(form.url) : null
   const savedTarget = syncTarget(saved)
   const target = problem ? null : syncTarget(form)
@@ -537,7 +562,8 @@ function Sync({ sync, status, providers }: { sync: SyncController; status: SyncS
         {status.at && status.state !== 'syncing' && <span>· {new Date(status.at).toLocaleString('zh-CN', { hour12: false })}</span>}
         {status.state === 'error' && status.error && <span className="sp-status-error">{status.error}</span>}
       </div>
-      {keyNote && <p className={`sp-note is-${keyState === 'ok' ? 'ok' : 'error'}`} role="status">{keyNote}</p>}
+      {keyNote && <p className={`sp-note is-${keyWarn ? 'error' : 'ok'}`} role="status">{keyNote}</p>}
+      {mismatched.length > 0 && <div className="sp-row"><button className="sp-btn" onClick={onModels}>打开「模型服务」</button></div>}
       {legacyNames && keep && <p className="sp-note is-error" role="status">本机的{legacyNames}由旧版本保存，没有记录所属的服务器，为避免发往其他服务器暂不使用。请重新填写，或勾选「清除」后保存。</p>}
       <Field label="WebDAV 地址" hint={urlHint}>
         <input value={form.url} inputMode="url" spellCheck={false} aria-invalid={!!problem} onChange={e => setForm({ ...form, url: e.target.value })} />

@@ -1,0 +1,254 @@
+// 服务商地址在另一台设备上变更后，本机为原地址保存的 API Key 的提示、清除和重新同步。
+// 两个隔离的浏览器上下文分别充当设备 A 和 B，经回环端口上的内存 WebDAV 服务同步；
+// Vite、WebDAV 和两个模型服务都使用操作系统分配的空闲端口。账号、密码和 Key 都是假数据。
+import http from 'node:http'
+import net from 'node:net'
+import { after, before, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
+import { startViteServer } from './vite-server.mjs'
+
+const USER = 'e2e-keys-user'
+const DAV_PASSWORD = 'FAKE-E2E-DAV-PASSWORD'
+const VAULT = 'FAKE-E2E-VAULT-PASSPHRASE'
+const OLD_KEY = 'sk-fake-e2e-old-address'
+const NEW_KEY = 'sk-fake-e2e-new-address'
+const OTHER_KEY = 'sk-fake-e2e-other-provider'
+const MOVED = '迁移的服务'
+const OTHER = '其他服务'
+const MISMATCH = '以下服务商的 API Key 与当前服务地址不匹配，没有同步'
+const KEY_OK = 'API Key 已用同步密码加密同步。'
+
+async function freePort() {
+  const server = net.createServer()
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  await new Promise((resolve) => server.close(resolve))
+  return port
+}
+
+async function listen(handler) {
+  const server = http.createServer(handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    base: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  }
+}
+
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+  'Access-Control-Allow-Headers': 'authorization, cache-control, content-type, accept, if-match, if-none-match, if-unmodified-since',
+  'Access-Control-Expose-Headers': 'ETag, Last-Modified',
+}
+
+/** 内存 WebDAV：只实现同步用到的 GET 与带前置条件的 PUT。 */
+async function startDav() {
+  const files = new Map()
+  let seq = 0
+  const server = await listen((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return }
+      const [scheme, encoded] = (req.headers.authorization ?? '').split(' ')
+      const [user, pass] = scheme === 'Basic' ? Buffer.from(encoded ?? '', 'base64').toString('utf8').split(':') : []
+      if (user !== USER || pass !== DAV_PASSWORD) { res.writeHead(401, cors); res.end(); return }
+      const path = (req.url ?? '/').split('?')[0]
+      const existing = files.get(path)
+      if (req.method === 'GET') {
+        if (!existing) { res.writeHead(404, cors); res.end(); return }
+        res.writeHead(200, { ...cors, 'Content-Type': 'application/json', ETag: existing.etag })
+        res.end(existing.body)
+        return
+      }
+      if (req.method === 'PUT') {
+        const ifMatch = req.headers['if-match']
+        if ((req.headers['if-none-match'] === '*' && existing) || (typeof ifMatch === 'string' && existing?.etag !== ifMatch)) {
+          res.writeHead(412, cors); res.end(); return
+        }
+        const etag = `"e${++seq}"`
+        files.set(path, { body: Buffer.concat(chunks).toString('utf8'), etag })
+        // 覆盖时回复 200：浏览器平台的 guardedFetch 在 Chromium 中重建 204 响应会失败，与本用例无关。
+        res.writeHead(existing ? 200 : 201, { ...cors, ETag: etag })
+        res.end()
+        return
+      }
+      res.writeHead(405, cors)
+      res.end()
+    })
+  })
+  return { ...server, files }
+}
+
+/** OpenAI 兼容的模型列表，记录每个请求携带的 Key。 */
+async function startModels() {
+  const keys = []
+  const server = await listen((req, res) => {
+    if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return }
+    keys.push((req.headers.authorization ?? '').replace(/^Bearer /, ''))
+    res.writeHead(200, { ...cors, 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ id: 'fake-model' }] }))
+  })
+  return { ...server, keys }
+}
+
+async function openDevice(browser, url) {
+  const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', (err) => errors.push(String(err)))
+  page.on('dialog', (dialog) => dialog.accept())
+  await page.goto(url, { waitUntil: 'networkidle', timeout: 120_000 })
+  await page.locator('button[aria-label="设置"]').click()
+  const dialog = page.getByRole('dialog', { name: '设置' })
+  await dialog.waitFor({ state: 'visible' })
+  return {
+    context,
+    page,
+    dialog,
+    assertClean() {
+      assert.deepEqual(getBlockedExternalUrls(), [])
+      assert.deepEqual(errors, [])
+    },
+  }
+}
+
+async function addProvider(dialog, name, baseUrl, key) {
+  await dialog.getByRole('tab', { name: '模型服务' }).click()
+  await dialog.getByRole('button', { name: /添加服务商/ }).click()
+  await dialog.getByRole('group', { name: '名称' }).locator('input').fill(name)
+  await dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(baseUrl)
+  await dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(key)
+  await dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+  await dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
+}
+
+/** 打开服务商，等到「API Key」的说明符合 `expected`。 */
+async function openProvider(dialog, name, expected) {
+  await dialog.getByRole('tab', { name: '模型服务' }).click()
+  await dialog.locator('.sp-list button', { hasText: name }).click()
+  const input = dialog.getByRole('group', { name: '名称' }).locator('input')
+  await waitFor(async () => (await input.inputValue()) === name, `打开服务商 ${name}`)
+  await keyHint(dialog, expected)
+}
+
+async function keyHint(dialog, expected) {
+  await dialog.getByRole('group', { name: 'API Key' }).locator('.sp-hint', { hasText: expected }).waitFor()
+}
+
+/** 在同步页填写设置后点「保存并立即同步」。 */
+async function saveAndSync(dialog, { url, passphrase } = {}) {
+  await dialog.getByRole('tab', { name: '同步' }).click()
+  const address = dialog.getByRole('group', { name: 'WebDAV 地址' }).locator('input')
+  await address.waitFor()
+  if (url) {
+    await address.fill(url)
+    await dialog.getByRole('group', { name: '用户名', exact: true }).locator('input').fill(USER)
+    await dialog.getByRole('group', { name: '密码', exact: true }).locator('input[type="password"]').fill(DAV_PASSWORD)
+  }
+  if (passphrase) await dialog.getByRole('group', { name: '同步密码（可选）' }).locator('input[type="password"]').fill(passphrase)
+  await dialog.getByRole('button', { name: '保存并立即同步' }).click()
+}
+
+/** 等到同步结束；同步失败时带上页面显示的原因。 */
+async function synced(dialog) {
+  const done = dialog.locator('.sp-status.is-ok, .sp-status.is-error')
+  await done.waitFor()
+  assert.match(await done.getAttribute('class'), /is-ok/, await done.innerText())
+}
+
+async function waitFor(check, what, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await check()) return
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  throw new Error(`等待超时：${what}`)
+}
+
+describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, () => {
+  let vite
+  let browser
+  let dav
+  let oldApi
+  let newApi
+
+  before(async () => {
+    ;[dav, oldApi, newApi] = await Promise.all([startDav(), startModels(), startModels()])
+    vite = await startViteServer({ port: await freePort() })
+    browser = (await launchIsolatedBrowser()).browser
+  })
+
+  after(async () => {
+    await browser?.close().catch(() => {})
+    await vite?.stop().catch(() => {})
+    await Promise.all([dav, oldApi, newApi].map((s) => s?.close().catch(() => {})))
+  })
+
+  it('同步页提示未同步的服务商，服务商页可清除旧 Key，再次同步取回新地址的 Key', async () => {
+    const davUrl = `${dav.base}/sprig-e2e-keys/`
+    const secretsPath = '/sprig-e2e-keys/secrets.v1.json'
+    const b = await openDevice(browser, vite.url)
+    const a = await openDevice(browser, vite.url)
+    try {
+      // 设备 B：两个服务商都在原地址填写了 Key，不填同步密码同步。
+      await addProvider(b.dialog, MOVED, `${oldApi.base}/v1`, OLD_KEY)
+      await addProvider(b.dialog, OTHER, `${oldApi.base}/v1`, OTHER_KEY)
+      await saveAndSync(b.dialog, { url: davUrl })
+      await b.dialog.locator('.sp-note', { hasText: '未填写同步密码' }).waitFor()
+
+      // 设备 A：用同步密码同步，把服务商改到新地址并填写新 Key，再同步上传。
+      await saveAndSync(a.dialog, { url: davUrl, passphrase: VAULT })
+      await synced(a.dialog)
+      await a.dialog.locator('.sp-note.is-ok', { hasText: KEY_OK }).waitFor()
+      await openProvider(a.dialog, MOVED, /已保存在本机|未设置/)
+      await a.dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(`${newApi.base}/v1`)
+      await a.dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(NEW_KEY)
+      await a.dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await a.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await saveAndSync(a.dialog)
+      await waitFor(() => dav.files.has(secretsPath), '设备 A 上传加密的 API Key')
+      await synced(a.dialog)
+
+      // 设备 B：填写同步密码同步。原地址的 Key 不发往新地址，同步页给出提示而不是全部成功。
+      await saveAndSync(b.dialog, { passphrase: VAULT })
+      const warning = b.dialog.locator('.sp-note.is-error', { hasText: MISMATCH })
+      await warning.waitFor()
+      const text = await warning.innerText()
+      assert.ok(text.includes(MOVED), text)
+      assert.ok(!text.includes(OTHER), text)
+      assert.ok(!text.includes(KEY_OK), text)
+      assert.ok(!/sk-fake|[0-9a-f]{8}-[0-9a-f]{4}-/.test(text), text)
+      assert.equal(await b.dialog.locator('.sp-note.is-ok', { hasText: KEY_OK }).count(), 0)
+
+      // 从同步页进入服务商页：旧 Key 可以清除，其他服务商的 Key 不受影响。
+      await b.dialog.getByRole('button', { name: '打开「模型服务」' }).click()
+      await openProvider(b.dialog, MOVED, '属于原来的服务地址')
+      await b.dialog.getByRole('button', { name: '清除 Key' }).click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor()
+      await keyHint(b.dialog, '未设置')
+      assert.equal(await b.dialog.getByRole('button', { name: '清除 Key' }).count(), 0)
+      await openProvider(b.dialog, OTHER, '已保存在本机')
+      assert.equal(await b.dialog.getByRole('button', { name: '清除 Key' }).count(), 1)
+
+      // 再次同步：取回设备 A 为新地址保存的 Key，提示恢复为成功。
+      await saveAndSync(b.dialog)
+      await b.dialog.locator('.sp-note.is-ok', { hasText: KEY_OK }).waitFor()
+      assert.equal(await b.dialog.locator('.sp-note', { hasText: MISMATCH }).count(), 0)
+      await openProvider(b.dialog, MOVED, '已保存在本机')
+      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
+      await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
+
+      assert.deepEqual(newApi.keys, [NEW_KEY])
+      assert.deepEqual(oldApi.keys, [])
+      for (const [path, file] of dav.files) if (path !== secretsPath) assert.ok(!file.body.includes('sk-fake'), path)
+      a.assertClean()
+      b.assertClean()
+    } finally {
+      await a.context.close()
+      await b.context.close()
+    }
+  })
+})

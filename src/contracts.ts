@@ -28,7 +28,13 @@ export interface Engine {
   saveProvider(value: Provider): void
   savePreset(value: Preset): void
   setKey(providerId: string, key: string): Promise<void>
+  /** True when this device has a key bound to the provider's current origin; only such a key is sent. */
   hasKey(providerId: string): Promise<boolean>
+  /**
+   * True when this device stores any key for the provider, including one bound to an earlier origin.
+   * Used only to offer removing it; such a key is never sent.
+   */
+  hasStoredKey?(providerId: string): Promise<boolean>
   fetchModels(providerId: string): Promise<string[]>
   applyLibrary(incoming: Library): Promise<void>
 }

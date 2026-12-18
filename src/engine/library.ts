@@ -57,6 +57,18 @@ export function canonicalizeBuiltins(lib: Library): Library {
   return { ...lib, presets: lib.presets.map((p) => (isLegacyBuiltinPreset(p) ? { ...p, name } : p)) }
 }
 
+/**
+ * True for a stored library this version can load: a plain object with at least one of the five
+ * library fields, each present field an array. Unknown fields and malformed rows are allowed;
+ * `normalize` drops the rows.
+ */
+export function isLibraryShape(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const source = value as Record<string, unknown>
+  const present = KEYS.filter((key) => source[key] !== undefined)
+  return present.length > 0 && present.every((key) => Array.isArray(source[key]))
+}
+
 /** Keeps only the five library arrays and drops malformed rows. */
 export function normalize(value: unknown): Library {
   const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>

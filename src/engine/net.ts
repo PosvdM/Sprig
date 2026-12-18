@@ -14,7 +14,11 @@ export function apiRoot(baseUrl: string): string {
   return url.origin + path
 }
 
-/** Allows HTTPS, and plain HTTP only for loopback hosts. */
+/**
+ * Allows HTTPS, and plain HTTP only for loopback hosts. Addresses with a user name or password
+ * are refused, as in src/platform/net.ts and the WebDAV checks: the request URL is built from the
+ * origin, which would drop them silently.
+ */
 export function checkUrl(baseUrl: string): URL {
   let url: URL
   try {
@@ -22,6 +26,7 @@ export function checkUrl(baseUrl: string): URL {
   } catch {
     throw new SafeError('服务地址无效')
   }
+  if (url.username || url.password) throw new SafeError('服务地址中不能包含用户名或密码')
   // Same rule as src/platform/net.ts; the native HTTP scope cannot express IPv6 loopback.
   const loopback = ['localhost', '127.0.0.1'].includes(url.hostname)
   if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url

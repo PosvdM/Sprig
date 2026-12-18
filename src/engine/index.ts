@@ -1,7 +1,7 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
 import type { Assistant, Engine, Library, Message, Mode, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
 import { withKeyAccess } from '../keyAccess'
-import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, mergeLibrary, newTopicRow, normalize } from './library'
+import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, mergeLibrary, newTopicRow, normalize } from './library'
 import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
 
 export { defaultPreset } from './library'
@@ -10,6 +10,8 @@ const LIBRARY_KEY = 'library'
 const STREAM_SAVE_MS = 1000
 const UI_KEY = 'ui'
 const MISSING_PRESET = '助手没有可用的涩涩预设，请在「设置 → 助手」中重新选择预设'
+const LIBRARY_UNREADABLE = '无法读取本机的聊天记录。为避免覆盖已有数据，Sprig 没有继续启动，请稍后重新打开。'
+const LIBRARY_INVALID = '本机的聊天记录无法识别，可能已损坏。为避免覆盖已有数据，Sprig 没有继续启动。'
 const secretKey = (providerId: string) => `api:${providerId}`
 const originKey = (providerId: string) => `origin:${providerId}`
 
@@ -51,14 +53,32 @@ export function traceComplete(trace: unknown): boolean {
   return !open.size && writes === 1 && last.role === 'assistant' && !(Array.isArray(last.tool_calls) && last.tool_calls.length)
 }
 
-export async function createEngine(platform: Platform): Promise<Engine> {
-  let lib: Library
-  let ui: { assistantId?: string; topicId?: string } = {}
+/**
+ * The stored library, or an empty one when none has been stored yet. A library that cannot be
+ * read or parsed stops the start: an engine started empty would overwrite it on its first save.
+ * The thrown message never contains the stored text or the underlying error.
+ */
+async function loadLibrary(platform: Platform): Promise<Library> {
+  let raw: string | null
   try {
-    lib = normalize(JSON.parse((await platform.get(LIBRARY_KEY)) ?? '{}'))
+    raw = await platform.get(LIBRARY_KEY)
   } catch {
-    lib = normalize({})
+    throw new Error(LIBRARY_UNREADABLE)
   }
+  if (raw === null || !raw.trim()) return normalize({})
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error(LIBRARY_INVALID)
+  }
+  if (!isLibraryShape(parsed)) throw new Error(LIBRARY_INVALID)
+  return normalize(parsed)
+}
+
+export async function createEngine(platform: Platform): Promise<Engine> {
+  let lib: Library = await loadLibrary(platform)
+  let ui: { assistantId?: string; topicId?: string } = {}
   try {
     ui = JSON.parse((await platform.get(UI_KEY)) ?? '{}') ?? {}
   } catch {
@@ -676,6 +696,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
           if (!provider) return false
           return !!(await platform.getSecret(secretKey(providerId))) && (await platform.get(originKey(providerId))) === originOf(provider.baseUrl)
         })
+      } catch {
+        return false
+      }
+    },
+    async hasStoredKey(providerId) {
+      try {
+        return await withKeyAccess(platform, async () => !!(await platform.getSecret(secretKey(providerId))))
       } catch {
         return false
       }
