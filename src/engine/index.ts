@@ -9,11 +9,13 @@ export { defaultPreset } from './library'
 const LIBRARY_KEY = 'library'
 const STREAM_SAVE_MS = 1000
 const UI_KEY = 'ui'
+const MISSING_PRESET = '助手没有可用的涩涩预设，请在「设置 → 助手」中重新选择预设'
 const secretKey = (providerId: string) => `api:${providerId}`
 const originKey = (providerId: string) => `origin:${providerId}`
 
 type Wire = Record<string, unknown>
-type Turn = { messageId: string; topicId: string; assistant: Assistant; preset: Preset; context: Wire[]; input: string }
+// `preset` is only set, and only used, in Gemini mode.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; preset?: Preset; context: Wire[]; input: string }
 
 const sameOrigin = (a: string, b: string) => {
   try {
@@ -214,7 +216,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     }
   }
 
-  const presetFor = (a: Assistant): Preset => find('presets', a.presetId) ?? find('presets', DEFAULT_PRESET_ID) ?? defaultPreset()
+  /**
+   * The preset of a Gemini-mode assistant, or undefined when it is missing or deleted: another
+   * preset's template is never used in its place. The built-in id falls back to the built-in
+   * content only while the library has no row for it at all, deleted or not.
+   */
+  const presetFor = (a: Assistant): Preset | undefined => {
+    const row = find('presets', a.presetId)
+    if (row) return row
+    if (a.presetId === DEFAULT_PRESET_ID && !lib.presets.some((p) => p.id === DEFAULT_PRESET_ID)) return defaultPreset()
+    return undefined
+  }
 
   /** Request context for the current path; failed turns are skipped. */
   const contextFor = (history: Message[], mode: Mode): Wire[] => {
@@ -306,7 +318,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const body: Wire = { model: a.model, messages, stream: true }
     if (typeof a.temperature === 'number') body.temperature = a.temperature
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
-    if (tools) body.tools = geminiTools(turn.preset)
+    if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const reply: Reply = { content: '', toolCalls: [], finished: false }
     const { res } = await request(a.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
     ;(turn as any).reply = reply
@@ -340,6 +352,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
    */
   const runGemini = async (turn: Turn, signal: AbortSignal) => {
     const p = turn.preset
+    if (!p) throw new SafeError(MISSING_PRESET)
     const trace: Wire[] = [{ role: 'user', content: p.instruction }]
     const keep = () => patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })) })
     const base: Wire[] = [{ role: 'system', content: p.system }, ...turn.context]
@@ -414,15 +427,28 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const assistant = find('assistants', topic.assistantId)
     if (!assistant) return fail('助手不存在')
     const mode: Mode = assistant.mode
+    const preset = mode === 'gemini' ? presetFor(assistant) : undefined
     const reply: Message = { id: id(), updated: now(), topicId: topic.id, parentId: userMessage.id, role: 'assistant', text: '', status: 'pending', mode, model: assistant.model }
-    upsert('messages', reply)
     const t = find('topics', topic.id) ?? topic
+    if (mode === 'gemini' && !preset) {
+      // No request is sent; the reply records why, and retry works once a preset is chosen.
+      upsert('messages', { ...reply, status: 'error', error: MISSING_PRESET })
+      upsert('topics', { ...t, leafId: reply.id, updated: now() })
+      emit()
+      try {
+        await persist()
+      } catch {
+        fail('保存失败')
+      }
+      return
+    }
+    upsert('messages', reply)
     upsert('topics', { ...t, leafId: reply.id, updated: now() })
     const turn: Turn = {
       messageId: reply.id,
       topicId: topic.id,
       assistant: { ...assistant },
-      preset: { ...presetFor(assistant) },
+      ...(preset ? { preset: { ...preset } } : {}),
       context: contextFor(pathTo(topic.id, userMessage.parentId), mode),
       input: userMessage.text,
     }

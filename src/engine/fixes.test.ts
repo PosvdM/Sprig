@@ -267,6 +267,74 @@ describe('a reply is done only after it is stored', () => {
   })
 })
 
+describe('presets of Gemini-mode assistants', () => {
+  const customPreset = (ctx: Ctx, id: string, instruction: string) => {
+    const builtin = ctx.engine.getSnapshot().presets.find((p) => p.id === 'preset-gemini')!
+    ctx.engine.savePreset({ ...builtin, id, name: id, instruction })
+  }
+  const assistantOf = (ctx: Ctx) => ctx.engine.getSnapshot().assistants.find((a) => a.id === ctx.assistantId)!
+
+  it('sends nothing when the chosen preset was deleted, instead of using another template', async () => {
+    const ctx = await setup()
+    customPreset(ctx, 'preset-mine', '我的指令')
+    ctx.engine.saveAssistant({ ...assistantOf(ctx), mode: 'gemini', presetId: 'preset-mine' })
+    const mine = ctx.engine.getSnapshot().presets.find((p) => p.id === 'preset-mine')!
+    ctx.engine.savePreset({ ...mine, deleted: true })
+    await ctx.engine.send('写')
+    expect(ctx.calls).toHaveLength(0)
+    expect(reply(ctx)).toMatchObject({ role: 'assistant', status: 'error', error: expect.stringContaining('涩涩预设') })
+    expect(ctx.engine.getSnapshot().busy).toBe(false)
+    const stored = JSON.parse(ctx.store.get('library')!) as Library
+    expect(stored.messages.find((m) => m.id === reply(ctx).id)!.status).toBe('error')
+
+    // Choosing a preset again makes retry work with that preset's template.
+    customPreset(ctx, 'preset-other', '另一个指令')
+    ctx.engine.saveAssistant({ ...assistantOf(ctx), presetId: 'preset-other' })
+    okTurn(ctx, '正文', 1)
+    await ctx.engine.retry(reply(ctx).id)
+    expect(reply(ctx).status).toBe('done')
+    expect(ctx.calls[0].body.messages.at(-1)).toEqual({ role: 'user', content: '另一个指令' })
+  })
+
+  it('does not fall back to the built-in content once the built-in preset is deleted', async () => {
+    const ctx = await setup()
+    useGemini(ctx)
+    const builtin = ctx.engine.getSnapshot().presets.find((p) => p.id === 'preset-gemini')!
+    ctx.engine.savePreset({ ...builtin, deleted: true })
+    await ctx.engine.send('写')
+    expect(ctx.calls).toHaveLength(0)
+    expect(reply(ctx).status).toBe('error')
+  })
+
+  it('leaves chat-mode assistants alone when their preset is deleted', async () => {
+    const ctx = await setup()
+    const builtin = ctx.engine.getSnapshot().presets.find((p) => p.id === 'preset-gemini')!
+    ctx.engine.savePreset({ ...builtin, deleted: true })
+    expect(assistantOf(ctx)).toMatchObject({ mode: 'chat', presetId: 'preset-gemini' })
+    ctx.replies.push(() => text('你好'))
+    await ctx.engine.send('嗨')
+    expect(ctx.calls).toHaveLength(1)
+    expect(ctx.calls[0].body.tools).toBeUndefined()
+    expect(reply(ctx)).toMatchObject({ status: 'done', text: '你好' })
+  })
+
+  it('uses the built-in content for the built-in id while the library has no row for it', async () => {
+    const m = mock()
+    const custom = { id: 'preset-mine', updated: 1, name: '我的', system: 's', instruction: '我的指令', template: '{{input}}', readDescription: 'r', writeDescription: 'w', textDescription: 't', expected: 'OK' }
+    m.store.set('library', JSON.stringify({ providers: [], assistants: [], presets: [custom], topics: [], messages: [] }))
+    const engine = await createEngine(m.platform)
+    const s = engine.getSnapshot()
+    expect(s.presets.map((p) => p.id)).toEqual(['preset-mine'])
+    engine.saveProvider({ ...s.providers[0], baseUrl: 'https://api.example.com' })
+    engine.saveAssistant({ ...s.assistants[0], model: 'm1', mode: 'gemini', presetId: 'preset-gemini' })
+    await engine.setKey(s.providers[0].id, 'sk-secret-123')
+    m.replies.push(() => tool('read_document', {}, 'r1'), () => tool('write_document', { text: '正文' }, 'w1'), () => text('OK'))
+    await engine.send('写')
+    expect(m.calls).toHaveLength(3)
+    expect(m.calls[0].body.messages.at(-1).content).toBe('请处理本轮文档。')
+  })
+})
+
 describe('editing Gemini replies', () => {
   it('drops an incomplete trace so the edited text is replayed as plain context', async () => {
     const ctx = await setup()
