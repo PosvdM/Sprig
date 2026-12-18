@@ -114,6 +114,27 @@ function attachPageGuards(page) {
   }
 }
 
+/**
+ * 冷启动的 Vite 开发服务器在首次打开页面时预构建依赖并转换全部模块，本机实测首次 `networkidle`
+ * 约 20 秒，偶尔超过导航的默认 30 秒超时。用例开始前在一次性的隔离上下文中依次打开两种外观的首页，
+ * 等待放宽到 120 秒；用例中的 `networkidle` 等待和全部断言保持不变。
+ */
+async function warmUp(browser, url) {
+  const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+  try {
+    const page = await context.newPage()
+    const guards = attachPageGuards(page)
+    await page.goto(url, { waitUntil: 'networkidle', timeout: 120_000 })
+    await page.locator('.op-scroll').waitFor({ state: 'visible', timeout: 120_000 })
+    await page.evaluate(() => localStorage.setItem('sprig:prefs', JSON.stringify({ ui: 'neon' })))
+    await page.reload({ waitUntil: 'networkidle', timeout: 120_000 })
+    await page.locator('.sprig-neon').waitFor({ state: 'visible', timeout: 120_000 })
+    guards.assertClean(getBlockedExternalUrls)
+  } finally {
+    await context.close()
+  }
+}
+
 describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI 兼容服务）', { concurrency: 1 }, () => {
   let vite
   let mock
@@ -124,6 +145,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
     vite = await startViteServer()
     const launched = await launchIsolatedBrowser()
     browser = launched.browser
+    await warmUp(browser, vite.url)
   })
 
   after(async () => {
