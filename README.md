@@ -27,7 +27,7 @@ Windows 版有两种构建产物，均未签名。
 
 - Android ARM64 的 APK 未签名。安装前需[在本地签名](docs/mobile.md#生成-apk)，更新时请使用同一把密钥。
 - iPhone 和 iPad 共用一个未签名 IPA。可用自己的 Apple ID 通过 Sideloadly 或 AltStore 签名安装。
-- Apple Silicon Mac 使用 DMG。把 `Sprig.app` 拖入“应用程序”。应用采用 ad-hoc 签名，未经公证，首次打开时可能需要[在系统设置中允许打开](docs/packaging.md#apple-silicon-dmg)。
+- Apple Silicon Mac 使用 DMG。把 `Sprig.app` 拖入“应用程序”。应用采用 ad-hoc 签名，未经公证。从浏览器下载后，macOS 默认会阻止首次打开。核实来源后，可[在系统设置中允许打开](docs/packaging.md#apple-silicon-dmg)。
 
 桌面版再次启动时会唤起已有窗口。
 
@@ -51,7 +51,7 @@ Windows 版有两种构建产物，均未签名。
 
 ## 当前限制
 
-- Windows 版在隔离的 WebView2 测试环境中通过了聊天、重启、凭据和单实例检查。正式安装包尚未在干净系统上测试安装和卸载。
+- Windows 版在隔离的 WebView2 测试环境中通过了聊天、重启、凭据和单实例检查。[单实例测试](src-tauri/README.md#原生窗口测试)在工作站锁屏时不检查窗口能否回到前台。正式安装包尚未在干净系统上测试安装和卸载。
 - Android、iOS 和 macOS 均已完成[构建与产物检查](docs/packaging.md#验证状态)，尚未在真机上验证安装和运行。
 - 本机聊天记录读取失败或无法识别时，应用会停止启动并保留原文件，避免空库覆盖已有数据。
 - 同步的普通数据在 WebDAV 上为明文，且需先在服务端创建目标目录。两台设备离线同时修改同一条服务商、助手、预设或话题元数据时，按较新的修改时间保留一份；冲突恢复规则和细节见 [`docs/app.md`](docs/app.md#数据合并与冲突恢复)。
