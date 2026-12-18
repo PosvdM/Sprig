@@ -5,7 +5,7 @@ import { follow, isDirty } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
 import { prefsStore, uiNames, type Prefs, type Ui } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
-import { syncTarget, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
+import { checkSyncAddress, syncAddressInput, syncDirectory, syncInputFromSaved, syncTarget, syncUrlFromInput, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
 
 const keyNotes: Record<KeySyncState, string> = {
   idle: '',
@@ -596,8 +596,12 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 
 const statusText: Record<SyncStatus['state'], string> = { off: '未设置', syncing: '正在同步…', ok: '已同步', error: '同步失败' }
 
+/** Form values for saved settings: the address field shows the parent directory, never the added `sprig/`. */
+const syncForm = (s: SyncSettings): SyncSettings => ({ ...s, url: syncInputFromSaved(s.url) })
+
 function Sync({ sync, status, providers, onModels }: { sync: SyncController; status: SyncStatus; providers: Provider[]; onModels: () => void }) {
   // The form waits for a readable load: an unreadable or empty placeholder must never be submitted as turning sync off.
+  // `form.url` holds the address as typed; `saved.url` and what `save` receives are the actual sync directory.
   const [form, setForm] = useState<SyncSettings | null>(null)
   const [readError, setReadError] = useState(false)
   const [retrying, setRetrying] = useState(false)
@@ -654,7 +658,7 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
       setReadError(false)
       setNote(null)
       setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
-      setForm(next); setSaved(next); setStored(credentials)
+      setForm(syncForm(next)); setSaved(next); setStored(credentials)
     } finally {
       if (seq === loadSeqRef.current) {
         loadingRef.current = false
@@ -740,9 +744,11 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
     mismatched.length ? mismatchNote(mismatched) : '',
   ].join('')
   const keyWarn = keyState !== 'ok' || mismatched.length > 0
-  const problem = form.url.trim() ? checkAddress(form.url) : null
+  const problem = form.url.trim() ? checkSyncAddress(form.url) : null
+  // The directory this form would save; null while the address is empty or invalid.
+  const folder = problem ? null : syncUrlFromInput(form.url, saved.url) || null
   const savedTarget = syncTarget(saved)
-  const target = problem ? null : syncTarget(form)
+  const target = problem ? null : syncTarget({ ...form, url: folder ?? '' })
   const anyStored = stored.password || stored.passphrase || !!stored.legacyPassword || !!stored.legacyPassphrase
   const storedPassword = stored.password || !!stored.legacyPassword
   const storedPassphrase = stored.passphrase || !!stored.legacyPassphrase
@@ -751,10 +757,16 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
   const closing = !!savedTarget && !form.url.trim()
   const moved = !!savedTarget && !!form.url.trim() && target !== savedTarget
   const keep = !closing && !moved
+  const savedDir = syncDirectory(saved.url)
+  const folderMoved = !!savedDir && !!folder && syncDirectory(folder) !== savedDir
+  const custom = syncAddressInput(saved.url).kind === 'custom'
   const urlHint = problem
     ?? (closing && anyStored ? '留空保存会关闭同步，并清除本机保存的 WebDAV 密码和同步密码。'
       : moved && anyStored ? '域名、端口或用户名已变更。保存时会清除本机为原地址保存的 WebDAV 密码和同步密码，请重新填写。'
-        : '例如 https://dav.example.com/sprig/ ，只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。')
+        : !folder ? '填写用来存放同步文件的目录，例如 https://dav.example.com/dav/ ，同步文件保存在其中的 sprig 文件夹。只支持 HTTPS 或本机回环地址的 HTTP。留空则关闭同步。'
+          : folderMoved ? `同步目录将改为 ${folder} ，原目录中的数据不会迁移。`
+            : custom && savedDir ? `正在使用旧版本设置的同步目录 ${folder} 。地址不变时继续使用该目录；改填其他地址时，同步文件保存在所填目录中的 sprig 文件夹。`
+              : `同步文件保存在 ${folder} ，该文件夹不存在时同步会自动创建。`)
 
   async function save(thenSync: boolean) {
     if (!form || readError || sync.getLoadState() === 'read_error') return
@@ -762,10 +774,10 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
     setSaving(true)
     const hadPassphrase = storedPassphrase
     try {
-      await sync.save(form, clearPassword ? null : password || undefined, clearPassphrase ? null : passphrase || undefined)
+      await sync.save({ ...form, url: folder ?? '' }, clearPassword ? null : password || undefined, clearPassphrase ? null : passphrase || undefined)
       setPassword(''); setPassphrase(''); setClearPassword(false); setClearPassphrase(false)
       const next = sync.getSettings()
-      setForm(next)
+      setForm(syncForm(next))
       const credentials = await reload()
       if (!next.url) setNote({ kind: 'ok', text: anyStored ? '已关闭同步，并清除了本机保存的 WebDAV 密码和同步密码' : '已关闭同步' })
       else {

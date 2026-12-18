@@ -1,4 +1,5 @@
 import type { Dav, Platform } from '../contracts'
+import { SYNC_FOLDER_NAME, isSyncFolderUrl } from './folder'
 
 export const LIBRARY_FILE_NAME = 'library.v1.json'
 export const SECRETS_FILE_NAME = 'secrets.v1.json'
@@ -10,6 +11,7 @@ export class DavError extends Error {
     | 'AUTH_FAILED'
     | 'REDIRECT_BLOCKED'
     | 'CONFLICT'
+    | 'MISSING_FOLDER'
     | 'HTTP_ERROR'
     | 'NETWORK_ERROR'
   readonly status?: number
@@ -63,6 +65,8 @@ export function validateSafeOrigin(rawUrl: string): string | null {
 
 export interface ResolvedDavConfig {
   baseDirUrl: string
+  /** Whether `baseDirUrl` ends in the `sprig/` folder, the only directory sync may create; see `davMkcol`. */
+  creatable: boolean
   libraryUrl: string
   secretsUrl: string
   authHeader: string
@@ -140,6 +144,7 @@ export function resolveDavConfig(config: Dav): ResolvedDavConfig {
 
   return {
     baseDirUrl: normalized.href,
+    creatable: isSyncFolderUrl(normalized.href),
     libraryUrl: new URL(LIBRARY_FILE_NAME, normalized).href,
     secretsUrl: new URL(SECRETS_FILE_NAME, normalized).href,
     authHeader: buildBasicAuthHeader(config.username, config.password),
@@ -151,18 +156,43 @@ export type DavGetResult =
   | { exists: false; etag: null; lastModified: null; body: null }
   | { exists: true; etag: string | null; lastModified: string | null; body: string }
 
-function mapHttpError(status: number, operation: 'GET' | 'PUT'): DavError {
+const REDIRECT_HINT = '为避免把密码发往其他地址已拒绝。请改填服务器实际使用的地址（常见原因：缺少 WebDAV 路径前缀、应使用 HTTPS 或另一个域名）'
+
+function mapHttpError(status: number, operation: 'GET' | 'PUT' | 'MKCOL'): DavError {
   if (status >= 300 && status < 400) {
     return new DavError(
       'REDIRECT_BLOCKED',
-      `WebDAV 拒绝重定向响应（HTTP ${status}）`,
+      `WebDAV 返回了重定向（HTTP ${status}），${REDIRECT_HINT}`,
       status,
     )
   }
-  if (status === 401 || status === 403) {
+  if (status === 401) {
     return new DavError(
       'AUTH_FAILED',
-      `WebDAV 鉴权失败（HTTP ${status}），请检查用户名、密码和目录权限`,
+      'WebDAV 鉴权失败（HTTP 401），请检查用户名和密码',
+      status,
+    )
+  }
+  if (status === 403) {
+    return new DavError(
+      'AUTH_FAILED',
+      operation === 'MKCOL'
+        ? `没有权限在所填目录中创建 ${SYNC_FOLDER_NAME} 文件夹（HTTP 403），请检查账号权限，或在服务器上手动创建该文件夹`
+        : '没有访问同步目录的权限（HTTP 403），请检查账号权限和地址中的目录',
+      status,
+    )
+  }
+  if (operation === 'MKCOL' && status === 409) {
+    return new DavError(
+      'MISSING_FOLDER',
+      '所填目录在服务器上不存在（HTTP 409），请检查「WebDAV 地址」，或先在服务器上创建该目录',
+      status,
+    )
+  }
+  if (operation === 'MKCOL' && status === 507) {
+    return new DavError(
+      'HTTP_ERROR',
+      `WebDAV 存储空间不足，无法创建 ${SYNC_FOLDER_NAME} 文件夹（HTTP 507）`,
       status,
     )
   }
@@ -173,21 +203,16 @@ function mapHttpError(status: number, operation: 'GET' | 'PUT'): DavError {
       status,
     )
   }
-  if (status === 409) {
+  if (operation === 'PUT' && (status === 404 || status === 409)) {
+    // Servers answer a PUT into a missing collection with 409 (RFC 4918) or 404.
     return new DavError(
-      'CONFLICT',
-      operation === 'PUT'
-        ? '远端目录不存在或写入冲突（HTTP 409），请确认 WebDAV 目录已创建'
-        : 'WebDAV 读取冲突（HTTP 409）',
+      'MISSING_FOLDER',
+      `同步目录在服务器上不存在或无法写入（HTTP ${status}），请检查「WebDAV 地址」`,
       status,
     )
   }
-  if (status === 404 && operation === 'PUT') {
-    return new DavError(
-      'HTTP_ERROR',
-      '远端目录不存在（HTTP 404），请确认 WebDAV 目录路径',
-      status,
-    )
+  if (status === 409) {
+    return new DavError('CONFLICT', `WebDAV ${operation} 请求冲突（HTTP 409）`, status)
   }
   if (status === 405) {
     return new DavError(
@@ -238,7 +263,7 @@ async function safeFetch(
   } catch (err) {
     // Map explicit redirect rejections from platform fetch wrappers without forwarding raw details.
     if (err instanceof Error && err.message.includes('重定向')) {
-      throw new DavError('REDIRECT_BLOCKED', 'WebDAV 拒绝重定向响应')
+      throw new DavError('REDIRECT_BLOCKED', `WebDAV 返回了重定向，${REDIRECT_HINT}`)
     }
     // Do not forward raw fetch errors, which may contain URLs or credentials.
     throw new DavError(
@@ -328,4 +353,32 @@ export async function davPut(
   }
   await cancelBody(res)
   throw mapHttpError(res.status, 'PUT')
+}
+
+/**
+ * Creates the sync folder itself with one MKCOL request. Only a directory whose last path segment
+ * is `sprig` is accepted, so sync never creates the parent directory the user entered or any level
+ * above it; a missing parent fails with `MISSING_FOLDER` (HTTP 409).
+ *
+ * MKCOL never overwrites: on an existing resource the server answers 405 (RFC 4918), which is
+ * reported as `'exists'`, so another device creating the folder at the same time is not an error.
+ * The request carries the same Authorization header as GET and PUT, goes only to `url` and refuses
+ * redirects like every other request here.
+ */
+export async function davMkcol(
+  platform: Platform,
+  url: string,
+  authHeader: string,
+): Promise<'created' | 'exists'> {
+  if (!isSyncFolderUrl(url) || !url.endsWith('/')) {
+    throw new DavError('INVALID_CONFIG', `只能自动创建 ${SYNC_FOLDER_NAME} 文件夹`)
+  }
+  const res = await safeFetch(platform, url, {
+    method: 'MKCOL',
+    headers: { Authorization: authHeader },
+  })
+  await cancelBody(res)
+  if (res.status === 201 || res.status === 200 || res.status === 204) return 'created'
+  if (res.status === 405) return 'exists'
+  throw mapHttpError(res.status, 'MKCOL')
 }

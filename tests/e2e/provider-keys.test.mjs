@@ -196,7 +196,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
 
   it('同步页提示未同步的服务商，服务商页可清除旧 Key，再次同步取回新地址的 Key', async () => {
     const davUrl = `${dav.base}/sprig-e2e-keys/`
-    const secretsPath = '/sprig-e2e-keys/secrets.v1.json'
+    const secretsPath = '/sprig-e2e-keys/sprig/secrets.v1.json'
     const b = await openDevice(browser, vite.url)
     const a = await openDevice(browser, vite.url)
     try {
