@@ -448,11 +448,11 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
   function save(choose: boolean) {
     if (!draft) return
     if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
-    if (!draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
-    if (!draft.model.trim()) return d.setNote({ kind: 'error', text: '请选择或填写模型' })
+    const model = draft.model.trim()
+    if (model && !draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
     if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '涩涩模式需要选择预设' })
     try {
-      engine.saveAssistant({ ...draft, name: draft.name.trim(), model: draft.model.trim() })
+      engine.saveAssistant({ ...draft, name: draft.name.trim(), model })
       d.saved()
       if (choose) engine.chooseAssistant(draft.id)
       d.setNote({ kind: 'ok', text: choose ? '已保存并切换到该助手' : '已保存' })
@@ -480,14 +480,15 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
             </div>
           </Field>
           <div className="sp-grid">
-            <Field label="服务商" hint={!providers.length ? '请先在「模型服务」中添加服务商' : undefined}>
-              <select value={draft.providerId} onChange={e => { const p = providers.find(x => x.id === e.target.value); update({ providerId: e.target.value, model: p?.models.includes(draft.model) ? draft.model : p?.models[0] ?? draft.model }) }}>
-                {!provider && <option value={draft.providerId}>{draft.providerId ? '（已删除的服务商）' : '请选择'}</option>}
+            <Field label="默认服务商" hint={!providers.length ? '请先在「模型服务」中添加服务商' : '话题未单独切换模型时使用此服务商。'}>
+              <select value={draft.providerId} onChange={e => { const p = providers.find(x => x.id === e.target.value); update({ providerId: e.target.value, model: p ? (p.models.includes(draft.model) ? draft.model : p.models[0] ?? draft.model) : '' }) }}>
+                <option value="">{draft.providerId && !provider ? '（已删除的服务商）' : '未指定'}</option>
+                {draft.providerId && !provider && <option value={draft.providerId}>（已删除的服务商）</option>}
                 {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </Field>
-            <Field label="模型" hint="可从列表选择，也可以直接输入">
-              <input value={draft.model} list={listId} spellCheck={false} onChange={e => update({ model: e.target.value })} />
+            <Field label="默认模型" hint="话题未单独切换模型时使用；留空可在聊天顶部直接选。可从列表选择或直接输入。">
+              <input value={draft.model} list={listId} spellCheck={false} placeholder="留空则在聊天顶部按话题选择" onChange={e => update({ model: e.target.value })} />
               <datalist id={listId}>{provider?.models.map(m => <option key={m} value={m} />)}</datalist>
             </Field>
           </div>
@@ -499,7 +500,14 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
               </select>
             </Field>
           )}
-          <Field label="系统提示词"><textarea rows={5} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" /></Field>
+          <Field
+            label="系统提示词"
+            hint={draft.mode === 'gemini'
+              ? '涩涩模式下，助手系统提示词会随本轮文档一并交给模型，涩涩预设负责工具流程。'
+              : '作为系统提示词随每轮对话发送给模型，可留空。'}
+          >
+            <textarea rows={5} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" />
+          </Field>
           <div className="sp-grid">
             <Field label="温度" hint="留空使用服务商默认值">
               <input type="number" step="0.1" min="0" max="2" value={draft.temperature ?? ''} onChange={e => update({ temperature: optionalNumber(e.target.value) })} />

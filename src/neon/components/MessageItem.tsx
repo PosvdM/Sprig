@@ -1,58 +1,97 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
+  CopyPlus,
+  GitBranch,
+  Layers,
+  MoreHorizontal,
   Pencil,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react'
-import type { Message } from '../../contracts'
+import type { Message, ModelChoice, Provider, Tab } from '../../contracts'
+import { ActionMenuPopover, type ActionMenuItem } from '../../shared/ActionMenuPopover'
+import { providerNameFor } from '../../shared/modelChoice'
+import { ModelPickerPopover } from '../../shared/ModelPickerPopover'
+import { PendingState } from '../../shared/PendingState'
+import { VersionListPopover } from '../../shared/VersionListPopover'
 import { BranchTwigIcon, GeminiSparkIcon, SprigMark } from '../icons'
 import { formatRelativeTime, sanitizeText, traceSignature } from '../tree'
 import { MarkdownView } from './MarkdownView'
 import { TracePanel } from './TracePanel'
 
 interface MessageItemProps {
+  theme: 'light' | 'dark'
   message: Message
   siblings: Message[]
   siblingIndex: number
   isLast: boolean
   busy: boolean
   highlighted: boolean
+  providers: Provider[]
+  effectiveModelChoice: ModelChoice | null
+  defaultModelChoice: ModelChoice | null
+  generationStartedAt?: number
   onChooseBranch: (messageId: string) => void
   onEdit: (messageId: string, text: string) => Promise<void>
-  onRetry: (messageId: string) => Promise<void>
+  onRetry: (messageId: string, choice?: ModelChoice) => Promise<void>
+  onForkTopic: (messageId: string) => void
+  onCancel: () => void
   onOpenBranchTree: () => void
+  onOpenSettings: (tab?: Tab) => void
   registerRef: (id: string, el: HTMLElement | null) => void
 }
 
 export function MessageItem({
+  theme,
   message,
   siblings,
   siblingIndex,
   isLast,
   busy,
   highlighted,
+  providers,
+  effectiveModelChoice,
+  defaultModelChoice,
+  generationStartedAt,
   onChooseBranch,
   onEdit,
   onRetry,
+  onForkTopic,
+  onCancel,
   onOpenBranchTree,
+  onOpenSettings,
   registerRef,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.text)
   const [submittingEdit, setSubmittingEdit] = useState(false)
+  const [versionOpen, setVersionOpen] = useState(false)
+  const [retryPickerOpen, setRetryPickerOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const composingRef = useRef(false)
+  const versionTriggerRef = useRef<HTMLButtonElement>(null)
+  const retryTriggerRef = useRef<HTMLButtonElement>(null)
+  const moreTriggerRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (!editing) {
       setDraft(message.text)
     }
   }, [message.text, editing])
+
+  useEffect(() => {
+    if (busy) {
+      setRetryPickerOpen(false)
+    }
+  }, [busy])
 
   useEffect(() => {
     if (editing && textareaRef.current) {
@@ -67,8 +106,11 @@ export function MessageItem({
   const hasBranches = siblings.length > 1
   const canPrev = hasBranches && siblingIndex > 0
   const canNext = hasBranches && siblingIndex < siblings.length - 1
+  const hasText = Boolean(message.text.trim())
+  const isPending = message.status === 'pending'
 
   async function handleCopy() {
+    if (!hasText) return
     try {
       await navigator.clipboard.writeText(message.text)
       setCopied(true)
@@ -109,6 +151,81 @@ export function MessageItem({
     }
   }
 
+  const messageChoice = useMemo<ModelChoice | null>(() => {
+    const pid = message.providerId || effectiveModelChoice?.providerId || ''
+    const model = message.model?.trim() || ''
+    if (!pid || !model) return null
+    return { providerId: pid, model }
+  }, [message, effectiveModelChoice?.providerId])
+
+  const moreMenuItems = useMemo<ActionMenuItem[]>(() => {
+    const items: ActionMenuItem[] = []
+    if (message.role === 'user') {
+      items.push({
+        id: 'edit',
+        label: '编辑并分叉',
+        icon: <Pencil size={14} />,
+        disabled: busy,
+        onSelect: () => setEditing(true),
+      })
+      if (hasText) {
+        items.push({
+          id: 'copy',
+          label: '复制内容',
+          icon: <Copy size={14} />,
+          onSelect: () => void handleCopy(),
+        })
+      }
+    } else {
+      if (hasText) {
+        items.push({
+          id: 'copy',
+          label: '复制内容',
+          icon: <Copy size={14} />,
+          onSelect: () => void handleCopy(),
+        })
+      }
+      items.push({
+        id: 'retry',
+        label: '用当前模型重试',
+        icon: <RotateCcw size={14} />,
+        disabled: busy,
+        onSelect: () => void onRetry(message.id),
+      })
+      items.push({
+        id: 'switch-retry',
+        label: '切换模型回答',
+        icon: <Sparkles size={14} />,
+        disabled: busy,
+        onSelect: () => setRetryPickerOpen(true),
+      })
+    }
+
+    items.push({ kind: 'separator', id: 'sep-branch' })
+    items.push({
+      id: 'fork-topic',
+      label: '复制至新话题',
+      icon: <CopyPlus size={14} />,
+      disabled: busy,
+      onSelect: () => onForkTopic(message.id),
+    })
+    items.push({
+      id: 'tree',
+      label: '在分支树中查看',
+      icon: <GitBranch size={14} />,
+      onSelect: () => onOpenBranchTree(),
+    })
+    if (hasBranches) {
+      items.push({
+        id: 'versions',
+        label: `查看全部版本（${siblings.length}）`,
+        icon: <Layers size={14} />,
+        onSelect: () => setVersionOpen(true),
+      })
+    }
+    return items
+  }, [message.id, message.role, busy, hasText, hasBranches, siblings.length, onRetry, onForkTopic, onOpenBranchTree])
+
   const branchPager = hasBranches ? (
     <div className="sn-branch-pager" role="group" aria-label="同级分支版本切换">
       <button
@@ -121,9 +238,18 @@ export function MessageItem({
       >
         <ChevronLeft size={14} strokeWidth={1.85} />
       </button>
-      <span className="sn-pager-count">
+      <button
+        ref={versionTriggerRef}
+        type="button"
+        className="sn-pager-count"
+        aria-haspopup="dialog"
+        aria-expanded={versionOpen}
+        aria-label={`第 ${siblingIndex + 1} 个版本，共 ${siblings.length} 个，打开版本列表`}
+        title="打开同级版本列表"
+        onClick={() => setVersionOpen((v) => !v)}
+      >
         {siblingIndex + 1} / {siblings.length}
-      </span>
+      </button>
       <button
         type="button"
         className="sn-pager-btn"
@@ -136,6 +262,38 @@ export function MessageItem({
       </button>
     </div>
   ) : null
+
+  const sharedPopovers = (
+    <>
+      <VersionListPopover
+        open={versionOpen}
+        ui="neon"
+        theme={theme}
+        anchorEl={versionTriggerRef.current || moreTriggerRef.current}
+        triggerRef={versionTriggerRef}
+        siblings={siblings}
+        activeId={message.id}
+        providers={providers}
+        busy={busy}
+        onSelectVersion={onChooseBranch}
+        onOpenBranchTree={onOpenBranchTree}
+        onClose={() => setVersionOpen(false)}
+      />
+
+      <ActionMenuPopover
+        open={moreOpen}
+        ui="neon"
+        theme={theme}
+        label="消息更多操作"
+        anchorEl={moreTriggerRef.current}
+        triggerRef={moreTriggerRef}
+        align={message.role === 'user' ? 'end' : 'start'}
+        preferredPlacement="top"
+        items={moreMenuItems}
+        onClose={() => setMoreOpen(false)}
+      />
+    </>
+  )
 
   if (message.role === 'user') {
     return (
@@ -169,7 +327,7 @@ export function MessageItem({
                 aria-label="编辑消息内容"
               />
               <div className="sn-edit-actions">
-                <span className="sn-edit-hint">Ctrl+Enter 发送新分支 · Esc 取消</span>
+                <span className="sn-edit-hint">保存将生成新的分支 · Ctrl+Enter 发送</span>
                 <div className="sn-edit-buttons">
                   <button
                     type="button"
@@ -197,18 +355,20 @@ export function MessageItem({
           )}
 
           {!editing && (
-            <div className={`sn-msg-toolbar sn-msg-toolbar-user${hasBranches ? ' is-pinned' : ''}`}>
+            <div className={`sn-msg-toolbar sn-msg-toolbar-user${hasBranches || moreOpen ? ' is-pinned' : ''}`}>
               {branchPager}
-              <button
-                type="button"
-                className="sn-action-btn"
-                onClick={() => void handleCopy()}
-                title="复制"
-                aria-label="复制消息"
-              >
-                {copied ? <Check size={13} strokeWidth={1.85} /> : <Copy size={13} strokeWidth={1.7} />}
-                <span>{copied ? '已复制' : '复制'}</span>
-              </button>
+              {hasText && (
+                <button
+                  type="button"
+                  className="sn-action-btn"
+                  onClick={() => void handleCopy()}
+                  title="复制"
+                  aria-label="复制消息"
+                >
+                  {copied ? <Check size={13} strokeWidth={1.85} /> : <Copy size={13} strokeWidth={1.7} />}
+                  <span>{copied ? '已复制' : '复制'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="sn-action-btn"
@@ -220,18 +380,32 @@ export function MessageItem({
                 <Pencil size={13} strokeWidth={1.7} />
                 <span>编辑</span>
               </button>
+              <button
+                ref={moreTriggerRef}
+                type="button"
+                className={`sn-action-btn sn-action-icon${moreOpen ? ' is-open' : ''}`}
+                onClick={() => setMoreOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                aria-label="更多操作"
+                title="更多操作"
+              >
+                <MoreHorizontal size={14} strokeWidth={1.8} />
+              </button>
             </div>
           )}
         </div>
+        {sharedPopovers}
       </article>
     )
   }
 
-  const isPending = message.status === 'pending'
   const isError = message.status === 'error'
   const isCancelled = message.status === 'cancelled'
   const isGeminiMode = message.mode === 'gemini'
   const timeLabel = formatRelativeTime(message.updated)
+  const msgProviderName = providerNameFor(providers, message.providerId)
+  const showToolbar = !isPending || hasBranches
 
   return (
     <article
@@ -243,7 +417,8 @@ export function MessageItem({
         <span className="sn-assistant-glyph" aria-hidden="true">
           <SprigMark width={24} height={24} />
         </span>
-        <span className="sn-assistant-model">{message.model || '助手'}</span>
+        <span className="sn-assistant-model">{message.model || effectiveModelChoice?.model || '助手'}</span>
+        {msgProviderName && <span className="sn-assistant-provider">{msgProviderName}</span>}
         {isGeminiMode && (
           <span className="sn-mode-pill" title="使用涩涩模式生成">
             <GeminiSparkIcon width={11} height={11} />
@@ -262,12 +437,32 @@ export function MessageItem({
         />
 
         {message.text ? (
-          <MarkdownView text={message.text} streaming={isPending} />
+          <>
+            <MarkdownView text={message.text} streaming={isPending && !isGeminiMode} />
+            {isPending && isGeminiMode && (
+              <PendingState
+                ui="neon"
+                theme={theme}
+                mode="gemini"
+                trace={message.trace}
+                hasText
+                startedAt={generationStartedAt}
+                inline
+                onCancel={onCancel}
+              />
+            )}
+          </>
         ) : isPending ? (
-          <div className="sn-streaming-empty" aria-live="polite">
-            <span className="sn-pulse-dot" />
-            <span>正在生成回复…</span>
-          </div>
+          <PendingState
+            ui="neon"
+            theme={theme}
+            mode={message.mode}
+            trace={message.trace}
+            hasText={false}
+            startedAt={generationStartedAt}
+            onCancel={onCancel}
+            className="sn-streaming-empty"
+          />
         ) : !isError ? (
           <div className="sn-empty-reply">（无文本输出）</div>
         ) : null}
@@ -293,48 +488,101 @@ export function MessageItem({
           </div>
         )}
 
-        <div
-          className={`sn-msg-toolbar sn-msg-toolbar-assistant${
-            isLast || hasBranches || isError ? ' is-pinned' : ''
-          }`}
-        >
-          {branchPager}
-          {hasBranches && (
-            <button
-              type="button"
-              className="sn-action-btn"
-              onClick={onOpenBranchTree}
-              title="在分支树中查看全部版本"
-            >
-              <BranchTwigIcon width={14} height={14} />
-              <span>分支树</span>
-            </button>
-          )}
-          {message.text && (
-            <button
-              type="button"
-              className="sn-action-btn"
-              onClick={() => void handleCopy()}
-              title="复制回复"
-              aria-label="复制回复"
-            >
-              {copied ? <Check size={13} strokeWidth={1.85} /> : <Copy size={13} strokeWidth={1.7} />}
-              <span>{copied ? '已复制' : '复制'}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="sn-action-btn"
-            disabled={busy}
-            onClick={() => void onRetry(message.id)}
-            title="重新生成新分支"
-            aria-label="重试生成"
+        {showToolbar && (
+          <div
+            className={`sn-msg-toolbar sn-msg-toolbar-assistant${
+              isLast || hasBranches || isError || moreOpen || retryPickerOpen ? ' is-pinned' : ''
+            }`}
           >
-            <RotateCcw size={13} strokeWidth={1.7} />
-            <span>重试</span>
-          </button>
-        </div>
+            {branchPager}
+            {!isPending && hasBranches && (
+              <button
+                type="button"
+                className="sn-action-btn"
+                onClick={onOpenBranchTree}
+                title="在分支树中查看全部版本"
+              >
+                <BranchTwigIcon width={14} height={14} />
+                <span>分支树</span>
+              </button>
+            )}
+            {!isPending && hasText && (
+              <button
+                type="button"
+                className="sn-action-btn"
+                onClick={() => void handleCopy()}
+                title="复制回复"
+                aria-label="复制回复"
+              >
+                {copied ? <Check size={13} strokeWidth={1.85} /> : <Copy size={13} strokeWidth={1.7} />}
+                <span>{copied ? '已复制' : '复制'}</span>
+              </button>
+            )}
+            {!isPending && (
+              <>
+                <button
+                  type="button"
+                  className="sn-action-btn"
+                  disabled={busy}
+                  onClick={() => void onRetry(message.id)}
+                  title="重新生成新分支"
+                  aria-label="重试生成"
+                >
+                  <RotateCcw size={13} strokeWidth={1.7} />
+                  <span>重试</span>
+                </button>
+                <button
+                  ref={retryTriggerRef}
+                  type="button"
+                  className={`sn-action-btn${retryPickerOpen ? ' is-open' : ''}`}
+                  disabled={busy}
+                  onClick={() => setRetryPickerOpen((v) => !v)}
+                  aria-haspopup="dialog"
+                  aria-expanded={retryPickerOpen}
+                  aria-label="切换模型回答"
+                  title="切换模型重新回答（仅本次生效）"
+                >
+                  <Sparkles size={13} strokeWidth={1.7} />
+                  <span>切换模型回答</span>
+                </button>
+                <button
+                  ref={moreTriggerRef}
+                  type="button"
+                  className={`sn-action-btn sn-action-icon${moreOpen ? ' is-open' : ''}`}
+                  onClick={() => setMoreOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  aria-label="更多操作"
+                  title="更多操作"
+                >
+                  <MoreHorizontal size={14} strokeWidth={1.8} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
+
+      <ModelPickerPopover
+        open={retryPickerOpen}
+        ui="neon"
+        theme={theme}
+        mode="retry"
+        anchorEl={retryTriggerRef.current || moreTriggerRef.current}
+        triggerRef={retryTriggerRef}
+        providers={providers}
+        currentChoice={effectiveModelChoice}
+        defaultChoice={defaultModelChoice}
+        messageChoice={messageChoice}
+        disabled={busy}
+        align="start"
+        preferredPlacement="top"
+        onSelect={(choice) => void onRetry(message.id, choice)}
+        onOpenSettings={onOpenSettings}
+        onClose={() => setRetryPickerOpen(false)}
+      />
+
+      {sharedPopovers}
     </article>
   )
 }

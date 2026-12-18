@@ -1,13 +1,20 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
-  ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudOff, Copy, GitBranch, LocateFixed, Menu,
-  Pencil, Plus, RefreshCw, RotateCcw, Search, Settings, Square, Trash2, X,
+  ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudOff, Copy, CopyPlus,
+  GitBranch, Layers, LocateFixed, Menu, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search,
+  Settings, Sparkles, Square, Trash2, X,
 } from 'lucide-react'
-import type { Assistant, Message, Mode, ViewProps } from '../contracts'
+import type { Assistant, Message, Mode, ModelChoice, ViewProps } from '../contracts'
+import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
+import { providerNameFor, resolveEffectiveModel } from '../shared/modelChoice'
+import { ModelPickerPopover } from '../shared/ModelPickerPopover'
+import { PendingState } from '../shared/PendingState'
+import { useLongPress } from '../shared/useLongPress'
+import { VersionListPopover } from '../shared/VersionListPopover'
 import { conversation, hasTraceIssue, layout, leafCount, parseTrace, preview, redactText, traceSignature } from './tree'
 import type { Branch, BranchRow } from './tree'
 import sprigAppIcon from '../assets/sprig-app.svg'
@@ -60,15 +67,33 @@ function isImeEnter(e: ReactKeyboardEvent) {
   return e.nativeEvent.isComposing || e.keyCode === 229
 }
 
-function Icon({ label, onClick, children, active, disabled, className }: { label: string; onClick?: () => void; children: ReactNode; active?: boolean; disabled?: boolean; className?: string }) {
+function Icon({ label, onClick, children, active, disabled, className }: {
+  label: string
+  onClick?: (e: ReactMouseEvent<HTMLButtonElement>) => void
+  children: ReactNode
+  active?: boolean
+  disabled?: boolean
+  className?: string
+}) {
   return (
-    <button type="button" className={'op-icon' + (active ? ' is-on' : '') + (className ? ' ' + className : '')} aria-label={label} title={label} onClick={onClick} disabled={disabled}>
+    <button
+      type="button"
+      className={'op-icon' + (active ? ' is-on' : '') + (className ? ' ' + className : '')}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      disabled={disabled}
+    >
       {children}
     </button>
   )
 }
 
 type Confirm = { title: string; body: string; action: string; run: () => void }
+type RetryPickerState = { message: Message; anchorEl: HTMLElement } | null
+type VersionPopoverState = { messageId: string; siblings: Message[]; anchorEl: HTMLElement } | null
+type MessageMenuState = { message: Message; siblings: Message[]; anchorEl: HTMLElement } | null
+type AssistantMenuState = { assistant: Assistant; point: { x: number; y: number } } | null
 
 /** 只在纵向滚动分支树，保持左侧连线可见；scrollIntoView 会同时横向滚动。 */
 function treeScroll(id: string, center: boolean, smooth = false) {
@@ -118,43 +143,20 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
   }, [ref])
 }
 
-/** 模型与模式。模型用原生下拉，手机上弹出系统选择器；下拉本身透明并保持 16px 字号，避免 iOS 聚焦时放大页面。 */
-function ModelMode({ assistant, models, disabled, onModel, onMode, onSetup }: { assistant: Assistant; models: string[]; disabled?: boolean; onModel: (m: string) => void; onMode: (m: Mode) => void; onSetup: () => void }) {
-  return (
-    <span className="op-mm">
-      {models.length === 0 && !assistant.model ? (
-        <button type="button" className="op-model is-setup" disabled={disabled} onClick={onSetup}>选择模型</button>
-      ) : (
-        <label className={'op-model' + (disabled ? ' is-disabled' : '')} title={disabled ? '正在生成回复，暂不可切换模型' : assistant.model ? '模型：' + assistant.model : '模型'}>
-          <span className="op-model-text">{assistant.model || '未选择模型'}</span>
-          <ChevronDown size={13} aria-hidden="true" />
-          <select value={assistant.model} disabled={disabled} onChange={e => !disabled && onModel(e.target.value)} aria-label="模型">
-            {!models.includes(assistant.model) && <option value={assistant.model}>{assistant.model || '未选择模型'}</option>}
-            {models.map(m => <option key={m} value={m}>{m}</option>)}
-          </select>
-        </label>
-      )}
-      <span className="op-mode" role="radiogroup" aria-label="对话模式">
-        {(['chat', 'gemini'] as Mode[]).map(mode => (
-          <button key={mode} type="button" role="radio" aria-checked={assistant.mode === mode} className={assistant.mode === mode ? 'is-on' : ''} disabled={disabled} onClick={() => !disabled && assistant.mode !== mode && onMode(mode)}>
-            {mode === 'chat' ? '普通' : '涩涩'}
-          </button>
-        ))}
-      </span>
-    </span>
-  )
-}
-
 export default function OpusView({ state, engine, theme, settings, sync, syncState }: ViewProps) {
   const assistants = useMemo(() => state.assistants.filter(a => !a.deleted), [state.assistants])
+  const liveProviders = useMemo(() => state.providers.filter(p => !p.deleted), [state.providers])
   const assistant = assistants.find(a => a.id === state.assistantId)
-  const provider = assistant ? state.providers.find(p => p.id === assistant.providerId && !p.deleted) : undefined
   const topics = useMemo(
     () => state.topics.filter(t => !t.deleted && t.assistantId === state.assistantId).sort((a, b) => b.updated - a.updated),
     [state.topics, state.assistantId],
   )
   const conv = useMemo(() => conversation(state), [state])
   const { topic, path } = conv
+  const effectiveModel = useMemo(
+    () => resolveEffectiveModel(assistant, topic, liveProviders),
+    [assistant, topic, liveProviders],
+  )
 
   const mobile = useNarrow('(max-width: 760px)')
   const compact = useNarrow('(max-width: 1180px)')
@@ -168,6 +170,14 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   const [editing, setEditing] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
+
+  const [topicModelOpen, setTopicModelOpen] = useState(false)
+  const [retryPicker, setRetryPicker] = useState<RetryPickerState>(null)
+  const [versionPopover, setVersionPopover] = useState<VersionPopoverState>(null)
+  const [messageMenu, setMessageMenu] = useState<MessageMenuState>(null)
+  const [assistantMenu, setAssistantMenu] = useState<AssistantMenuState>(null)
+
+  const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const drafts = useRef(new Map<string, string>())
   const draftKey = state.topicId || 'none:' + state.assistantId
   const [draft, setDraftState] = useState(() => drafts.current.get(draftKey) ?? '')
@@ -183,6 +193,12 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   useEffect(() => { setDraftState(drafts.current.get(draftKey) ?? '') }, [draftKey])
   useEffect(() => { setEditing(null); if (mobile) setDrawer(false) }, [state.topicId, state.assistantId, mobile])
   useEffect(() => { setExpanded(new Set()) }, [state.topicId])
+  useEffect(() => {
+    if (state.busy) {
+      setTopicModelOpen(false)
+      setRetryPicker(null)
+    }
+  }, [state.busy])
 
   // 打开分支树或切换分支后，把当前末端滚到树的可见范围内。
   const leafId = topic?.leafId ?? null
@@ -202,11 +218,16 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     return () => window.removeEventListener('keydown', onKey)
   }, [drawer, treeOpen, compact])
 
-  const setDraft = (v: string) => { drafts.current.set(draftKey, v); setDraftState(v) }
+  const setDraft = useCallback((v: string) => {
+    drafts.current.set(draftKey, v)
+    setDraftState(v)
+  }, [draftKey])
 
   const act = useCallback((p: Promise<unknown> | void) => {
     setLocalError(null)
-    if (p && typeof (p as Promise<unknown>).catch === 'function') (p as Promise<unknown>).catch(e => setLocalError(redactText(e instanceof Error ? e.message : String(e), 400)))
+    if (p && typeof (p as Promise<unknown>).catch === 'function') {
+      ;(p as Promise<unknown>).catch(e => setLocalError(redactText(e instanceof Error ? e.message : String(e), 400)))
+    }
   }, [])
 
   // 新内容到达时，仅当读者停留在底部才跟随滚动。
@@ -235,12 +256,34 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   const send = () => {
     const text = draft.trim()
     if (!text || state.busy || !assistant) return
-    setDraft('')
+    if (!effectiveModel.ready) {
+      if (effectiveModel.hasAnyModels) {
+        setLocalError('请先在顶部为当前话题选择模型，草稿已保留')
+        setTopicModelOpen(true)
+      } else {
+        setLocalError('还没有可用模型，草稿已保留，请先前往「设置 → 模型服务」添加模型')
+      }
+      return
+    }
+    const keySnapshot = draftKey
+    drafts.current.set(keySnapshot, '')
+    setDraftState('')
     stick.current = true
-    act(engine.send(text))
+    setLocalError(null)
+    const result = engine.send(text)
+    if (result && typeof result.catch === 'function') {
+      result.catch(e => {
+        setLocalError(redactText(e instanceof Error ? e.message : String(e), 400))
+        if (!drafts.current.get(keySnapshot)) {
+          drafts.current.set(keySnapshot, text)
+          setDraftState(curr => curr || text)
+        }
+      })
+    }
   }
 
   const copy = (m: Message) => {
+    if (!m.text.trim()) return
     const done = () => { setCopied(m.id); window.setTimeout(() => setCopied(c => (c === m.id ? null : c)), 1400) }
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(m.text).then(done, () => setLocalError('无法写入剪贴板'))
     else setLocalError('无法写入剪贴板')
@@ -250,6 +293,41 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     if (!assistant || state.busy) return
     engine.saveAssistant({ ...assistant, ...patch, updated: Date.now() })
   }
+
+  const handleSelectTopicModel = (choice: ModelChoice) => {
+    if (state.busy) return
+    setLocalError(null)
+    engine.setTopicModel(choice)
+  }
+
+  const handleRestoreTopicModel = () => {
+    if (state.busy) return
+    setLocalError(null)
+    engine.setTopicModel(null)
+  }
+
+  const handleRetry = (m: Message, choice?: ModelChoice) => {
+    if (state.busy) return
+    stick.current = true
+    act(engine.retry(m.id, choice))
+  }
+
+  const handleForkTopic = (m: Message) => {
+    if (state.busy) return
+    setLocalError(null)
+    engine.forkTopic(m.id)
+  }
+
+  const openAssistantEditor = useCallback((assistantId: string) => {
+    setAssistantMenu(null)
+    settings('assistants', assistantId)
+  }, [settings])
+
+  const openAssistantContext = useCallback((a: Assistant, point: { x: number; y: number }) => {
+    setAssistantMenu({ assistant: a, point })
+  }, [])
+
+  const assistantLongPress = useLongPress<Assistant>(openAssistantContext)
 
   const locate = (id: string) => {
     const el = document.getElementById('op-m-' + id)
@@ -268,7 +346,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     window.setTimeout(() => locate(id), compact ? 220 : 60)
   }
 
-  /** 从正文的版本编号打开分支树，并定位到这条消息在树里的位置。 */
+  /** 打开分支树并定位到这条消息在树里的位置。 */
   const showInTree = (id: string) => {
     setTreeOpen(true)
     window.setTimeout(() => {
@@ -301,9 +379,53 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   const rawError = localError ?? state.error
   const error = rawError ? redactText(rawError, 400) : undefined
   const branching = conv.count > path.length
-  const models = provider?.models.length ? provider.models : assistant?.model ? [assistant.model] : []
-  const unready = !!assistant && (!provider || !assistant.model)
-  const modelMode = assistant ? <ModelMode assistant={assistant} models={models} disabled={state.busy} onModel={model => saveAssistant({ model })} onMode={mode => saveAssistant({ mode })} onSetup={() => settings('assistants')} /> : null
+  const modelDisplay = effectiveModel.choice?.model || '选择模型'
+  const modelTitle = state.busy
+    ? '正在生成回复，暂不可切换模型'
+    : effectiveModel.choice
+      ? `${effectiveModel.isOverride ? '话题模型' : '默认模型'}：${effectiveModel.choice.model}${effectiveModel.provider ? `（${effectiveModel.provider.name}）` : ''}`
+      : '点击选择当前话题模型'
+
+  const modelMode = assistant ? (
+    <span className="op-mm">
+      <button
+        ref={modelTriggerRef}
+        type="button"
+        className={
+          'op-model' +
+          (topicModelOpen ? ' is-open' : '') +
+          (!effectiveModel.ready ? ' is-setup' : '') +
+          (effectiveModel.isOverride ? ' is-override' : '')
+        }
+        disabled={state.busy}
+        aria-haspopup="dialog"
+        aria-expanded={topicModelOpen}
+        aria-label={effectiveModel.choice ? `切换模型，当前 ${modelDisplay}` : '选择模型'}
+        title={modelTitle}
+        onClick={() => setTopicModelOpen(o => !o)}
+      >
+        {effectiveModel.isOverride && <span className="op-model-dot" aria-hidden="true" />}
+        <span className="op-model-text">{modelDisplay}</span>
+        <ChevronDown size={13} className="op-model-chev" aria-hidden="true" />
+      </button>
+      <span className="op-mode" role="radiogroup" aria-label="对话模式">
+        {(['chat', 'gemini'] as Mode[]).map(mode => (
+          <button
+            key={mode}
+            type="button"
+            role="radio"
+            aria-checked={assistant.mode === mode}
+            className={assistant.mode === mode ? 'is-on' : ''}
+            disabled={state.busy}
+            onClick={() => !state.busy && assistant.mode !== mode && saveAssistant({ mode })}
+          >
+            {mode === 'chat' ? '普通' : '涩涩'}
+          </button>
+        ))}
+      </span>
+    </span>
+  ) : null
+
   const syncLabel = { off: '同步未开启', syncing: '正在同步', ok: '已同步', error: '同步失败，点按重试' }[syncState]
 
   const sidebar = (
@@ -320,15 +442,50 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
       </div>
 
       <div className="op-sec-head"><span>助手</span><button type="button" className="op-link" onClick={() => settings('assistants')}>管理</button></div>
-      <nav className="op-assistants">
+      <nav className="op-assistants" aria-label="助手列表">
         {assistants.length === 0 && <button type="button" className="op-empty-btn" onClick={() => settings('assistants')}>还没有助手，去设置中添加</button>}
-        {assistants.map(a => (
-          <button key={a.id} type="button" className={'op-asst' + (a.id === state.assistantId ? ' is-on' : '')} onClick={() => engine.chooseAssistant(a.id)} aria-current={a.id === state.assistantId}>
-            <span className="op-asst-dot" aria-hidden="true">{a.name.slice(0, 1) || '·'}</span>
-            <span className="op-asst-name">{a.name || '未命名助手'}</span>
-            {a.mode === 'gemini' && <span className="op-asst-mode" title="涩涩模式">涩涩</span>}
-          </button>
-        ))}
+        {assistants.map(a => {
+          const name = a.name || '未命名助手'
+          const active = a.id === state.assistantId
+          const lp = assistantLongPress.bind(a.id, a)
+          return (
+            <div
+              key={a.id}
+              className={'op-asst' + (active ? ' is-on' : '')}
+              onContextMenu={e => {
+                e.preventDefault()
+                e.stopPropagation()
+                openAssistantContext(a, { x: e.clientX, y: e.clientY })
+              }}
+            >
+              <button
+                type="button"
+                className="op-asst-main"
+                onClick={() => {
+                  if (assistantLongPress.consumeSuppressedClick(a.id)) return
+                  engine.chooseAssistant(a.id)
+                }}
+                {...lp}
+                aria-current={active}
+              >
+                <span className="op-asst-dot" aria-hidden="true">{a.name.slice(0, 1) || '·'}</span>
+                <span className="op-asst-name">{name}</span>
+                {a.mode === 'gemini' && <span className="op-asst-mode" title="涩涩模式">涩涩</span>}
+              </button>
+              <span className="op-asst-tools">
+                <Icon
+                  label={`编辑助手 ${name}`}
+                  onClick={e => {
+                    e.stopPropagation()
+                    openAssistantEditor(a.id)
+                  }}
+                >
+                  <Pencil size={13} />
+                </Icon>
+              </span>
+            </div>
+          )
+        })}
       </nav>
 
       <div className="op-sec-head">
@@ -450,6 +607,97 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     </aside>
   )
 
+  const messageMenuItems = useMemo<ActionMenuItem[]>(() => {
+    if (!messageMenu) return []
+    const { message: m, siblings: sibs, anchorEl } = messageMenu
+    const items: ActionMenuItem[] = []
+    if (m.role === 'user') {
+      items.push({
+        id: 'edit',
+        label: '编辑并分叉',
+        icon: <Pencil size={14} />,
+        disabled: state.busy,
+        onSelect: () => setEditing(m.id),
+      })
+      if (m.text.trim()) {
+        items.push({
+          id: 'copy',
+          label: '复制内容',
+          icon: <Copy size={14} />,
+          onSelect: () => copy(m),
+        })
+      }
+    } else {
+      if (m.text.trim()) {
+        items.push({
+          id: 'copy',
+          label: '复制内容',
+          icon: <Copy size={14} />,
+          onSelect: () => copy(m),
+        })
+      }
+      items.push({
+        id: 'retry',
+        label: '用当前模型重试',
+        icon: <RotateCcw size={14} />,
+        disabled: state.busy,
+        onSelect: () => handleRetry(m),
+      })
+      items.push({
+        id: 'switch-retry',
+        label: '切换模型回答',
+        icon: <Sparkles size={14} />,
+        disabled: state.busy,
+        onSelect: () => setRetryPicker({ message: m, anchorEl }),
+      })
+    }
+
+    items.push({ kind: 'separator', id: 'sep-branch' })
+    items.push({
+      id: 'fork-topic',
+      label: '复制至新话题',
+      icon: <CopyPlus size={14} />,
+      disabled: state.busy,
+      onSelect: () => handleForkTopic(m),
+    })
+    items.push({
+      id: 'tree',
+      label: '在分支树中查看',
+      icon: <GitBranch size={14} />,
+      onSelect: () => showInTree(m.id),
+    })
+    if (sibs.length > 1) {
+      items.push({
+        id: 'versions',
+        label: `查看全部版本（${sibs.length}）`,
+        icon: <Layers size={14} />,
+        onSelect: () => setVersionPopover({ messageId: m.id, siblings: sibs, anchorEl }),
+      })
+    }
+    return items
+  }, [messageMenu, state.busy])
+
+  const assistantMenuItems = useMemo<ActionMenuItem[]>(() => {
+    if (!assistantMenu) return []
+    return [
+      {
+        id: 'edit-assistant',
+        label: '编辑助手',
+        icon: <Pencil size={14} />,
+        onSelect: () => openAssistantEditor(assistantMenu.assistant.id),
+      },
+    ]
+  }, [assistantMenu, openAssistantEditor])
+
+  const retryMessageChoice = useMemo<ModelChoice | null>(() => {
+    if (!retryPicker) return null
+    const m = retryPicker.message
+    const pid = m.providerId || effectiveModel.choice?.providerId || assistant?.providerId || ''
+    const model = m.model?.trim() || ''
+    if (!pid || !model) return null
+    return { providerId: pid, model }
+  }, [retryPicker, effectiveModel.choice?.providerId, assistant?.providerId])
+
   return (
     <div ref={root} className={'opus' + (theme === 'dark' ? ' is-dark' : '')} data-theme={theme}>
       {sidebar}
@@ -483,8 +731,23 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
             {!assistant && (
               <div className="op-blank"><Sprig size={48} /><p>先在设置里添加模型服务和助手。</p><button type="button" className="op-btn" onClick={() => settings('models')}>打开设置</button></div>
             )}
-            {assistant && path.length === 0 && (unready ? (
-              <div className="op-blank"><Sprig size={48} /><p>{provider ? '「' + (assistant.name || '未命名助手') + '」还没有选择模型。' : '先在设置里添加模型服务，再为助手选择模型。'}</p><button type="button" className="op-btn" onClick={() => settings(provider ? 'assistants' : 'models')}>打开设置</button></div>
+            {assistant && path.length === 0 && (!effectiveModel.ready ? (
+              effectiveModel.hasAnyModels ? (
+                <div className="op-blank">
+                  <Sprig size={48} />
+                  <p>当前话题尚未选择模型，可直接选用模型，也可以先在下方输入草稿。</p>
+                  <div className="op-blank-act">
+                    <button type="button" className="op-btn" onClick={() => setTopicModelOpen(true)}>选择模型</button>
+                    <button type="button" className="op-btn is-quiet" onClick={() => settings('assistants')}>助手设置</button>
+                  </div>
+                </div>
+              ) : (
+                <div className="op-blank">
+                  <Sprig size={48} />
+                  <p>先在设置里添加模型服务和模型，也可以先在下方输入草稿。</p>
+                  <button type="button" className="op-btn" onClick={() => settings('models')}>打开设置</button>
+                </div>
+              )
             ) : (
               <div className="op-blank"><Sprig size={48} /><p>{assistant.mode === 'gemini' ? '涩涩模式已开启，' : ''}写下第一句话开始。</p></div>
             ))}
@@ -492,12 +755,18 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
               const sibs = conv.siblings(m)
               const idx = sibs.findIndex(s => s.id === m.id)
               const pending = m.status === 'pending'
+              const hasText = Boolean(m.text.trim())
+              const msgProviderName = providerNameFor(liveProviders, m.providerId)
+              const startedAt = pending && state.generation?.messageId === m.id ? state.generation.startedAt : undefined
+              const showTools = editing !== m.id && (!pending || sibs.length > 1)
+
               return (
                 <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '')}>
                   {m.role === 'assistant' && (
                     <div className="op-meta">
                       <Sprig size={16} />
-                      <span>{m.model || assistant?.model}</span>
+                      <span className="op-meta-model">{m.model || effectiveModel.choice?.model || assistant?.name || '助手'}</span>
+                      {msgProviderName && <span className="op-meta-provider">{msgProviderName}</span>}
                       {m.mode === 'gemini' && <span className="op-meta-mode">涩涩</span>}
                     </div>
                   )}
@@ -507,8 +776,36 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                     <div className="op-user-text">{m.text}</div>
                   ) : (
                     <div className="op-md">
-                      {m.text ? <Markdown text={m.text} /> : pending ? null : <p className="op-muted">（没有内容）</p>}
-                      {pending && <span className="op-caret" aria-label="正在生成" />}
+                      {m.text ? (
+                        <>
+                          <Markdown text={m.text} />
+                          {pending && m.mode === 'chat' && <span className="op-caret" aria-hidden="true" />}
+                          {pending && m.mode === 'gemini' && (
+                            <PendingState
+                              ui="opus"
+                              theme={theme}
+                              mode="gemini"
+                              trace={m.trace}
+                              hasText
+                              startedAt={startedAt}
+                              inline
+                              onCancel={() => engine.cancel()}
+                            />
+                          )}
+                        </>
+                      ) : pending ? (
+                        <PendingState
+                          ui="opus"
+                          theme={theme}
+                          mode={m.mode}
+                          trace={m.trace}
+                          hasText={false}
+                          startedAt={startedAt}
+                          onCancel={() => engine.cancel()}
+                        />
+                      ) : m.status !== 'error' ? (
+                        <p className="op-muted">（没有内容）</p>
+                      ) : null}
                     </div>
                   )}
                   {m.trace && m.trace.length > 0 && (
@@ -521,18 +818,67 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                   )}
                   {m.status === 'error' && <p className="op-msg-err">{m.error ? redactText(m.error, 400) : '生成失败'}</p>}
                   {m.status === 'cancelled' && <p className="op-muted op-small">已停止</p>}
-                  {editing !== m.id && (
+                  {showTools && (
                     <div className="op-tools">
                       {sibs.length > 1 && (
                         <span className="op-ver" role="group" aria-label={`版本 ${idx + 1}/${sibs.length}`}>
                           <button type="button" aria-label="上一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '上一版本'} disabled={idx <= 0 || state.busy} onClick={() => !state.busy && idx > 0 && engine.chooseBranch(sibs[idx - 1].id)}><ChevronLeft size={14} /></button>
-                          <button type="button" className="op-ver-num" title="在分支树中查看" aria-label={`第 ${idx + 1} 个版本，共 ${sibs.length} 个，在分支树中查看`} onClick={() => showInTree(m.id)}>{idx + 1} / {sibs.length}</button>
+                          <button
+                            type="button"
+                            className="op-ver-num"
+                            title="打开同级版本列表"
+                            aria-haspopup="dialog"
+                            aria-expanded={versionPopover?.messageId === m.id}
+                            aria-label={`第 ${idx + 1} 个版本，共 ${sibs.length} 个，打开版本列表`}
+                            onClick={e => {
+                              const el = e.currentTarget
+                              setVersionPopover(curr => (curr?.messageId === m.id ? null : { messageId: m.id, siblings: sibs, anchorEl: el }))
+                            }}
+                          >
+                            {idx + 1} / {sibs.length}
+                          </button>
                           <button type="button" aria-label="下一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '下一版本'} disabled={idx >= sibs.length - 1 || state.busy} onClick={() => !state.busy && idx < sibs.length - 1 && engine.chooseBranch(sibs[idx + 1].id)}><ChevronRight size={14} /></button>
                         </span>
                       )}
-                      <Icon label={copied === m.id ? '已复制' : '复制'} onClick={() => copy(m)}>{copied === m.id ? <Check size={14} /> : <Copy size={14} />}</Icon>
-                      {m.role === 'user' && <Icon label="编辑" onClick={() => setEditing(m.id)} disabled={state.busy}><Pencil size={14} /></Icon>}
-                      {m.role === 'assistant' && <Icon label="重试" onClick={() => { stick.current = true; act(engine.retry(m.id)) }} disabled={state.busy}><RotateCcw size={14} /></Icon>}
+                      {!pending && hasText && (
+                        <Icon label={copied === m.id ? '已复制' : '复制'} onClick={() => copy(m)}>
+                          {copied === m.id ? <Check size={14} /> : <Copy size={14} />}
+                        </Icon>
+                      )}
+                      {!pending && m.role === 'user' && (
+                        <Icon label="编辑" onClick={() => setEditing(m.id)} disabled={state.busy}><Pencil size={14} /></Icon>
+                      )}
+                      {!pending && m.role === 'assistant' && (
+                        <>
+                          <Icon label="重试" onClick={() => handleRetry(m)} disabled={state.busy}><RotateCcw size={14} /></Icon>
+                          <button
+                            type="button"
+                            className="op-tool-btn"
+                            disabled={state.busy}
+                            aria-label="切换模型回答"
+                            title="切换模型重新回答（仅本次生效）"
+                            onClick={e => {
+                              const el = e.currentTarget
+                              setRetryPicker(curr => (curr?.message.id === m.id ? null : { message: m, anchorEl: el }))
+                            }}
+                          >
+                            <Sparkles size={13} aria-hidden="true" />
+                            <span>切换模型回答</span>
+                          </button>
+                        </>
+                      )}
+                      {!pending && (
+                        <Icon
+                          label="更多操作"
+                          active={messageMenu?.message.id === m.id}
+                          onClick={e => {
+                            const el = e.currentTarget
+                            setMessageMenu(curr => (curr?.message.id === m.id ? null : { message: m, siblings: sibs, anchorEl: el }))
+                          }}
+                        >
+                          <MoreHorizontal size={14} />
+                        </Icon>
+                      )}
                     </div>
                   )}
                 </article>
@@ -550,7 +896,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
               value={draft}
               onChange={setDraft}
               disabled={!assistant}
-              placeholder={!assistant ? '先添加助手' : unready ? '先为助手选择模型' : mobile || touch ? (assistant.mode === 'gemini' ? '在涩涩模式下写点什么' : '输入消息') : (assistant.mode === 'gemini' ? '涩涩模式 · Enter 发送，Shift+Enter 换行' : '输入消息，Enter 发送，Shift+Enter 换行')}
+              placeholder={!assistant ? '先添加助手' : !effectiveModel.ready ? (effectiveModel.hasAnyModels ? '可先输入草稿，发送前在上方选择模型' : '可先输入草稿，配置模型后发送') : mobile || touch ? (assistant.mode === 'gemini' ? '在涩涩模式下写点什么' : '输入消息') : (assistant.mode === 'gemini' ? '涩涩模式 · Enter 发送，Shift+Enter 换行' : '输入消息，Enter 发送，Shift+Enter 换行')}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey && !isImeEnter(e) && !mobile && !touch) { e.preventDefault(); send() }
               }}
@@ -567,6 +913,89 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
       {treeOpen && compact && <div className="op-scrim is-tree" onClick={() => setTreeOpen(false)} aria-hidden="true" />}
       {treePanel}
+
+      <ModelPickerPopover
+        open={topicModelOpen}
+        ui="opus"
+        theme={theme}
+        mode="topic"
+        anchorEl={modelTriggerRef.current}
+        triggerRef={modelTriggerRef}
+        providers={liveProviders}
+        currentChoice={effectiveModel.choice}
+        defaultChoice={effectiveModel.defaultChoice}
+        isTopicOverride={effectiveModel.isOverride}
+        disabled={state.busy}
+        align={mobile ? 'start' : 'end'}
+        preferredPlacement={mobile ? 'top' : 'bottom'}
+        onSelect={handleSelectTopicModel}
+        onRestoreDefault={handleRestoreTopicModel}
+        onOpenSettings={tab => settings(tab)}
+        onClose={() => setTopicModelOpen(false)}
+      />
+
+      <ModelPickerPopover
+        open={Boolean(retryPicker)}
+        ui="opus"
+        theme={theme}
+        mode="retry"
+        anchorEl={retryPicker?.anchorEl ?? null}
+        providers={liveProviders}
+        currentChoice={effectiveModel.choice}
+        defaultChoice={effectiveModel.defaultChoice}
+        messageChoice={retryMessageChoice}
+        disabled={state.busy}
+        align="start"
+        preferredPlacement="top"
+        onSelect={choice => {
+          if (retryPicker) handleRetry(retryPicker.message, choice)
+        }}
+        onOpenSettings={tab => settings(tab)}
+        onClose={() => setRetryPicker(null)}
+      />
+
+      <VersionListPopover
+        open={Boolean(versionPopover)}
+        ui="opus"
+        theme={theme}
+        anchorEl={versionPopover?.anchorEl ?? null}
+        siblings={versionPopover?.siblings ?? []}
+        activeId={versionPopover?.messageId ?? ''}
+        providers={liveProviders}
+        busy={state.busy}
+        onSelectVersion={id => {
+          if (!state.busy) engine.chooseBranch(id)
+        }}
+        onOpenBranchTree={() => {
+          if (versionPopover) showInTree(versionPopover.messageId)
+        }}
+        onClose={() => setVersionPopover(null)}
+      />
+
+      <ActionMenuPopover
+        open={Boolean(messageMenu)}
+        ui="opus"
+        theme={theme}
+        label="消息更多操作"
+        anchorEl={messageMenu?.anchorEl ?? null}
+        align={messageMenu?.message.role === 'user' ? 'end' : 'start'}
+        preferredPlacement="top"
+        items={messageMenuItems}
+        onClose={() => setMessageMenu(null)}
+      />
+
+      <ActionMenuPopover
+        open={Boolean(assistantMenu)}
+        ui="opus"
+        theme={theme}
+        label="助手操作菜单"
+        header={assistantMenu ? `助手 · ${assistantMenu.assistant.name || '未命名助手'}` : undefined}
+        anchorPoint={assistantMenu?.point ?? null}
+        align="start"
+        preferredPlacement="bottom"
+        items={assistantMenuItems}
+        onClose={() => setAssistantMenu(null)}
+      />
 
       {confirm && (
         <div className="op-modal-wrap" role="presentation" onClick={() => setConfirm(null)}>
