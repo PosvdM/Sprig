@@ -1,6 +1,7 @@
 // Public contract shared by the two views, local engine, platform and sync adapters.
 export type Mode = 'chat' | 'gemini'
 export type Theme = 'light' | 'dark' | 'system'
+// `base`: on a tombstone, the `updated` of the version the deleting device saw. Merging keeps edits newer than it.
 export type Row = { id: string; updated: number; deleted?: boolean; base?: number }
 export type Provider = Row & { name: string; baseUrl: string; models: string[] }
 export type Assistant = Row & { name: string; system: string; providerId: string; model: string; mode: Mode; presetId: string; temperature?: number; maxTokens?: number }

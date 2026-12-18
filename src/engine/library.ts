@@ -1,10 +1,13 @@
-// Default data, library normalization and the id/updated merge used by Engine.applyLibrary.
+// Default data, library normalization and the merge used by Engine.applyLibrary.
 import type { Assistant, Library, Preset, Provider, Row, Topic } from '../contracts'
+import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
 
 export const DEFAULT_PROVIDER_ID = 'provider-default'
 export const DEFAULT_ASSISTANT_ID = 'assistant-default'
 export const DEFAULT_PRESET_ID = 'preset-gemini'
 export const KEYS = ['providers', 'assistants', 'presets', 'topics', 'messages'] as const
+/** Name of the built-in preset in libraries written by older versions. */
+export const LEGACY_PRESET_NAME = 'Gemini 模式'
 
 export function defaultPreset(): Preset {
   return {
@@ -34,6 +37,26 @@ export function newTopicRow(id: string, assistantId: string, updated: number): T
   return { id, updated, assistantId, title: '新话题', leafId: null }
 }
 
+/** The untouched built-in preset as older versions stored it: only the name differs from the current default. */
+function isLegacyBuiltinPreset(p: Preset): boolean {
+  if (p.id !== DEFAULT_PRESET_ID || p.updated !== 0 || p.deleted || p.name !== LEGACY_PRESET_NAME) return false
+  const expected: Record<string, unknown> = { ...defaultPreset(), name: LEGACY_PRESET_NAME }
+  const actual = p as unknown as Record<string, unknown>
+  const keys = Object.keys(actual).filter((k) => actual[k] !== undefined && !(k === 'deleted' && actual[k] === false))
+  return keys.length === Object.keys(expected).length && keys.every((k) => actual[k] === expected[k])
+}
+
+/**
+ * Shows the untouched built-in preset of older libraries under the current default name. The
+ * timestamp stays 0, so every device renames it the same way and no merge conflict arises;
+ * a preset the user changed keeps its name.
+ */
+export function canonicalizeBuiltins(lib: Library): Library {
+  if (!lib.presets.some(isLegacyBuiltinPreset)) return lib
+  const name = defaultPreset().name
+  return { ...lib, presets: lib.presets.map((p) => (isLegacyBuiltinPreset(p) ? { ...p, name } : p)) }
+}
+
 /** Keeps only the five library arrays and drops malformed rows. */
 export function normalize(value: unknown): Library {
   const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
@@ -42,27 +65,16 @@ export function normalize(value: unknown): Library {
     const rows = Array.isArray(source[key]) ? (source[key] as unknown[]) : []
     ;(out as any)[key] = rows.filter((r): r is Row => !!r && typeof (r as Row).id === 'string' && typeof (r as Row).updated === 'number')
   }
-  return out
+  return canonicalizeBuiltins(out)
 }
 
-/** Picks the newer row; on equal `updated` a tombstone wins, otherwise the first argument. */
-function pick<T extends Row>(a: T, b: T): T {
-  if (b.updated > a.updated) return b
-  if (b.updated === a.updated && b.deleted && !a.deleted) return b
-  return a
-}
-
-/** Merges two libraries row by row on id and `updated`, keeping tombstones. */
+/**
+ * Merges two libraries with the same rules as the sync module's `mergeLibraries`, keeping
+ * tombstones and recovering content a deletion never saw. Rows keep the local order, followed by
+ * new incoming rows and then new recovery rows.
+ */
 export function mergeLibrary(local: Library, incoming: Library): Library {
-  const out = {} as Library
-  for (const key of KEYS) {
-    const map = new Map<string, Row>()
-    for (const row of local[key] as Row[]) map.set(row.id, row)
-    for (const row of incoming[key] as Row[]) {
-      const have = map.get(row.id)
-      map.set(row.id, have ? pick(have, row) : row)
-    }
-    ;(out as any)[key] = [...map.values()]
-  }
-  return out
+  const a = canonicalizeBuiltins(local)
+  const b = canonicalizeBuiltins(incoming)
+  return orderedLibrary(mergeRowMaps(a, b), [a, b])
 }

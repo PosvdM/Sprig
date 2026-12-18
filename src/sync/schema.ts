@@ -60,6 +60,12 @@ function parseRowBase(raw: Record<string, unknown>): Row | null {
   const base: Row = { id: raw.id, updated: raw.updated }
   if (raw.deleted === true) {
     base.deleted = true
+    // `base` is kept only on tombstones and only when it is a time no later than the deletion.
+    // An invalid value is dropped instead of rejecting the row: losing the tombstone would bring
+    // the deleted row back, while a tombstone without `base` makes merging keep unseen edits as copies.
+    if (isFiniteNonNegativeNumber(raw.base) && raw.base <= raw.updated) {
+      base.base = raw.base
+    }
   }
   return base
 }
