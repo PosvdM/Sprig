@@ -1,0 +1,548 @@
+// Model choice per topic and per retry, topic forks, and the Gemini-mode system prompt.
+import { describe, expect, it } from 'vitest'
+import type { Library, Message, Platform, Topic } from '../contracts'
+import { mergeLibraries } from '../sync/merge'
+import { parseRemoteLibraryDocument, sanitizeLibraryLenient, serializeLibraryDocument } from '../sync/schema'
+import { createEngine, defaultPreset, topicModel } from './index'
+
+type Call = { url: string; init: RequestInit; body: any }
+type Responder = (call: Call) => Response | Promise<Response>
+
+const enc = new TextEncoder()
+
+function mock() {
+  const store = new Map<string, string>()
+  const secrets = new Map<string, string>()
+  const calls: Call[] = []
+  const replies: Responder[] = []
+  const platform: Platform = {
+    fetch: (async (input: any, init: RequestInit = {}) => {
+      const call = { url: String(input), init, body: init.body ? JSON.parse(String(init.body)) : undefined }
+      calls.push(call)
+      const next = replies.shift()
+      if (!next) throw new Error('unexpected fetch')
+      return next(call)
+    }) as typeof fetch,
+    get: async (name) => store.get(name) ?? null,
+    set: async (name, value) => {
+      store.set(name, value)
+    },
+    getSecret: async (name) => secrets.get(name) ?? null,
+    setSecret: async (name, value) => {
+      if (value === null) secrets.delete(name)
+      else secrets.set(name, value)
+    },
+  }
+  return { platform, store, secrets, calls, replies }
+}
+
+function stream(chunks: string[], end = true): Response {
+  let i = 0
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (i < chunks.length) c.enqueue(enc.encode(chunks[i++]))
+      else if (end) c.close()
+    },
+  })
+  return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+}
+const ev = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }] })}\n\n`
+const text = (s: string) => stream([ev({ content: s }), ev({}, 'stop'), 'data: [DONE]\n\n'])
+const tool = (name: string, args: object, callId: string) =>
+  stream([ev({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name, arguments: '' } }] }), ev({ tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] }), ev({}, 'tool_calls'), 'data: [DONE]\n\n'])
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+const KEY_A = 'sk-alpha-111'
+const KEY_B = 'sk-bravo-222'
+const B = 'provider-b'
+
+/** Provider A (the assistant's default, model m1) and provider B, each with its own key. */
+async function setup() {
+  const m = mock()
+  const engine = await createEngine(m.platform)
+  const s = engine.getSnapshot()
+  const assistant = s.assistants[0]
+  const provider = s.providers[0]
+  engine.saveProvider({ ...provider, baseUrl: 'https://a.example.com', models: ['m1'] })
+  engine.saveProvider({ id: B, updated: 0, name: 'B', baseUrl: 'https://b.example.net', models: ['mb'] })
+  engine.saveAssistant({ ...assistant, model: 'm1' })
+  await engine.setKey(provider.id, KEY_A)
+  await engine.setKey(B, KEY_B)
+  return { ...m, engine, assistantId: assistant.id, providerId: provider.id }
+}
+type Ctx = Awaited<ReturnType<typeof setup>>
+
+const topicOf = (ctx: Ctx, id = ctx.engine.getSnapshot().topicId): Topic => ctx.engine.getSnapshot().topics.find((t) => t.id === id)!
+const path = (ctx: Ctx): Message[] => {
+  const s = ctx.engine.getSnapshot()
+  const out: Message[] = []
+  let cur = s.messages.find((m) => m.id === topicOf(ctx).leafId)
+  while (cur) {
+    out.unshift(cur)
+    cur = s.messages.find((m) => m.id === cur!.parentId)
+  }
+  return out
+}
+const auth = (c: Call) => (c.init.headers as Record<string, string>).Authorization
+const assistantOf = (ctx: Ctx) => ctx.engine.getSnapshot().assistants.find((a) => a.id === ctx.assistantId)!
+const okTurn = (ctx: Ctx, body: string, n: number) =>
+  ctx.replies.push(() => tool('read_document', {}, `r${n}`), () => tool('write_document', { text: body }, `w${n}`), () => text('OK'))
+
+describe('topic model', () => {
+  it('sends to the chosen provider with its own key and records the model on the reply', async () => {
+    const ctx = await setup()
+    ctx.engine.setTopicModel({ providerId: B, model: '  mb  ' })
+    expect(topicOf(ctx).modelOverride).toEqual({ providerId: B, model: 'mb' })
+    ctx.replies.push(() => text('来自 B'))
+    await ctx.engine.send('你好')
+    expect(ctx.calls).toHaveLength(1)
+    expect(ctx.calls[0].url).toBe('https://b.example.net/v1/chat/completions')
+    expect(ctx.calls[0].body.model).toBe('mb')
+    expect(auth(ctx.calls[0])).toBe(`Bearer ${KEY_B}`)
+    expect(JSON.stringify(ctx.calls)).not.toContain(KEY_A)
+    expect(path(ctx)[1]).toMatchObject({ status: 'done', model: 'mb', providerId: B })
+    // The assistant's default is unchanged.
+    expect(assistantOf(ctx)).toMatchObject({ providerId: ctx.providerId, model: 'm1' })
+    await settle()
+    expect(ctx.store.get('library')).not.toContain(KEY_B)
+  })
+
+  it('follows the assistant while not overridden and returns to it after null', async () => {
+    const ctx = await setup()
+    const a = assistantOf(ctx)
+    ctx.engine.saveAssistant({ ...a, model: 'typed-by-hand' })
+    expect(topicModel(topicOf(ctx), assistantOf(ctx))).toEqual({ providerId: ctx.providerId, model: 'typed-by-hand' })
+    ctx.replies.push(() => text('1'))
+    await ctx.engine.send('a')
+    expect(ctx.calls[0].body.model).toBe('typed-by-hand')
+    ctx.engine.setTopicModel({ providerId: B, model: 'mb' })
+    ctx.engine.setTopicModel(null)
+    expect('modelOverride' in topicOf(ctx)).toBe(false)
+    ctx.replies.push(() => text('2'))
+    await ctx.engine.send('b')
+    expect(ctx.calls[1].url).toBe('https://a.example.com/v1/chat/completions')
+    expect(ctx.calls[1].body.model).toBe('typed-by-hand')
+    expect(auth(ctx.calls[1])).toBe(`Bearer ${KEY_A}`)
+    // The first reply keeps the model it was generated with.
+    expect(path(ctx).map((m) => m.model)).toEqual([undefined, 'typed-by-hand', undefined, 'typed-by-hand'])
+  })
+
+  it('rejects an unknown provider or a blank model and keeps the topic unchanged', async () => {
+    const ctx = await setup()
+    const before = topicOf(ctx)
+    ctx.engine.setTopicModel({ providerId: 'missing', model: 'x' })
+    expect(ctx.engine.getSnapshot().error).toBe('模型服务不存在')
+    ctx.engine.setTopicModel({ providerId: B, model: '   ' })
+    expect(ctx.engine.getSnapshot().error).toBe('请选择模型')
+    ctx.engine.setTopicModel({ providerId: 7, model: 'x' } as any)
+    expect(ctx.engine.getSnapshot().error).toBe('模型选择无效')
+    expect(topicOf(ctx)).toEqual(before)
+  })
+
+  it('never sends to another provider when the chosen one is deleted or the override is malformed', async () => {
+    const ctx = await setup()
+    ctx.engine.setTopicModel({ providerId: B, model: 'mb' })
+    const b = ctx.engine.getSnapshot().providers.find((p) => p.id === B)!
+    ctx.engine.saveProvider({ ...b, deleted: true })
+    await ctx.engine.send('a')
+    expect(ctx.calls).toHaveLength(0)
+    expect(path(ctx)[1]).toMatchObject({ status: 'error', error: '所选模型的服务不存在，请重新选择模型', providerId: B, model: 'mb' })
+
+    // A malformed override that arrives in synced data is not replaced by the assistant's default.
+    const s = ctx.engine.getSnapshot()
+    const t = topicOf(ctx)
+    await ctx.engine.applyLibrary({ ...s, topics: [{ ...t, modelOverride: { providerId: 1 } as any, updated: t.updated + 1000 }] })
+    expect(topicModel(topicOf(ctx), assistantOf(ctx))).toBeUndefined()
+    await ctx.engine.send('b')
+    expect(ctx.calls).toHaveLength(0)
+    expect(path(ctx).at(-1)).toMatchObject({ status: 'error', error: '话题的模型设置无效，请重新选择模型' })
+  })
+
+  it('does not send a key the chosen provider has not been given', async () => {
+    const ctx = await setup()
+    ctx.engine.saveProvider({ id: 'provider-c', updated: 0, name: 'C', baseUrl: 'https://c.example.org', models: [] })
+    ctx.engine.setTopicModel({ providerId: 'provider-c', model: 'mc' })
+    await ctx.engine.send('a')
+    expect(ctx.calls).toHaveLength(0)
+    expect(path(ctx)[1]).toMatchObject({ status: 'error', error: '请先填写 API Key' })
+  })
+
+  it('is kept per topic, restored when switching back and after a restart', async () => {
+    const ctx = await setup()
+    // Chosen on the empty topic a fresh start opens.
+    const first = ctx.engine.getSnapshot().topicId
+    ctx.engine.setTopicModel({ providerId: B, model: 'mb' })
+    ctx.replies.push(() => text('1'))
+    await ctx.engine.send('a')
+    ctx.engine.newTopic()
+    const second = ctx.engine.getSnapshot().topicId
+    expect(second).not.toBe(first)
+    expect(topicOf(ctx).modelOverride).toBeUndefined()
+    ctx.replies.push(() => text('2'))
+    await ctx.engine.send('b')
+    expect(ctx.calls[1].body.model).toBe('m1')
+    ctx.engine.chooseTopic(first)
+    expect(topicOf(ctx).modelOverride).toEqual({ providerId: B, model: 'mb' })
+    await settle()
+
+    const reopened = await createEngine(ctx.platform)
+    const s = reopened.getSnapshot()
+    expect(s.topicId).toBe(first)
+    expect(s.topics.find((t) => t.id === first)!.modelOverride).toEqual({ providerId: B, model: 'mb' })
+    expect(s.topics.find((t) => t.id === second)!.modelOverride).toBeUndefined()
+    ctx.replies.push(() => text('3'))
+    await reopened.send('c')
+    expect(ctx.calls[2].url).toBe('https://b.example.net/v1/chat/completions')
+    expect(auth(ctx.calls[2])).toBe(`Bearer ${KEY_B}`)
+  })
+
+  it('leaves a running reply on its model and applies a change to the next request', async () => {
+    const ctx = await setup()
+    let release!: () => void
+    ctx.replies.push(() => new Promise<Response>((r) => (release = () => r(text('慢')))))
+    const running = ctx.engine.send('a')
+    await settle()
+    await settle()
+    expect(ctx.engine.getSnapshot().busy).toBe(true)
+    ctx.engine.setTopicModel({ providerId: B, model: 'mb' })
+    release()
+    await running
+    expect(ctx.calls[0].body.model).toBe('m1')
+    expect(path(ctx)[1]).toMatchObject({ status: 'done', model: 'm1', providerId: ctx.providerId })
+    ctx.replies.push(() => text('快'))
+    await ctx.engine.send('b')
+    expect(ctx.calls[1].body.model).toBe('mb')
+  })
+})
+
+describe('retry with a model', () => {
+  it('creates a sibling with the chosen model only for that request', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('原回复'))
+    await ctx.engine.send('问题')
+    const [user, first] = path(ctx)
+    const topicBefore = topicOf(ctx)
+    ctx.replies.push(() => text('B 的回复'))
+    await ctx.engine.retry(first.id, { providerId: B, model: 'mb ' })
+    expect(ctx.calls[1].url).toBe('https://b.example.net/v1/chat/completions')
+    expect(ctx.calls[1].body.model).toBe('mb')
+    expect(auth(ctx.calls[1])).toBe(`Bearer ${KEY_B}`)
+    const second = path(ctx)[1]
+    expect(second.id).not.toBe(first.id)
+    expect(second).toMatchObject({ parentId: user.id, model: 'mb', providerId: B, text: 'B 的回复' })
+    expect(ctx.engine.getSnapshot().messages.find((m) => m.id === first.id)).toMatchObject({ text: '原回复', model: 'm1', providerId: ctx.providerId })
+    // Neither the topic setting nor the assistant default changed.
+    expect(topicOf(ctx).modelOverride).toBe(topicBefore.modelOverride)
+    expect(assistantOf(ctx)).toMatchObject({ providerId: ctx.providerId, model: 'm1' })
+    ctx.replies.push(() => text('默认'))
+    await ctx.engine.retry(second.id)
+    expect(ctx.calls[2].body.model).toBe('m1')
+    expect(auth(ctx.calls[2])).toBe(`Bearer ${KEY_A}`)
+  })
+
+  it('rejects an invalid choice without a request or a new reply', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('原回复'))
+    await ctx.engine.send('问题')
+    const reply = path(ctx)[1]
+    const count = ctx.engine.getSnapshot().messages.length
+    await ctx.engine.retry(reply.id, { providerId: 'missing', model: 'x' })
+    expect(ctx.engine.getSnapshot().error).toBe('模型服务不存在')
+    await ctx.engine.retry(reply.id, { providerId: B, model: '' })
+    expect(ctx.engine.getSnapshot().error).toBe('请选择模型')
+    expect(ctx.calls).toHaveLength(1)
+    expect(ctx.engine.getSnapshot().messages).toHaveLength(count)
+  })
+
+  it('is refused while a reply is being generated', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('原回复'))
+    await ctx.engine.send('问题')
+    const reply = path(ctx)[1]
+    let release!: () => void
+    ctx.replies.push(() => new Promise<Response>((r) => (release = () => r(text('慢')))))
+    const running = ctx.engine.send('再问')
+    await settle()
+    await settle()
+    await ctx.engine.retry(reply.id, { providerId: B, model: 'mb' })
+    expect(ctx.engine.getSnapshot().error).toBe('正在生成回复，请稍候或先停止')
+    release()
+    await running
+    expect(ctx.calls).toHaveLength(2)
+    expect(ctx.calls.every((c) => c.body.model === 'm1')).toBe(true)
+  })
+})
+
+describe('Gemini mode assistant setting', () => {
+  const SETTING = '你扮演一位温和的图书管理员，语气平静。'
+  const toGemini = (ctx: Ctx, system: string) => ctx.engine.saveAssistant({ ...assistantOf(ctx), mode: 'gemini', system })
+  /** The tool result of the turn's read_document in a step 2 or step 3 request. */
+  const currentRead = (call: Call, readId: string) => call.body.messages.filter((m: any) => m.role === 'tool' && m.tool_call_id === readId).at(-1)
+
+  it('sends the setting only inside the read_document result of steps 2 and 3, and stores the document alone', async () => {
+    const ctx = await setup()
+    toGemini(ctx, `  ${SETTING}  `)
+    const assistantBefore = assistantOf(ctx)
+    const presetBefore = ctx.engine.getSnapshot().presets[0]
+    okTurn(ctx, '第一章', 1)
+    await ctx.engine.send('写一段开头')
+    expect(ctx.calls).toHaveLength(3)
+    for (const call of ctx.calls) {
+      expect(call.body.messages[0]).toEqual({ role: 'system', content: defaultPreset().system })
+      expect(call.body.messages[1]).toEqual({ role: 'user', content: defaultPreset().instruction })
+    }
+    expect(JSON.stringify(ctx.calls[0].body)).not.toContain('图书管理员')
+    for (const call of ctx.calls.slice(1)) {
+      expect(JSON.parse(currentRead(call, 'r1').content)).toEqual({ assistant_setting: SETTING, request: '写一段开头' })
+      expect(JSON.stringify(call.body).split('图书管理员')).toHaveLength(2)
+    }
+    expect(ctx.calls[1].body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'r1' })
+    const reply = path(ctx)[1]
+    expect(reply).toMatchObject({ status: 'done', text: '第一章' })
+    expect(reply.trace!.find((s) => s.role === 'tool')).toEqual({ role: 'tool', tool_call_id: 'r1', content: JSON.stringify({ request: '写一段开头' }) })
+    expect(JSON.stringify(reply.trace)).not.toContain('图书管理员')
+    expect(assistantOf(ctx)).toEqual(assistantBefore)
+    expect(ctx.engine.getSnapshot().presets[0]).toEqual(presetBefore)
+    await settle()
+    expect(ctx.store.get('library')!.split('图书管理员')).toHaveLength(2) // only the assistant row
+  })
+
+  it('replays earlier turns without a setting and gives the next turn the current one', async () => {
+    const ctx = await setup()
+    toGemini(ctx, '旧设定：园丁')
+    okTurn(ctx, '一', 1)
+    await ctx.engine.send('a')
+    toGemini(ctx, '新设定：灯塔看守人')
+    okTurn(ctx, '二', 2)
+    await ctx.engine.send('b')
+    const later = ctx.calls.slice(3)
+    for (const call of later) expect(JSON.stringify(call.body)).not.toContain('旧设定')
+    expect(JSON.stringify(later[0].body)).not.toContain('新设定')
+    // The replayed first turn carries its document alone.
+    expect(later[0].body.messages.find((m: any) => m.role === 'tool' && m.tool_call_id === 'r1').content).toBe(JSON.stringify({ request: 'a' }))
+    for (const call of later.slice(1)) expect(JSON.parse(currentRead(call, 'r2').content)).toEqual({ assistant_setting: '新设定：灯塔看守人', request: 'b' })
+  })
+
+  it('applies the template, keeps user text equal to the setting, and works on retry with another model', async () => {
+    const ctx = await setup()
+    toGemini(ctx, SETTING)
+    const preset = ctx.engine.getSnapshot().presets[0]
+    ctx.engine.savePreset({ ...preset, template: '要求：{{input}}' })
+    okTurn(ctx, '一', 1)
+    await ctx.engine.send(SETTING)
+    const first = path(ctx)[1]
+    expect(first.trace!.find((s) => s.role === 'tool')!.content).toBe(JSON.stringify({ request: `要求：${SETTING}` }))
+    okTurn(ctx, '二', 2)
+    await ctx.engine.retry(first.id, { providerId: B, model: 'mb' })
+    const retried = ctx.calls.slice(3)
+    expect(retried.map((c) => c.body.model)).toEqual(['mb', 'mb', 'mb'])
+    expect(retried.every((c) => c.url.startsWith('https://b.example.net/') && auth(c) === `Bearer ${KEY_B}`)).toBe(true)
+    expect(retried[0].body.messages.map((m: any) => m.role)).toEqual(['system', 'user'])
+    for (const call of retried.slice(1)) expect(JSON.parse(currentRead(call, 'r2').content)).toEqual({ assistant_setting: SETTING, request: `要求：${SETTING}` })
+    const second = path(ctx)[1]
+    expect(second).toMatchObject({ status: 'done', model: 'mb', providerId: B })
+    expect(second.trace!.find((s) => s.role === 'tool')!.content).toBe(JSON.stringify({ request: `要求：${SETTING}` }))
+    // A topic model keeps the setting as well.
+    ctx.engine.setTopicModel({ providerId: B, model: 'mb2' })
+    okTurn(ctx, '三', 3)
+    await ctx.engine.send('c')
+    expect(ctx.calls.slice(6).map((c) => c.body.model)).toEqual(['mb2', 'mb2', 'mb2'])
+    expect(JSON.parse(currentRead(ctx.calls[8], 'r3').content)).toEqual({ assistant_setting: SETTING, request: '要求：c' })
+  })
+
+  it('sends the document unchanged for an assistant without a setting', async () => {
+    const ctx = await setup()
+    toGemini(ctx, '   ')
+    okTurn(ctx, '正文', 1)
+    await ctx.engine.send('a')
+    for (const call of ctx.calls) expect(call.body.messages[0]).toEqual({ role: 'system', content: defaultPreset().system })
+    for (const call of ctx.calls.slice(1)) expect(currentRead(call, 'r1').content).toBe(JSON.stringify({ request: 'a' }))
+  })
+
+  it('leaves chat mode with the setting as its system message', async () => {
+    const ctx = await setup()
+    ctx.engine.saveAssistant({ ...assistantOf(ctx), system: SETTING })
+    ctx.replies.push(() => text('好'))
+    await ctx.engine.send('a')
+    expect(ctx.calls[0].body.messages).toEqual([
+      { role: 'system', content: SETTING },
+      { role: 'user', content: 'a' },
+    ])
+    expect(ctx.calls[0].body.tools).toBeUndefined()
+  })
+})
+
+describe('forkTopic', () => {
+  it('copies the current path into a new selected topic and leaves the source tree unchanged', async () => {
+    const ctx = await setup()
+    ctx.engine.setTopicModel({ providerId: B, model: 'mb' })
+    ctx.replies.push(() => text('r1'), () => text('r2'), () => text('r2b'), () => text('r3'))
+    await ctx.engine.send('q1')
+    await ctx.engine.send('q2')
+    const r2 = path(ctx)[3]
+    await ctx.engine.retry(r2.id)
+    await ctx.engine.send('q3')
+    const source = topicOf(ctx)
+    const target = path(ctx)[3] // r2b on the selected branch
+    const before = structuredClone(ctx.engine.getSnapshot().messages)
+    const sourceBefore = structuredClone(source)
+
+    ctx.engine.forkTopic(target.id)
+    const s = ctx.engine.getSnapshot()
+    const fork = topicOf(ctx)
+    expect(fork.id).not.toBe(source.id)
+    expect(s.topicId).toBe(fork.id)
+    expect(fork).toMatchObject({ assistantId: source.assistantId, title: source.title, modelOverride: { providerId: B, model: 'mb' } })
+    const copied = path(ctx)
+    expect(copied.map((m) => m.text)).toEqual(['q1', 'r1', 'q2', 'r2b'])
+    expect(copied[0].parentId).toBeNull()
+    for (let i = 1; i < copied.length; i++) expect(copied[i].parentId).toBe(copied[i - 1].id)
+    const oldIds = new Set(before.map((m) => m.id))
+    expect(copied.every((m) => !oldIds.has(m.id) && m.topicId === fork.id)).toBe(true)
+    expect(copied[3]).toMatchObject({ model: 'mb', providerId: B, status: 'done' })
+    expect(s.messages.filter((m) => m.topicId === fork.id)).toHaveLength(4)
+    // The source topic and its messages, including the other branch and q3, are unchanged.
+    expect(s.messages.filter((m) => oldIds.has(m.id))).toEqual(before)
+    expect(s.topics.find((t) => t.id === source.id)).toEqual(sourceBefore)
+
+    await settle()
+    const reopened = await createEngine(ctx.platform)
+    expect(reopened.getSnapshot().topicId).toBe(fork.id)
+    ctx.replies.push(() => text('r4'))
+    await reopened.send('q4')
+    expect(ctx.calls.at(-1)!.body.messages.map((m: any) => m.content)).toEqual(['q1', 'r1', 'q2', 'r2b', 'q4'])
+  })
+
+  it('copies Gemini traces without changing them', async () => {
+    const ctx = await setup()
+    ctx.engine.saveAssistant({ ...assistantOf(ctx), mode: 'gemini' })
+    okTurn(ctx, '正文', 1)
+    await ctx.engine.send('a')
+    const reply = path(ctx)[1]
+    ctx.engine.forkTopic(reply.id)
+    const copy = path(ctx)[1]
+    expect(copy.id).not.toBe(reply.id)
+    expect(copy.trace).toEqual(reply.trace)
+    expect(copy.trace).not.toBe(reply.trace)
+  })
+
+  it('refuses a path with a reply still being generated', async () => {
+    const ctx = await setup()
+    let release!: () => void
+    ctx.replies.push(() => new Promise<Response>((r) => (release = () => r(text('慢')))))
+    const running = ctx.engine.send('a')
+    await settle()
+    await settle()
+    const pending = path(ctx)[1]
+    expect(pending.status).toBe('pending')
+    const topics = ctx.engine.getSnapshot().topics.length
+    ctx.engine.forkTopic(pending.id)
+    expect(ctx.engine.getSnapshot().error).toBe('正在生成回复，请稍候或先停止')
+    expect(ctx.engine.getSnapshot().topics).toHaveLength(topics)
+    // The user message above it is settled and may be copied while the reply runs.
+    ctx.engine.forkTopic(path(ctx)[0].id)
+    expect(ctx.engine.getSnapshot().topics).toHaveLength(topics + 1)
+    release()
+    await running
+  })
+})
+
+describe('sync of model fields', () => {
+  const lib = (): Library => ({
+    providers: [],
+    assistants: [],
+    presets: [],
+    topics: [{ id: 't', updated: 5, assistantId: 'a', title: 'x', leafId: 'm', modelOverride: { providerId: 'p', model: 'mx' } }],
+    messages: [{ id: 'm', updated: 5, topicId: 't', parentId: null, role: 'assistant', text: 'hi', status: 'done', mode: 'chat', model: 'mx', providerId: 'p' }],
+  })
+
+  it('keeps the topic override and the reply provider through the sync document and merges', () => {
+    const doc = parseRemoteLibraryDocument(serializeLibraryDocument(lib()))
+    expect(doc.topics[0].modelOverride).toEqual({ providerId: 'p', model: 'mx' })
+    expect(doc.messages[0].providerId).toBe('p')
+    const merged = mergeLibraries(lib(), { ...lib(), topics: [{ ...lib().topics[0], modelOverride: undefined, updated: 4 }] })
+    expect(merged.topics[0].modelOverride).toEqual({ providerId: 'p', model: 'mx' })
+    const cleared = mergeLibraries(lib(), { ...lib(), topics: [{ id: 't', updated: 6, assistantId: 'a', title: 'x', leafId: 'm' }] })
+    expect('modelOverride' in cleared.topics[0]).toBe(false)
+  })
+
+  it('reads documents without the fields and drops extra override fields', () => {
+    const old = lib()
+    delete old.topics[0].modelOverride
+    delete old.messages[0].providerId
+    expect(parseRemoteLibraryDocument(serializeLibraryDocument(old))).toEqual(old)
+    const extra = lib()
+    ;(extra.topics[0].modelOverride as any).note = 'x'
+    expect(sanitizeLibraryLenient(extra).topics[0].modelOverride).toEqual({ providerId: 'p', model: 'mx' })
+  })
+
+  it('rejects a malformed override or reply provider instead of dropping only the field', () => {
+    const badTopic = lib()
+    ;(badTopic.topics[0] as any).modelOverride = { providerId: 'p' }
+    expect(() => parseRemoteLibraryDocument(serializeLibraryDocument(badTopic))).toThrow(/topics\[0\]/)
+    expect(sanitizeLibraryLenient(badTopic).topics).toEqual([])
+    const badMessage = lib()
+    ;(badMessage.messages[0] as any).providerId = 3
+    expect(() => parseRemoteLibraryDocument(serializeLibraryDocument(badMessage))).toThrow(/messages\[0\]/)
+  })
+
+  it('applies a newer override from another device to the engine', async () => {
+    const ctx = await setup()
+    const s = ctx.engine.getSnapshot()
+    const t = topicOf(ctx)
+    const remote = parseRemoteLibraryDocument(
+      serializeLibraryDocument({ ...s, topics: [{ ...t, modelOverride: { providerId: B, model: 'mb' }, updated: t.updated + 1000 }] }),
+    )
+    await ctx.engine.applyLibrary(mergeLibraries(s, remote))
+    ctx.replies.push(() => text('好'))
+    await ctx.engine.send('a')
+    expect(ctx.calls[0].url).toBe('https://b.example.net/v1/chat/completions')
+    expect(auth(ctx.calls[0])).toBe(`Bearer ${KEY_B}`)
+  })
+})
+
+describe('generation', () => {
+  it('reports the running reply and its start time only while busy and never stores it', async () => {
+    const ctx = await setup()
+    expect(ctx.engine.getSnapshot().generation).toBeUndefined()
+    let release!: () => void
+    ctx.replies.push(() => new Promise<Response>((r) => (release = () => r(text('慢')))))
+    const before = Date.now()
+    const running = ctx.engine.send('a')
+    await settle()
+    await settle()
+    const s = ctx.engine.getSnapshot()
+    expect(s.busy).toBe(true)
+    expect(s.generation!.messageId).toBe(path(ctx)[1].id)
+    expect(s.generation!.startedAt).toBeGreaterThanOrEqual(before)
+    expect(s.generation!.startedAt).toBeLessThanOrEqual(Date.now())
+    expect(ctx.store.get('library')).not.toContain('startedAt')
+    expect(ctx.store.get('ui')).not.toContain('startedAt')
+    release()
+    await running
+    expect(ctx.engine.getSnapshot()).toMatchObject({ busy: false })
+    expect(ctx.engine.getSnapshot().generation).toBeUndefined()
+
+    // A cancelled reply clears it too, and a retry gets its own reply id.
+    ctx.replies.push((call) => new Promise<Response>((_r, reject) => call.init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))))
+    const retry = ctx.engine.retry(path(ctx)[1].id)
+    await settle()
+    await settle()
+    const id = ctx.engine.getSnapshot().generation!.messageId
+    expect(id).toBe(path(ctx)[1].id)
+    ctx.engine.cancel()
+    await retry
+    expect(ctx.engine.getSnapshot().generation).toBeUndefined()
+    expect(path(ctx)[1]).toMatchObject({ id, status: 'cancelled' })
+  })
+
+  it('is not set when no request can be sent', async () => {
+    const ctx = await setup()
+    ctx.engine.saveAssistant({ ...assistantOf(ctx), model: '' })
+    const seen: unknown[] = []
+    ctx.engine.subscribe(() => seen.push(ctx.engine.getSnapshot().generation))
+    await ctx.engine.send('a')
+    expect(ctx.calls).toHaveLength(0)
+    expect(seen.every((g) => g === undefined)).toBe(true)
+  })
+})

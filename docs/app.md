@@ -17,10 +17,33 @@
 
 ## 对话模式、预设与工具记录
 
-- **模式与标识**：代码和存储中使用内部模式值 `chat`（界面显示「普通对话」）和 `gemini`（界面显示「涩涩模式」，助手列表、消息标签和模式切换短标签为「涩涩」）。内置默认涩涩预设的内部 ID 为 `preset-gemini`，默认名称为「涩涩模式」。引擎与界面不限制模型名，兼容任意真实模型 ID，实际请求的模型由助手的 `model` 字段决定。
+- **模式与标识**：代码和存储中使用内部模式值 `chat`（界面显示「普通对话」）和 `gemini`（界面显示「涩涩模式」，助手列表、消息标签和模式切换短标签为「涩涩」）。内置默认涩涩预设的内部 ID 为 `preset-gemini`，默认名称为「涩涩模式」。引擎与界面不限制模型名，兼容任意真实模型 ID。每次请求使用哪个服务商和模型见[模型选择](#模型选择)。
+- **助手系统提示词**：普通对话把非空的 `assistant.system` 作为请求的 system 消息。涩涩模式的 system 消息只有 `preset.system`，轮次指令只有 `preset.instruction`；助手的系统提示词可能包含涩涩内容，因此作为文档的一部分放进本轮 `read_document` 的工具结果：去除首尾空白后非空时，第二、三次请求里的工具结果为 `{"assistant_setting": <设定>, "request": <套用模板后的本轮输入>}`，为空时为 `{"request": ...}`。第一次请求还没有工具结果，不含设定。保存的 `trace` 只记录 `{"request": ...}`，所以回放历史轮次时不会重复发送旧设定，每轮只带发送时助手的当前设定，已保存的助手和预设也不被改写。
 - **涩涩预设缺失行为**：助手处于 `gemini` 模式时，引擎按 `assistant.presetId` 查找未删除的预设，不回退到其他预设。仅当 `presetId === 'preset-gemini'` 且库中完全不存在 `preset-gemini` 记录（包括墓碑）时，才回退到 `defaultPreset()`。若指定的预设不存在或已删除，引擎不发起网络请求，直接将本轮助手回复记为 `error`（提示在「设置 → 助手」中重新选择预设），重新选定预设后可直接重试。
 - **工具记录（`Message.trace`）**：涩涩模式按 `read_document` → `write_document` → 最终普通回复（等于 `preset.expected`）三段往返执行，正文落盘并完成最终回复后才标记 `done`。构造下一轮上下文（`contextFor`）时只回放当前分支上状态为 `done` 的轮次；双方均为 `gemini` 模式且 `traceComplete(reply.trace)` 为真（每次工具调用均有对应响应、恰好一次 `write_document` 且末尾为无工具调用的普通回复）时回放完整工具轨迹，否则回放纯文本。编辑助手回复生成同级版本时，完整 `trace` 会同步更新 `write_document` 的参数和返回字数，不完整则丢弃 `trace`。
 - **界面展示与脱敏**：两个界面共用 `src/trace.ts` 解析工具明细。折叠态通过 `hasTraceIssue` 做轻量异常检查；展开时通过 `redactTraceValue` 和 `redactTraceString` 对敏感字段名、鉴权头、带凭据 URL、常见 Key 模式和本机用户目录做脱敏与截断，并兼容旧格式记录。
+
+## 模型选择
+
+模型用 `ModelChoice`（`{ providerId, model }`）表示。`model` 可以是任意手填的 ID，不要求出现在 `Provider.models` 中。一次请求按以下顺序取模型，普通对话和涩涩模式相同：
+
+1. `engine.retry(replyId, choice)` 传入的 `choice`：只用于这次重答，在同一条用户消息下生成同级版本，不改动话题和助手。
+2. 话题的 `Topic.modelOverride`：由 `engine.setTopicModel(choice)` 写入当前选中的话题（即使话题还没有消息），只影响这个话题，随话题保存和同步；切回话题或重启后仍然生效。`setTopicModel(null)` 删除该字段。
+3. 助手的默认 `Assistant.providerId` / `Assistant.model`：话题没有 `modelOverride` 时，每次请求都按助手当时的设置取值。
+
+`topicModel(topic, assistant)`（`src/engine/library.ts`，由 `src/engine/index.ts` 导出）按后两条返回话题下一次请求的模型，覆盖值格式无效时返回 `undefined`。
+
+校验和保密规则：
+
+- `setTopicModel` 和带 `choice` 的 `retry` 去除 `model` 首尾空白后校验：服务商不存在或已删除、`model` 为空或格式不对时设置 `Snapshot.error` 并拒绝，话题不变，重答不生成新版本，也不发请求。
+- 发送时话题覆盖引用的服务商已删除、模型为空或覆盖值格式无效（如来自同步数据）时，回复直接记为 `error`（提示重新选择模型），不会改发给助手的默认服务商。
+- 请求发往所选服务商的地址，只携带该服务商自己的 `api:<providerId>`，并同样核对 `origin:<providerId>`（见[设置窗口](#设置窗口)）。
+- 助手回复在创建时记录实际发送的 `Message.model` 和 `Message.providerId`，之后切换模型不改写历史回复。生成中修改话题模型不影响正在进行的请求，从下一次请求起生效；生成中的 `retry` 被拒绝。
+
+## 话题分支与生成状态
+
+- `engine.forkTopic(messageId)` 把从根消息到该消息的当前路径复制为同一助手下的新话题并选中。新话题沿用原标题和 `modelOverride`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成或正在写入最终状态的回复时拒绝分支。
+- `Snapshot.generation`（`{ messageId, startedAt }`）在每次生成开始时记录助手回复的 ID 和 `Date.now()`，与 `busy` 同时设置和清除，供界面显示已等待的秒数。它只存在于内存快照，不入库、不同步。未发请求就记为错误的回复（如缺少模型或预设）不设置该字段。
 
 ## 界面偏好
 
@@ -70,7 +93,8 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
   - 无证据的跨话题父节点不重接：若父消息在双方输入中都从未属于子消息所在话题，仅凭 ID 看似恢复后缀不会触发跟随或保留跨话题父指针。
 - **助手删除与话题恢复**：被删除的助手下若有删除方未见过的新消息（或接收了恢复消息的话题），会创建带「（已恢复）」标记的助手副本并将这些话题迁过去；没有新消息的旧话题保持隐藏。
 - **合并局限**：
-  - 两台设备离线同时修改同一条服务商、助手、预设或话题元数据时，不做字段级合并，按 `pickRowWinner` 保留较新的一份。
+  - 两台设备离线同时修改同一条服务商、助手、预设或话题元数据（包括 `modelOverride`）时，不做字段级合并，按 `pickRowWinner` 保留较新的一份。
+  - `Topic.modelOverride` 和 `Message.providerId` 由同步模块校验：覆盖值必须是只含字符串 `providerId`、`model` 的对象（多余字段丢弃），`providerId` 必须是字符串，否则整行无效，避免只丢弃覆盖值后把请求发给默认服务商。不认识这两个字段的旧版本在同步时会去掉它们且不改变 `updated`，而时间相同时 `pickRowWinner` 可能选中去掉字段的版本，所以与旧版本设备同步同一目录时，话题的模型选择和回复记录的服务商可能丢失，话题回到跟随助手默认模型。
   - 已经在旧版本中被拆散、且双方输入都不再保留父消息原话题归属证据的旧记录，不会自动重新拼接。
 
 ## WebDAV 凭据、API Key 同步与调度
@@ -126,6 +150,7 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 - `src/app/draft.test.ts`：设置草稿的比较和跟随规则
 - `src/sync/recovery.test.ts`、`src/sync/keys.test.ts`、`src/sync/sync.test.ts`、`src/sync/dav.integration.test.ts`：合并恢复、加密密钥同步与 WebDAV 并发控制
 - `src/engine/guards.test.ts`、`src/engine/engine.test.ts`、`src/engine/fixes.test.ts`：异常库启动保护、服务地址校验、预设缺失与引擎核心流程
+- `src/engine/models.test.ts`：话题模型与带模型重答的实际请求、涩涩模式助手设定、话题分支、生成状态，以及相关字段的重启和同步
 
 ```sh
 npx vitest run src/app
