@@ -1,4 +1,4 @@
-//! Sprig 原生壳：本地字符串存储（SQLite）、系统凭据存储和原生 HTTP（tauri-plugin-http）。
+//! Sprig 原生壳：本地字符串存储（SQLite）、系统凭据存储、原生 HTTP（tauri-plugin-http）和桌面端单实例（tauri-plugin-single-instance）。
 
 mod secret;
 mod store;
@@ -28,9 +28,30 @@ fn secret_set(name: String, value: Option<String>) -> CmdResult<()> {
     secret::set(&name, value.as_deref()).map_err(|_| "系统凭据写入失败".to_string())
 }
 
+/// 把已有实例的主窗口显示、还原并聚焦。主窗口尚未创建时不做任何事，窗口创建后会自行显示。
+#[cfg(desktop)]
+fn focus_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // 桌面端每个应用标识只运行一个实例：每个实例都在内存中持有整库，并把整库写回
+    // `sprig.db`，两个实例同时运行会用旧快照覆盖另一个实例的新消息。互斥按应用标识区分，
+    // 不同标识（如测试版）的数据目录也不同，可以同时运行。第二个实例在单实例插件的
+    // setup 中通知已有实例后退出，不创建窗口、不打开数据库。单实例插件必须最先注册，
+    // 在其他插件和下面的 setup 之前运行。
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        focus_main_window(app)
+    }));
+    builder
         .plugin(tauri_plugin_http::init())
         .setup(|app| {
             secret::init(&app.config().identifier);
