@@ -17,7 +17,7 @@ test('横屏宽度在两套界面实时生效，重载后保留，重置后恢�
   for (const [ui, messages, input] of [['opus', '.op-thread', '.op-compose-box'], ['neon', '.sn-stream-inner', '.sn-composer']]) {
     await page.goto(`${vite.url}?ui=${ui}`, { timeout: 90_000 })
     const open = async () => {
-      await page.getByRole('button', { name: /^(打开)?设置$/ }).click({ timeout: 90_000 })
+      await page.locator(ui === 'opus' ? 'button[aria-label="设置"]' : 'button[aria-label="打开设置"]').click({ timeout: 90_000 })
       await settings.getByRole('tab', { name: '外观' }).click()
     }
     const measure = async () => {

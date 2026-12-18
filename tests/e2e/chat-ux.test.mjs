@@ -128,7 +128,7 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
     mockA = await startMockOpenAI({ expectedKey: KEY_A, models: ['alpha-1', 'alpha-2'] })
     mockB = await startMockOpenAI({ expectedKey: KEY_B, models: ['beta-pro', 'beta-fast'] })
     vite = await startViteServer({ port: await freePort() })
-    browser = await launchIsolatedBrowser()
+    browser = (await launchIsolatedBrowser()).browser
 
     // 预热两套界面，避免首个用例冷编译超时
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
@@ -137,7 +137,7 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       const guards = attachPageGuards(page)
       for (const ui of ['opus', 'neon']) {
         await page.goto(`${vite.url}?ui=${ui}`, { waitUntil: 'networkidle', timeout: 120_000 })
-        await page.locator(ui === 'opus' ? '.opus' : '.sprig-neon').waitFor({ state: 'visible', timeout: 120_000 })
+        await page.locator(ui === 'opus' ? '.op-thread' : '.sprig-neon').waitFor({ state: 'visible', timeout: 120_000 })
       }
       guards.assertClean(getBlockedExternalUrls)
     } finally {
