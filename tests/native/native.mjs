@@ -270,7 +270,7 @@ async function run1() {
     await settingsDialog().getByRole('button', { name: '保存并立即同步' }).click()
     await settingsDialog().getByText('同步密码与云端不一致').waitFor({ timeout: 20000 })
     check(await settingsDialog().locator('.sp-status.is-ok').count(), 'library sync not ok')
-    await settingsDialog().locator('.sp-check input').check()
+    await field('同步密码（可选）').locator('.sp-check input').check()
     await settingsDialog().getByRole('button', { name: '保存并立即同步' }).click()
     await settingsDialog().getByText('未填写同步密码，API Key 没有同步').waitFor({ timeout: 20000 })
     const dump = JSON.stringify(await (await fetch('http://127.0.0.1:18432/__dump')).json())
