@@ -21,6 +21,10 @@ export function ModelPicker({
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
+
+  useEffect(() => {
     if (!open) return
     function handleOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -77,6 +81,7 @@ export function ModelPicker({
                         aria-selected={selected}
                         className={`sn-model-option${selected ? ' is-selected' : ''}`}
                         onClick={() => {
+                          if (disabled) return
                           onSelectModel(provider.id, model)
                           setOpen(false)
                         }}

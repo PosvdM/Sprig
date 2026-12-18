@@ -8,7 +8,7 @@ import {
   Pencil, Plus, RefreshCw, RotateCcw, Search, Settings, Square, Trash2, X,
 } from 'lucide-react'
 import type { Assistant, Message, Mode, ViewProps } from '../contracts'
-import { conversation, layout, leafCount, preview, redact, traceLabel } from './tree'
+import { conversation, layout, leafCount, parseTrace, preview, redactText } from './tree'
 import type { Branch, BranchRow } from './tree'
 import './opus.css'
 
@@ -112,16 +112,16 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
 }
 
 /** 模型与模式。模型用原生下拉，手机上弹出系统选择器；下拉本身透明并保持 16px 字号，避免 iOS 聚焦时放大页面。 */
-function ModelMode({ assistant, models, onModel, onMode, onSetup }: { assistant: Assistant; models: string[]; onModel: (m: string) => void; onMode: (m: Mode) => void; onSetup: () => void }) {
+function ModelMode({ assistant, models, disabled, onModel, onMode, onSetup }: { assistant: Assistant; models: string[]; disabled?: boolean; onModel: (m: string) => void; onMode: (m: Mode) => void; onSetup: () => void }) {
   return (
     <span className="op-mm">
       {models.length === 0 && !assistant.model ? (
-        <button type="button" className="op-model is-setup" onClick={onSetup}>选择模型</button>
+        <button type="button" className="op-model is-setup" disabled={disabled} onClick={onSetup}>选择模型</button>
       ) : (
-        <label className="op-model" title={assistant.model ? '模型：' + assistant.model : '模型'}>
+        <label className={'op-model' + (disabled ? ' is-disabled' : '')} title={disabled ? '正在生成回复，暂不可切换模型' : assistant.model ? '模型：' + assistant.model : '模型'}>
           <span className="op-model-text">{assistant.model || '未选择模型'}</span>
           <ChevronDown size={13} aria-hidden="true" />
-          <select value={assistant.model} onChange={e => onModel(e.target.value)} aria-label="模型">
+          <select value={assistant.model} disabled={disabled} onChange={e => !disabled && onModel(e.target.value)} aria-label="模型">
             {!models.includes(assistant.model) && <option value={assistant.model}>{assistant.model || '未选择模型'}</option>}
             {models.map(m => <option key={m} value={m}>{m}</option>)}
           </select>
@@ -129,7 +129,7 @@ function ModelMode({ assistant, models, onModel, onMode, onSetup }: { assistant:
       )}
       <span className="op-mode" role="radiogroup" aria-label="对话模式">
         {(['chat', 'gemini'] as Mode[]).map(mode => (
-          <button key={mode} type="button" role="radio" aria-checked={assistant.mode === mode} className={assistant.mode === mode ? 'is-on' : ''} onClick={() => assistant.mode !== mode && onMode(mode)}>
+          <button key={mode} type="button" role="radio" aria-checked={assistant.mode === mode} className={assistant.mode === mode ? 'is-on' : ''} disabled={disabled} onClick={() => !disabled && assistant.mode !== mode && onMode(mode)}>
             {mode === 'chat' ? '普通' : '涩涩'}
           </button>
         ))}
@@ -199,7 +199,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
   const act = useCallback((p: Promise<unknown> | void) => {
     setLocalError(null)
-    if (p && typeof (p as Promise<unknown>).catch === 'function') (p as Promise<unknown>).catch(e => setLocalError(e instanceof Error ? e.message : String(e)))
+    if (p && typeof (p as Promise<unknown>).catch === 'function') (p as Promise<unknown>).catch(e => setLocalError(redactText(e instanceof Error ? e.message : String(e), 400)))
   }, [])
 
   // 新内容到达时，仅当读者停留在底部才跟随滚动。
@@ -240,7 +240,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   }
 
   const saveAssistant = (patch: Partial<Assistant>) => {
-    if (!assistant) return
+    if (!assistant || state.busy) return
     engine.saveAssistant({ ...assistant, ...patch, updated: Date.now() })
   }
 
@@ -249,7 +249,12 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('is-flash'); window.setTimeout(() => el.classList.remove('is-flash'), 1200) }
   }
 
-  const pick = (id: string) => {
+  const pick = (id: string, onPath: boolean) => {
+    if (onPath) {
+      if (compact) setTreeOpen(false)
+      window.setTimeout(() => locate(id), compact ? 220 : 60)
+      return
+    }
     if (state.busy) return
     engine.chooseBranch(id)
     if (compact) setTreeOpen(false)
@@ -267,15 +272,31 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     }, 260)
   }
 
-  const askDelete = (id: string, title: string) =>
-    setConfirm({ title: '删除话题', body: `「${title || '未命名话题'}」及其中的全部消息将被删除。`, action: '删除', run: () => engine.deleteTopic(id) })
+  const pendingTopicIds = useMemo(
+    () => new Set(state.messages.filter(m => !m.deleted && m.status === 'pending').map(m => m.topicId)),
+    [state.messages],
+  )
+
+  const askDelete = (id: string, title: string) => {
+    if (state.busy && pendingTopicIds.has(id)) return
+    setConfirm({
+      title: '删除话题',
+      body: `「${title || '未命名话题'}」及其中的全部消息将被删除。`,
+      action: '删除',
+      run: () => {
+        if (state.busy && pendingTopicIds.has(id)) return
+        engine.deleteTopic(id)
+      },
+    })
+  }
 
   const shown = query.trim() ? topics.filter(t => t.title.toLowerCase().includes(query.trim().toLowerCase())) : topics
-  const error = localError ?? state.error
+  const rawError = localError ?? state.error
+  const error = rawError ? redactText(rawError, 400) : undefined
   const branching = conv.count > path.length
   const models = provider?.models.length ? provider.models : assistant?.model ? [assistant.model] : []
   const unready = !!assistant && (!provider || !assistant.model)
-  const modelMode = assistant ? <ModelMode assistant={assistant} models={models} onModel={model => saveAssistant({ model })} onMode={mode => saveAssistant({ mode })} onSetup={() => settings('assistants')} /> : null
+  const modelMode = assistant ? <ModelMode assistant={assistant} models={models} disabled={state.busy} onModel={model => saveAssistant({ model })} onMode={mode => saveAssistant({ mode })} onSetup={() => settings('assistants')} /> : null
   const syncLabel = { off: '同步未开启', syncing: '正在同步', ok: '已同步', error: '同步失败，点按重试' }[syncState]
 
   const sidebar = (
@@ -328,7 +349,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                 </button>
                 <span className="op-topic-tools">
                   <Icon label="重命名" onClick={() => setRenaming(t.id)}><Pencil size={13} /></Icon>
-                  <Icon label="删除" onClick={() => askDelete(t.id, t.title)}><Trash2 size={13} /></Icon>
+                  <Icon label={state.busy && pendingTopicIds.has(t.id) ? '正在生成回复，请先停止' : '删除'} onClick={() => askDelete(t.id, t.title)} disabled={state.busy && pendingTopicIds.has(t.id)}><Trash2 size={13} /></Icon>
                 </span>
               </>
             )}
@@ -371,7 +392,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
     return (
       <div key={m.id} className={'op-row' + (r.onPath ? ' is-path' : '') + (r.leaf ? ' is-leaf' : '')}>
         {spine}
-        <button type="button" id={'op-t-' + m.id} className="op-row-btn" onClick={() => pick(m.id)} title={preview(m.text, 120)} aria-label={label} aria-current={r.leaf ? 'location' : undefined} disabled={state.busy && !r.onPath}>
+        <button type="button" id={'op-t-' + m.id} className="op-row-btn" onClick={() => pick(m.id, r.onPath)} title={state.busy && !r.onPath ? '正在生成回复，暂不可切换分支' : preview(m.text, 120)} aria-label={label} aria-current={r.leaf ? 'location' : undefined} disabled={state.busy && !r.onPath}>
           <span className={'op-dot is-' + m.role} aria-hidden="true" />
           {head && <span className="op-row-ver">{b.index + 1}/{b.total}</span>}
           <span className="op-row-text">{preview(m.text, 48)}</span>
@@ -483,26 +504,49 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                       {pending && <span className="op-caret" aria-label="正在生成" />}
                     </div>
                   )}
-                  {m.trace && m.trace.length > 0 && (
-                    <details className="op-trace">
-                      <summary>工具明细 · {m.trace.length} 项</summary>
-                      {m.trace.map((t, i) => (
-                        <details key={i} className="op-trace-item">
-                          <summary>{traceLabel(t)}</summary>
-                          <pre>{JSON.stringify(redact(t), null, 2)}</pre>
-                        </details>
-                      ))}
-                    </details>
-                  )}
-                  {m.status === 'error' && <p className="op-msg-err">{m.error || '生成失败'}</p>}
+                  {(() => {
+                    const traceItems = parseTrace(m.trace)
+                    if (!traceItems.length) return null
+                    const hasIssue = m.status === 'error' || traceItems.some(item => item.tone === 'error')
+                    return (
+                      <details className="op-trace">
+                        <summary>
+                          <span>{m.mode === 'gemini' ? '涩涩模式工具明细' : '工具明细'} · {traceItems.length} 步</span>
+                          {hasIssue && <span className="op-trace-flag is-error">有异常</span>}
+                        </summary>
+                        {traceItems.map(item => {
+                          const hasDetails = Object.keys(item.details).length > 0
+                          const canOpen = Boolean(item.body || hasDetails)
+                          return (
+                            <details key={item.index} className={'op-trace-item is-' + item.tone}>
+                              <summary className={canOpen ? undefined : 'is-static'}>
+                                <span className="op-trace-idx">{item.index + 1}</span>
+                                <span className="op-trace-title">{item.title}</span>
+                                {item.status && <span className={'op-trace-status is-' + item.tone}>{item.status}</span>}
+                                {item.summary && <span className="op-trace-summary">{item.summary}</span>}
+                              </summary>
+                              {item.body && (
+                                <div className="op-trace-body">
+                                  {item.bodyLabel && <div className="op-trace-body-label">{item.bodyLabel}</div>}
+                                  <div className="op-trace-text">{item.body}</div>
+                                </div>
+                              )}
+                              {hasDetails && <pre>{JSON.stringify(item.details, null, 2)}</pre>}
+                            </details>
+                          )
+                        })}
+                      </details>
+                    )
+                  })()}
+                  {m.status === 'error' && <p className="op-msg-err">{m.error ? redactText(m.error, 400) : '生成失败'}</p>}
                   {m.status === 'cancelled' && <p className="op-muted op-small">已停止</p>}
                   {editing !== m.id && (
                     <div className="op-tools">
                       {sibs.length > 1 && (
                         <span className="op-ver" role="group" aria-label={`版本 ${idx + 1}/${sibs.length}`}>
-                          <button type="button" aria-label="上一版本" disabled={idx <= 0 || state.busy} onClick={() => engine.chooseBranch(sibs[idx - 1].id)}><ChevronLeft size={14} /></button>
+                          <button type="button" aria-label="上一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '上一版本'} disabled={idx <= 0 || state.busy} onClick={() => !state.busy && idx > 0 && engine.chooseBranch(sibs[idx - 1].id)}><ChevronLeft size={14} /></button>
                           <button type="button" className="op-ver-num" title="在分支树中查看" aria-label={`第 ${idx + 1} 个版本，共 ${sibs.length} 个，在分支树中查看`} onClick={() => showInTree(m.id)}>{idx + 1} / {sibs.length}</button>
-                          <button type="button" aria-label="下一版本" disabled={idx >= sibs.length - 1 || state.busy} onClick={() => engine.chooseBranch(sibs[idx + 1].id)}><ChevronRight size={14} /></button>
+                          <button type="button" aria-label="下一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '下一版本'} disabled={idx >= sibs.length - 1 || state.busy} onClick={() => !state.busy && idx < sibs.length - 1 && engine.chooseBranch(sibs[idx + 1].id)}><ChevronRight size={14} /></button>
                         </span>
                       )}
                       <Icon label={copied === m.id ? '已复制' : '复制'} onClick={() => copy(m)}>{copied === m.id ? <Check size={14} /> : <Copy size={14} />}</Icon>
@@ -532,9 +576,9 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
             />
             {mobile && assistant && <div className="op-compose-foot">{modelMode}</div>}
             {state.busy ? (
-              <button type="button" className="op-send is-stop" aria-label="停止生成" title="停止生成" onClick={() => engine.cancel()}><Square size={13} fill="currentColor" /></button>
+              <button key="stop" type="button" className="op-send is-stop" aria-label="停止生成" title="停止生成" onClick={e => { e.preventDefault(); engine.cancel() }}><Square size={13} fill="currentColor" /></button>
             ) : (
-              <button type="submit" className="op-send" aria-label="发送" title="发送" disabled={!draft.trim() || !assistant}><ArrowUp size={16} /></button>
+              <button key="send" type="submit" className="op-send" aria-label="发送" title="发送" disabled={!draft.trim() || !assistant}><ArrowUp size={16} /></button>
             )}
           </div>
         </form>

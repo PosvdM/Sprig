@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Message } from '../contracts'
+import type { Message, Platform } from '../contracts'
+import { createEngine } from '../engine'
 import { example } from '../example'
 import {
   buildTopicTree,
@@ -7,6 +8,7 @@ import {
   getSafeHref,
   getSiblings,
   normalizeTrace,
+  sanitizeText,
   sanitizeTraceValue,
 } from './tree'
 
@@ -113,5 +115,112 @@ describe('tool trace sanitization', () => {
     expect(JSON.stringify(entries[0].details)).not.toContain('secret_token_123456')
     expect(JSON.stringify(entries[0].details)).not.toContain('sk-1234567890abcdef')
     expect(JSON.stringify(entries[0].details)).not.toContain('s3cret')
+  })
+
+  it('redacts local user paths and API keys in text prompts', () => {
+    const out = sanitizeText(
+      'Failed reading C:\\Users\\Alice\\secret.txt and /Users/bob/key.pem with AIzaSyA123456789012345'
+    )
+    expect(out).not.toContain('Alice')
+    expect(out).not.toContain('/Users/bob')
+    expect(out).not.toContain('AIzaSyA123456789012345')
+  })
+
+  it('parses real engine 涩涩模式 trace steps accurately and exposes readable body text', async () => {
+    const store = new Map<string, string>()
+    const secrets = new Map<string, string>()
+    const responses: (() => Response)[] = []
+    const enc = new TextEncoder()
+    const ev = (delta: object, finish: string | null = null) =>
+      `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }] })}\n\n`
+    const sse = (chunks: string[]) => {
+      let i = 0
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (i < chunks.length) c.enqueue(enc.encode(chunks[i++]))
+            else c.close()
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } }
+      )
+    }
+    const textReply = (s: string) => sse([ev({ content: s }), ev({}, 'stop'), 'data: [DONE]\n\n'])
+    const toolReply = (name: string, args: object, callId: string) =>
+      sse([
+        ev({ tool_calls: [{ index: 0, id: callId, type: 'function', function: { name, arguments: '' } }] }),
+        ev({ tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] }),
+        ev({}, 'tool_calls'),
+        'data: [DONE]\n\n',
+      ])
+    const platform: Platform = {
+      fetch: (async () => responses.shift()!()) as typeof fetch,
+      get: async (k) => store.get(k) ?? null,
+      set: async (k, v) => {
+        store.set(k, v)
+      },
+      getSecret: async (k) => secrets.get(k) ?? null,
+      setSecret: async (k, v) => {
+        if (v === null) secrets.delete(k)
+        else secrets.set(k, v)
+      },
+    }
+
+    const engine = await createEngine(platform)
+    const snap = engine.getSnapshot()
+    engine.saveProvider({ ...snap.providers[0], baseUrl: 'https://api.example.invalid' })
+    engine.saveAssistant({ ...snap.assistants[0], model: 'm1', mode: 'gemini' })
+    await engine.setKey(snap.providers[0].id, 'sk-neon-secret-123456')
+
+    const bodyText = '海面泛起微光。\n\n' + '旧站台的钟声响起。'.repeat(350)
+    responses.push(
+      () => toolReply('read_document', {}, 'r1'),
+      () => toolReply('write_document', { text: bodyText }, 'w1'),
+      () => textReply('OK')
+    )
+    await engine.send('写一段车站故事')
+
+    const reply = engine.getSnapshot().messages.find((m) => m.role === 'assistant')!
+    const entries = normalizeTrace(reply.trace)
+    expect(entries.map((e) => [e.title, e.status, e.tone])).toEqual([
+      ['轮次指令', undefined, 'normal'],
+      ['读取文档 · read_document', '调用', 'normal'],
+      ['工具结果 · 读取文档', '已返回', 'ok'],
+      ['写入正文 · write_document', '写入', 'normal'],
+      ['工具结果 · 写入正文', '已保存', 'ok'],
+      ['最终回复', '已回复', 'ok'],
+    ])
+    expect(entries[2].body).toContain('写一段车站故事')
+    expect(entries[3].body).toBe(bodyText)
+    expect(entries[4].summary).toContain(`${bodyText.length} 字`)
+    expect(entries[5].body).toBe('OK')
+    expect(JSON.stringify(entries)).not.toContain('sk-neon-secret-123456')
+
+    // Editing a reply updates write_document text and character count in trace.
+    await engine.edit(reply.id, '修订后的正文')
+    const editedReply = engine.getSnapshot().messages.find((m) => m.role === 'assistant' && m.text === '修订后的正文')!
+    const editedEntries = normalizeTrace(editedReply.trace)
+    expect(editedEntries[3].body).toBe('修订后的正文')
+    expect(editedEntries[4].summary).toContain('6 字')
+  })
+
+  it('preserves partial failures and abnormal tool calls in trace', () => {
+    const entries = normalizeTrace([
+      { role: 'user', content: '请处理本轮文档。' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'w1', type: 'function', function: { name: 'write_document', arguments: '{"text":""}' } }] },
+      { role: 'tool', tool_call_id: 'w1', content: JSON.stringify({ saved: false }) },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'r2', type: 'function', function: { name: 'read_document', arguments: '{}' } }] },
+      { role: 'assistant', content: '直接回复内容' },
+    ])
+    expect(entries[1]).toMatchObject({ title: '写入正文 · write_document', status: '正文为空', tone: 'error' })
+    expect(entries[2]).toMatchObject({ title: '工具结果 · 写入正文', status: '保存失败', tone: 'error' })
+    expect(entries[3]).toMatchObject({ title: '读取文档 · read_document', status: '超出轮次', tone: 'error' })
+    expect(entries[4]).toMatchObject({ title: '最终回复', status: '已回复', body: '直接回复内容' })
+
+    const noTool = normalizeTrace([
+      { role: 'user', content: '请处理本轮文档。' },
+      { role: 'assistant', content: '未读取文档直接拒绝' },
+    ])
+    expect(noTool[1]).toMatchObject({ title: '最终回复', status: '未调工具', tone: 'error', body: '未读取文档直接拒绝' })
   })
 })

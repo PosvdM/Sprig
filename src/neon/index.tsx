@@ -34,6 +34,7 @@ import {
   getAssistantMonogram,
   getSiblings,
   getTopicsForAssistant,
+  sanitizeText,
 } from './tree'
 import './neon.css'
 
@@ -97,6 +98,16 @@ export default function NeonView({
     if (!q) return topics
     return topics.filter((topic) => topic.title.toLowerCase().includes(q))
   }, [topics, searchQuery])
+
+  const pendingTopicIds = useMemo(
+    () =>
+      new Set(
+        state.messages
+          .filter((msg) => !msg.deleted && msg.status === 'pending')
+          .map((msg) => msg.topicId)
+      ),
+    [state.messages]
+  )
 
   const topicBranchCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -253,7 +264,7 @@ export default function NeonView({
       await engine.send(trimmed)
       window.requestAnimationFrame(() => scrollToBottom('smooth'))
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '发送失败，请稍后重试。'
+      const msg = err instanceof Error ? sanitizeText(err.message, 400) : '发送失败，请稍后重试。'
       setLocalError(msg)
       setDrafts((prev) => (prev[keySnapshot] ? prev : { ...prev, [keySnapshot]: trimmed }))
     }
@@ -283,7 +294,7 @@ export default function NeonView({
   }
 
   function handleSelectModel(providerId: string, model: string) {
-    if (!activeAssistant) return
+    if (!activeAssistant || state.busy) return
     engine.saveAssistant({
       ...activeAssistant,
       providerId,
@@ -293,7 +304,7 @@ export default function NeonView({
   }
 
   function handleModeChange(mode: Mode) {
-    if (!activeAssistant || activeAssistant.mode === mode) return
+    if (!activeAssistant || activeAssistant.mode === mode || state.busy) return
     engine.saveAssistant({
       ...activeAssistant,
       mode,
@@ -309,10 +320,16 @@ export default function NeonView({
     }
   }
 
+  function handleChooseBranch(messageId: string) {
+    if (state.busy) return
+    engine.chooseBranch(messageId)
+  }
+
   function handleSelectTreeNode(messageId: string, isOnActivePath: boolean) {
     if (isOnActivePath) {
       scrollToMessage(messageId, 'smooth')
     } else {
+      if (state.busy) return
       pendingLocateIdRef.current = messageId
       engine.chooseBranch(messageId)
     }
@@ -327,25 +344,28 @@ export default function NeonView({
   }
 
   async function handleEditMessage(messageId: string, text: string) {
+    if (state.busy) return
     setLocalError(null)
     try {
       await engine.edit(messageId, text)
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : '编辑重发失败。')
+      setLocalError(err instanceof Error ? sanitizeText(err.message, 400) : '编辑重发失败。')
     }
   }
 
   async function handleRetryMessage(messageId: string) {
+    if (state.busy) return
     setLocalError(null)
     try {
       await engine.retry(messageId)
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : '重新生成失败。')
+      setLocalError(err instanceof Error ? sanitizeText(err.message, 400) : '重新生成失败。')
     }
   }
 
-  const visibleError =
+  const rawVisibleError =
     (state.error && state.error !== dismissedError ? state.error : null) || localError
+  const visibleError = rawVisibleError ? sanitizeText(rawVisibleError, 400) : null
 
   const syncMeta = useMemo(() => {
     switch (syncState) {
@@ -599,8 +619,16 @@ export default function NeonView({
                       <button
                         type="button"
                         className="sn-topic-act-btn is-danger"
-                        onClick={() => setDeleteTarget(topic)}
-                        title="删除话题"
+                        disabled={state.busy && pendingTopicIds.has(topic.id)}
+                        onClick={() => {
+                          if (state.busy && pendingTopicIds.has(topic.id)) return
+                          setDeleteTarget(topic)
+                        }}
+                        title={
+                          state.busy && pendingTopicIds.has(topic.id)
+                            ? '正在生成回复，请先停止'
+                            : '删除话题'
+                        }
                         aria-label={`删除 ${topic.title}`}
                       >
                         <Trash2 size={13} strokeWidth={1.75} />
@@ -747,7 +775,7 @@ export default function NeonView({
                         isLast={idx === tree.activePath.length - 1}
                         busy={state.busy}
                         highlighted={highlightedId === msg.id}
-                        onChooseBranch={(id) => engine.chooseBranch(id)}
+                        onChooseBranch={handleChooseBranch}
                         onEdit={handleEditMessage}
                         onRetry={handleRetryMessage}
                         onOpenBranchTree={() => setTreeOpen(true)}
@@ -815,6 +843,7 @@ export default function NeonView({
                   <div className="sn-composer-actions">
                     {state.busy ? (
                       <button
+                        key="stop"
                         type="button"
                         className="sn-stop-btn"
                         onClick={() => engine.cancel()}
@@ -826,6 +855,7 @@ export default function NeonView({
                       </button>
                     ) : (
                       <button
+                        key="send"
                         type="button"
                         className="sn-send-btn"
                         disabled={!activeAssistant || !currentDraft.trim()}
@@ -844,6 +874,7 @@ export default function NeonView({
 
           <BranchTreePanel
             open={treeOpen}
+            busy={state.busy}
             tree={tree}
             onClose={() => setTreeOpen(false)}
             onSelectNode={handleSelectTreeNode}
@@ -868,6 +899,10 @@ export default function NeonView({
           topicTitle={deleteTarget.title}
           onCancel={() => setDeleteTarget(null)}
           onConfirm={() => {
+            if (state.busy && pendingTopicIds.has(deleteTarget.id)) {
+              setDeleteTarget(null)
+              return
+            }
             engine.deleteTopic(deleteTarget.id)
             setDeleteTarget(null)
           }}

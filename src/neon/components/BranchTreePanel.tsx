@@ -5,6 +5,7 @@ import { flattenTreeRows, summarizeText, type TopicTree, type TreeNodeRow } from
 
 interface BranchTreePanelProps {
   open: boolean
+  busy: boolean
   tree: TopicTree
   onClose: () => void
   onSelectNode: (messageId: string, isOnActivePath: boolean) => void
@@ -103,6 +104,7 @@ function TreeRailSvg({ row, maxLane }: { row: TreeNodeRow; maxLane: number }) {
 
 export function BranchTreePanel({
   open,
+  busy,
   tree,
   onClose,
   onSelectNode,
@@ -190,6 +192,7 @@ export function BranchTreePanel({
                         ? '已停止'
                         : null
 
+                const branchSwitchBlocked = busy && !row.isActive
                 return (
                   <button
                     key={message.id}
@@ -197,10 +200,15 @@ export function BranchTreePanel({
                     type="button"
                     role="treeitem"
                     aria-selected={row.isActive}
+                    disabled={branchSwitchBlocked}
+                    title={branchSwitchBlocked ? '正在生成回复，暂不可切换分支' : undefined}
                     className={`sn-tree-row${row.isActive ? ' is-active' : ''}${
                       row.isActiveLeaf ? ' is-leaf' : ''
                     }`}
-                    onClick={() => onSelectNode(message.id, row.isActive)}
+                    onClick={() => {
+                      if (branchSwitchBlocked) return
+                      onSelectNode(message.id, row.isActive)
+                    }}
                   >
                     <span className="sn-tree-rail" style={{ width: railWidth }}>
                       <TreeRailSvg row={row} maxLane={maxLane} />

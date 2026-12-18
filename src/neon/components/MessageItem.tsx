@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import type { Message } from '../../contracts'
 import { BranchTwigIcon, GeminiSparkIcon, SprigMark } from '../icons'
-import { formatRelativeTime } from '../tree'
+import { formatRelativeTime, sanitizeText } from '../tree'
 import { MarkdownView } from './MarkdownView'
 import { TracePanel } from './TracePanel'
 
@@ -114,10 +114,10 @@ export function MessageItem({
       <button
         type="button"
         className="sn-pager-btn"
-        disabled={!canPrev}
-        onClick={() => canPrev && onChooseBranch(siblings[siblingIndex - 1].id)}
+        disabled={!canPrev || busy}
+        onClick={() => !busy && canPrev && onChooseBranch(siblings[siblingIndex - 1].id)}
         aria-label="上一分支版本"
-        title="上一版本"
+        title={busy ? '正在生成回复，暂不可切换版本' : '上一版本'}
       >
         <ChevronLeft size={14} strokeWidth={1.85} />
       </button>
@@ -127,10 +127,10 @@ export function MessageItem({
       <button
         type="button"
         className="sn-pager-btn"
-        disabled={!canNext}
-        onClick={() => canNext && onChooseBranch(siblings[siblingIndex + 1].id)}
+        disabled={!canNext || busy}
+        onClick={() => !busy && canNext && onChooseBranch(siblings[siblingIndex + 1].id)}
         aria-label="下一分支版本"
-        title="下一版本"
+        title={busy ? '正在生成回复，暂不可切换版本' : '下一版本'}
       >
         <ChevronRight size={14} strokeWidth={1.85} />
       </button>
@@ -254,7 +254,7 @@ export function MessageItem({
       </div>
 
       <div className="sn-assistant-body">
-        <TracePanel trace={message.trace} isGeminiMode={isGeminiMode} />
+        <TracePanel trace={message.trace} isGeminiMode={isGeminiMode} hasError={isError} />
 
         {message.text ? (
           <MarkdownView text={message.text} streaming={isPending} />
@@ -274,7 +274,9 @@ export function MessageItem({
         {isError && (
           <div className="sn-msg-error" role="alert">
             <AlertCircle size={15} strokeWidth={1.8} className="sn-msg-error-icon" />
-            <span className="sn-msg-error-text">{message.error || '回复生成失败，请重试。'}</span>
+            <span className="sn-msg-error-text">
+              {message.error ? sanitizeText(message.error, 400) : '回复生成失败，请重试。'}
+            </span>
             <button
               type="button"
               className="sn-msg-error-retry"
