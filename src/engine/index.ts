@@ -374,12 +374,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   }
 
   /**
-   * The read_document result: the document with the preset template applied, and, in requests
-   * only, the assistant's system prompt in its own field before it. Gemini-mode content may be in
-   * the setting, so it is given to the model as part of the document and never in the system
-   * message or the turn instruction.
+   * The read_document result, in this order: the preset's document prefix, the assistant's system
+   * prompt, and the input with the preset template applied. Blank parts are left out; the first
+   * two are sent as written, without template substitution, and only in requests. Gemini-mode
+   * content may be in them, so they are given to the model as part of the document and never in
+   * the system message or the turn instruction.
    */
-  const readResult = (document: string, setting?: string) => JSON.stringify(setting ? { assistant_setting: setting, request: document } : { request: document })
+  const readResult = (request: string, prefix = '', setting = '') =>
+    JSON.stringify({ ...(prefix ? { document_prefix: prefix } : {}), ...(setting ? { assistant_setting: setting } : {}), request })
 
   const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
 
@@ -393,9 +395,10 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const trace: Wire[] = [{ role: 'user', content: p.instruction }]
     const keep = () => patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })) })
     const base: Wire[] = [{ role: 'system', content: p.system }, ...turn.context]
-    // The assistant's system prompt reaches the model only inside this turn's read_document result,
-    // next to the document (see readResult). The trace stores the document alone, so saved and
-    // replayed history never contains a setting.
+    // The document prefix and the assistant's system prompt reach the model only inside this turn's
+    // read_document result (see readResult). The trace stores the rendered input alone, so saved
+    // and replayed history never contains them.
+    const prefix = (typeof p.documentPrefix === 'string' ? p.documentPrefix : '').trim()
     const setting = turn.assistant.system.trim()
     // The read_document result step of this turn, matched by identity: a provider may reuse the
     // read call's id for the write call, and the write receipt must stay as stored.
@@ -428,9 +431,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const doc = p.template.split('{{input}}').join(turn.input)
     const readTool: Wire = { role: 'tool', tool_call_id: read.id, content: readResult(doc) }
     trace.push(assistantWire(r), readTool)
-    if (setting) {
+    if (prefix || setting) {
       readStep = readTool
-      readSent = readResult(doc, setting)
+      readSent = readResult(doc, prefix, setting)
     }
     keep()
     emit()

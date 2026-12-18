@@ -196,12 +196,14 @@ export function sanitizePreset(raw: unknown): Preset | null {
     typeof raw.readDescription !== 'string' ||
     typeof raw.writeDescription !== 'string' ||
     typeof raw.textDescription !== 'string' ||
-    typeof raw.expected !== 'string'
+    typeof raw.expected !== 'string' ||
+    (raw.documentPrefix !== undefined && typeof raw.documentPrefix !== 'string')
   ) {
     return null
   }
   return {
     ...base,
+    ...(raw.documentPrefix !== undefined ? { documentPrefix: raw.documentPrefix } : {}),
     name: raw.name,
     system: raw.system,
     instruction: raw.instruction,

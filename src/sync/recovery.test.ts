@@ -497,6 +497,19 @@ describe('row winner', () => {
           }
     })
 
+    it('keeps a preset documentPrefix over the same preset synced by an older version, but not over a newer clear', () => {
+      const p = { ...defaultPreset(), updated: 30, documentPrefix: '前置' }
+      const { documentPrefix: _dropped, ...old } = p
+      expect(pickRowWinner(p, old)).toBe(p)
+      expect(pickRowWinner(old, p)).toBe(p)
+      for (const merged of [mergeLibraries(lib({ presets: [p] }), lib({ presets: [old] })), mergeLibrary(lib({ presets: [old] }), lib({ presets: [p] }))]) {
+        expect(merged.presets[0].documentPrefix).toBe('前置')
+      }
+      const cleared = { ...old, updated: 31 }
+      expect(pickRowWinner(p, cleared)).toBe(cleared)
+      expect(pickRowWinner(cleared, p)).toBe(cleared)
+    })
+
     it('does not treat an assistant providerId as droppable', () => {
       const x = assistant({ providerId: 'p1' })
       const y = assistant({ providerId: 'p2' })

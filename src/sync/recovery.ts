@@ -8,7 +8,7 @@
 // - an edit of a provider, assistant or preset that a deletion never saw becomes a conflict copy.
 // Copies get new ids derived from the original id, so no API key (stored per provider id) and
 // no topic or assistant reference follows them automatically.
-import type { Assistant, Library, Message, Row, Topic } from '../contracts'
+import type { Assistant, Library, Message, Preset, Row, Topic } from '../contracts'
 import { canonicalJson } from './schema'
 
 export const TABLES = ['providers', 'assistants', 'presets', 'topics', 'messages'] as const
@@ -33,13 +33,18 @@ function isTopicRow(row: Row): row is Topic {
   return 'leafId' in row && 'assistantId' in row
 }
 
+function isPresetRow(row: Row): row is Preset {
+  return 'template' in row && 'instruction' in row
+}
+
 /**
  * Optional fields that versions older than these fields drop when they sync, without changing
- * `updated`: `Topic.modelOverride` and `Message.providerId`.
+ * `updated`: `Topic.modelOverride`, `Message.providerId` and `Preset.documentPrefix`.
  */
 export function legacyDroppedFields(row: Row): readonly string[] {
   if (isMessageRow(row)) return ['providerId']
   if (isTopicRow(row)) return ['modelOverride']
+  if (isPresetRow(row)) return ['documentPrefix']
   return []
 }
 

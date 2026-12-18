@@ -5,7 +5,8 @@ export type Theme = 'light' | 'dark' | 'system'
 export type Row = { id: string; updated: number; deleted?: boolean; base?: number }
 export type Provider = Row & { name: string; baseUrl: string; models: string[] }
 export type Assistant = Row & { name: string; system: string; providerId: string; model: string; mode: Mode; presetId: string; temperature?: number; maxTokens?: number }
-export type Preset = Row & { name: string; system: string; instruction: string; template: string; readDescription: string; writeDescription: string; textDescription: string; expected: string }
+// `documentPrefix`: text placed before the assistant setting and the input in each read_document result; absent means none.
+export type Preset = Row & { name: string; system: string; instruction: string; template: string; readDescription: string; writeDescription: string; textDescription: string; expected: string; documentPrefix?: string }
 /** A model of one provider; `model` may be any ID the user typed, not only one in `Provider.models`. */
 export type ModelChoice = { providerId: string; model: string }
 // `modelOverride`: the model this topic uses instead of its assistant's; absent means the topic follows the assistant.

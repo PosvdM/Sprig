@@ -364,6 +364,49 @@ describe('Gemini mode assistant setting', () => {
     expect(path(ctx)[1].trace!.filter((s) => s.role === 'tool').map((s) => s.content)).toEqual([JSON.stringify({ request: 'a' }), JSON.stringify({ saved: true, characters: 2 })])
   })
 
+  it('orders the document prefix, the setting and the rendered input, skips blank parts and keeps the prefix out of the template', async () => {
+    const ctx = await setup()
+    const PREFIX = '以下为共用前置说明，含 {{input}} 字样。'
+    ctx.engine.savePreset({ ...ctx.engine.getSnapshot().presets[0], template: '要求：{{input}}', documentPrefix: `  ${PREFIX}\n` })
+    const sentReads = async (system: string, input: string, n: number) => {
+      toGemini(ctx, system)
+      const from = ctx.calls.length
+      okTurn(ctx, '正文', n)
+      await ctx.engine.send(input)
+      const calls = ctx.calls.slice(from)
+      expect(JSON.stringify(calls[0].body)).not.toContain('共用前置')
+      for (const call of calls) {
+        expect(call.body.messages[0]).toEqual({ role: 'system', content: defaultPreset().system })
+        expect(call.body.messages.filter((m: any) => m.role === 'user').map((m: any) => m.content)).not.toContain(PREFIX)
+      }
+      expect(path(ctx).at(-1)!.trace!.find((s) => s.role === 'tool')!.content).toBe(JSON.stringify({ request: `要求：${input}` }))
+      return calls.slice(1).map((c) => currentRead(c, `r${n}`).content as string)
+    }
+    const both = await sentReads(SETTING, 'a', 1)
+    expect(both[0]).toBe(both[1])
+    expect(both[0]).toBe(JSON.stringify({ document_prefix: PREFIX, assistant_setting: SETTING, request: '要求：a' }))
+    expect(await sentReads('', 'b', 2)).toEqual(Array(2).fill(JSON.stringify({ document_prefix: PREFIX, request: '要求：b' })))
+    expect(JSON.stringify(ctx.calls.at(-1)!.body).split('共用前置')).toHaveLength(2) // the replayed turns carry no prefix
+    // A retry sends the current prefix again.
+    okTurn(ctx, '重写', 3)
+    await ctx.engine.retry(path(ctx).at(-1)!.id)
+    expect(currentRead(ctx.calls.at(-1)!, 'r3').content).toBe(JSON.stringify({ document_prefix: PREFIX, request: '要求：b' }))
+    // A blank prefix is left out.
+    ctx.engine.savePreset({ ...ctx.engine.getSnapshot().presets[0], documentPrefix: '   ' })
+    expect(await sentReads(SETTING, 'c', 4)).toEqual(Array(2).fill(JSON.stringify({ assistant_setting: SETTING, request: '要求：c' })))
+    await settle()
+    expect(ctx.store.get('library')!.split('共用前置')).toHaveLength(1)
+  })
+
+  it('keeps the document prefix after a restart', async () => {
+    const ctx = await setup()
+    ctx.engine.savePreset({ ...ctx.engine.getSnapshot().presets[0], documentPrefix: '前置' })
+    toGemini(ctx, '')
+    await settle()
+    const reopened = await createEngine(ctx.platform)
+    expect(reopened.getSnapshot().presets[0].documentPrefix).toBe('前置')
+  })
+
   it('sends the document unchanged for an assistant without a setting', async () => {
     const ctx = await setup()
     toGemini(ctx, '   ')
@@ -500,6 +543,17 @@ describe('sync of model fields', () => {
     const extra = lib()
     ;(extra.topics[0].modelOverride as any).note = 'x'
     expect(sanitizeLibraryLenient(extra).topics[0].modelOverride).toEqual({ providerId: 'p', model: 'mx' })
+  })
+
+  it('keeps the preset document prefix through the sync document and reads presets without it', () => {
+    const withPrefix: Library = { ...lib(), presets: [{ ...defaultPreset(), updated: 5, documentPrefix: '前置' }] }
+    expect(parseRemoteLibraryDocument(serializeLibraryDocument(withPrefix)).presets[0].documentPrefix).toBe('前置')
+    const old: Library = { ...lib(), presets: [{ ...defaultPreset(), updated: 5 }] }
+    const parsed = parseRemoteLibraryDocument(serializeLibraryDocument(old)).presets[0]
+    expect('documentPrefix' in parsed).toBe(false)
+    for (const merged of [mergeLibraries(withPrefix, old), mergeLibraries(old, withPrefix)]) expect(merged.presets[0].documentPrefix).toBe('前置')
+    const bad = { ...lib(), presets: [{ ...defaultPreset(), updated: 5, documentPrefix: 3 }] } as unknown as Library
+    expect(() => parseRemoteLibraryDocument(serializeLibraryDocument(bad))).toThrow(/presets\[0\]/)
   })
 
   it('rejects a malformed override or reply provider instead of dropping only the field', () => {
