@@ -693,13 +693,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const { trace: original, error: _error, ...rest } = m
       let trace: Record<string, unknown>[] | undefined
       if (m.status === 'done' && traceComplete(original)) {
+        const pendingWrites = new Set<string>()
         trace = original!.map((step) => {
           const s = structuredClone(step) as any
-          for (const call of s.tool_calls ?? []) if (call.function?.name === 'write_document') call.function.arguments = JSON.stringify({ text })
+          for (const call of s.tool_calls ?? []) {
+            if (call.function?.name !== 'write_document') continue
+            call.function.arguments = JSON.stringify({ text })
+            pendingWrites.add(call.id)
+          }
+          if (s.role === 'tool' && pendingWrites.delete(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
           return s
         })
-        const writeIds = new Set(trace.flatMap((s: any) => (s.tool_calls ?? []).filter((c: any) => c.function?.name === 'write_document').map((c: any) => c.id)))
-        for (const s of trace as any[]) if (s.role === 'tool' && writeIds.has(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
       }
       const copy: Message = { ...rest, id: id(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
       upsert('messages', copy)
@@ -757,6 +761,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (history.some((x) => x.status === 'pending' || x.id === finalizing)) return fail('正在生成回复，请稍候或先停止')
       const tid = id()
       let parentId: string | null = null
+      // contextFor replays complete turns. Leave the last question in the composer until sent.
+      if (m.role === 'user') history.pop()
       const copies = history.map((x) => {
         const { base: _base, deleted: _deleted, ...rest } = x
         const copy: Message = { ...structuredClone(rest), id: id(), updated: now(), topicId: tid, parentId }
@@ -775,6 +781,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       assistantId = source.assistantId
       emit()
       save()
+      return m.role === 'user' ? { topicId: tid, draft: m.text } : { topicId: tid }
     },
     cancel() {
       controller?.abort()

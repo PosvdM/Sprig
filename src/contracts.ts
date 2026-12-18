@@ -38,8 +38,8 @@ export interface Engine {
    * neither the topic nor the assistant; an invalid choice is rejected without a request.
    */
   retry(assistantMessageId: string, choice?: ModelChoice): Promise<void>
-  /** Copies the current path from the root to the message into a new topic and selects it. */
-  forkTopic(messageId: string): void
+  /** Copies the path and selects the new topic. A final question becomes an unsent draft. */
+  forkTopic(messageId: string): { topicId: string; draft?: string } | void
   cancel(): void
   saveAssistant(value: Assistant): void
   saveProvider(value: Provider): void

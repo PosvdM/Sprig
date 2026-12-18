@@ -345,7 +345,13 @@ export function sanitizeLibraryLenient(input: unknown): Library {
     providers: sanitizeArrayLenient(input.providers, sanitizeProvider),
     assistants: sanitizeArrayLenient(input.assistants, sanitizeAssistant),
     presets: sanitizeArrayLenient(input.presets, sanitizePreset),
-    topics: sanitizeArrayLenient(input.topics, sanitizeTopic),
+    topics: sanitizeArrayLenient(input.topics, raw => {
+      const topic = sanitizeTopic(raw)
+      if (topic || !isPlainRecord(raw) || raw.modelOverride === undefined) return topic
+      // Keep local history reachable but block sending until the user selects a valid model.
+      // Remote documents still fail strict validation before any merge or write.
+      return sanitizeTopic({ ...raw, modelOverride: { providerId: '', model: '' } })
+    }),
     messages: sanitizeArrayLenient(input.messages, sanitizeMessage),
   }
 }

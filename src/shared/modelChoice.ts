@@ -56,6 +56,9 @@ export function resolveEffectiveModel(
       : null
 
   const override = cleanChoice(topic?.modelOverride)
+  if (topic?.modelOverride !== undefined && !override) {
+    return { choice: null, source: 'topic', isOverride: true, provider: undefined, defaultChoice, defaultProvider, hasAnyModels, ready: false }
+  }
   if (override) {
     const provider = liveProviders.find((p) => p.id === override.providerId)
     return {

@@ -315,7 +315,8 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   const handleForkTopic = (m: Message) => {
     if (state.busy) return
     setLocalError(null)
-    engine.forkTopic(m.id)
+    const fork = engine.forkTopic(m.id)
+    if (fork?.draft !== undefined) drafts.current.set(fork.topicId, fork.draft)
   }
 
   const openAssistantEditor = useCallback((assistantId: string) => {
@@ -692,11 +693,11 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   const retryMessageChoice = useMemo<ModelChoice | null>(() => {
     if (!retryPicker) return null
     const m = retryPicker.message
-    const pid = m.providerId || effectiveModel.choice?.providerId || assistant?.providerId || ''
+    const pid = m.providerId
     const model = m.model?.trim() || ''
     if (!pid || !model) return null
     return { providerId: pid, model }
-  }, [retryPicker, effectiveModel.choice?.providerId, assistant?.providerId])
+  }, [retryPicker])
 
   return (
     <div ref={root} className={'opus' + (theme === 'dark' ? ' is-dark' : '')} data-theme={theme}>

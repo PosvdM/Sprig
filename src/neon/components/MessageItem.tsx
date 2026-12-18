@@ -152,11 +152,11 @@ export function MessageItem({
   }
 
   const messageChoice = useMemo<ModelChoice | null>(() => {
-    const pid = message.providerId || effectiveModelChoice?.providerId || ''
+    const pid = message.providerId
     const model = message.model?.trim() || ''
     if (!pid || !model) return null
     return { providerId: pid, model }
-  }, [message, effectiveModelChoice?.providerId])
+  }, [message])
 
   const moreMenuItems = useMemo<ActionMenuItem[]>(() => {
     const items: ActionMenuItem[] = []

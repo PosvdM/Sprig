@@ -412,7 +412,11 @@ export default function NeonView({
   function handleForkTopic(messageId: string) {
     if (state.busy) return
     setLocalError(null)
-    engine.forkTopic(messageId)
+    const fork = engine.forkTopic(messageId)
+    if (fork?.draft !== undefined) {
+      const { topicId, draft } = fork
+      setDrafts(prev => ({ ...prev, [`topic:${topicId}`]: draft }))
+    }
   }
 
   const rawVisibleError =

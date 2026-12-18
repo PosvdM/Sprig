@@ -344,6 +344,16 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
         neonTopicsBefore,
       )
 
+      // 从提问分支时，提问留在新话题输入框，用户确认后再发送。
+      for (const ui of ['neon', 'opus']) {
+        if (ui === 'opus') await switchUiAndTheme(page, { currentUi: 'neon', targetUi: 'opus' })
+        const question = page.locator(ui === 'opus' ? 'article.op-msg.is-user' : 'article.sn-msg-user').last()
+        await question.locator('button[aria-label="更多操作"]').click()
+        await page.getByRole('menuitem', { name: '复制至新话题' }).click()
+        const input = page.locator(ui === 'opus' ? 'form.op-compose textarea' : 'textarea.sn-composer-input')
+        assert.equal(await input.inputValue(), ui === 'opus' ? '写一句春天的句子' : '来一段涩涩描写')
+      }
+
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       await context.close()

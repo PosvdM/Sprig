@@ -364,6 +364,15 @@ describe('Gemini mode assistant setting', () => {
     expect(path(ctx)[1].trace!.filter((s) => s.role === 'tool').map((s) => s.content)).toEqual([JSON.stringify({ request: 'a' }), JSON.stringify({ saved: true, characters: 2 })])
   })
 
+  it('keeps the document intact when editing a reply with reused tool IDs', async () => {
+    const ctx = await setup()
+    toGemini(ctx, SETTING)
+    ctx.replies.push(() => tool('read_document', {}, 'same'), () => tool('write_document', { text: '正文' }, 'same'), () => text('OK'))
+    await ctx.engine.send('a')
+    await ctx.engine.edit(path(ctx)[1].id, '新正文')
+    expect(path(ctx)[1].trace!.filter(s => s.role === 'tool').map(s => s.content)).toEqual([JSON.stringify({ request: 'a' }), JSON.stringify({ saved: true, characters: 3 })])
+  })
+
   it('orders the document prefix, the setting and the rendered input, skips blank parts and keeps the prefix out of the template', async () => {
     const ctx = await setup()
     const PREFIX = '以下为共用前置说明，含 {{input}} 字样。'
@@ -430,6 +439,18 @@ describe('Gemini mode assistant setting', () => {
 })
 
 describe('forkTopic', () => {
+  it('puts the selected question in a draft and sends it once after the copied context', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('r1'), () => text('r2'), () => text('r3'))
+    await ctx.engine.send('q1')
+    await ctx.engine.send('q2')
+    const fork = ctx.engine.forkTopic(path(ctx)[2].id)
+    expect(fork).toEqual({ topicId: topicOf(ctx).id, draft: 'q2' })
+    expect(path(ctx).map(m => m.text)).toEqual(['q1', 'r1'])
+    expect(ctx.calls).toHaveLength(2)
+    await ctx.engine.send(fork!.draft!)
+    expect(ctx.calls[2].body.messages.slice(-3).map((m: any) => m.content)).toEqual(['q1', 'r1', 'q2'])
+  })
   it('copies the current path into a new selected topic and leaves the source tree unchanged', async () => {
     const ctx = await setup()
     ctx.engine.setTopicModel({ providerId: B, model: 'mb' })
@@ -560,7 +581,9 @@ describe('sync of model fields', () => {
     const badTopic = lib()
     ;(badTopic.topics[0] as any).modelOverride = { providerId: 'p' }
     expect(() => parseRemoteLibraryDocument(serializeLibraryDocument(badTopic))).toThrow(/topics\[0\]/)
-    expect(sanitizeLibraryLenient(badTopic).topics).toEqual([])
+    const recovered = sanitizeLibraryLenient(badTopic)
+    expect(recovered.topics[0].modelOverride).toEqual({ providerId: '', model: '' })
+    expect(recovered.messages[0].topicId).toBe(recovered.topics[0].id)
     const badMessage = lib()
     ;(badMessage.messages[0] as any).providerId = 3
     expect(() => parseRemoteLibraryDocument(serializeLibraryDocument(badMessage))).toThrow(/messages\[0\]/)

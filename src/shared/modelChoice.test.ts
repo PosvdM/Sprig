@@ -39,6 +39,11 @@ describe('resolveEffectiveModel', () => {
     expect(res.hasAnyModels).toBe(true)
   })
 
+  it('keeps a blank override visible for reset without selecting the default', () => {
+    const topic = { ...baseTopic, modelOverride: { providerId: 'p2', model: ' ' } }
+    expect(resolveEffectiveModel(assistantWithDefault, topic, providers)).toMatchObject({ choice: null, isOverride: true, ready: false })
+  })
+
   it('prefers topic modelOverride across providers over assistant default', () => {
     const overridden: Topic = { ...baseTopic, modelOverride: { providerId: 'p2', model: 'claude-3.7' } }
     const res = resolveEffectiveModel(assistantWithDefault, overridden, providers)
