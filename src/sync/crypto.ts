@@ -1,4 +1,4 @@
-import { decodeBase64Bytes, encodeBase64Bytes, validateSafeOrigin } from './dav'
+import { decodeBase64Bytes, encodeBase64Bytes } from './dav'
 
 export const SECRETS_DOCUMENT_VERSION = 1
 export const PBKDF2_ITERATIONS = 600_000
@@ -169,6 +169,22 @@ export async function encryptSecretsPayload(
   }
 }
 
+/**
+ * 条目的 origin 必须是规范的 HTTP(S) origin。这里不套用白名单：白名单外的条目原样保留在密文中，
+ * 同步时只和地址通过白名单的服务商匹配，因此不会导入，也不会因为白名单收紧而把整个文件当作损坏。
+ */
+function isCanonicalOrigin(raw: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+  if (parsed.username !== '' || parsed.password !== '') return false
+  return parsed.origin === raw
+}
+
 function validateSecretEntry(raw: unknown): SecretEntry | null {
   if (!isPlainRecord(raw)) return null
   if (
@@ -183,13 +199,12 @@ function validateSecretEntry(raw: unknown): SecretEntry | null {
   ) {
     return null
   }
-  const normalizedOrigin = validateSafeOrigin(raw.origin)
-  if (!normalizedOrigin || normalizedOrigin !== raw.origin) {
+  if (!isCanonicalOrigin(raw.origin)) {
     return null
   }
   return {
     providerId: raw.providerId,
-    origin: normalizedOrigin,
+    origin: raw.origin,
     apiKey: raw.apiKey,
     updated: raw.updated,
   }

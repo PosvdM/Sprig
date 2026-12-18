@@ -20,6 +20,7 @@ import {
   SecretsFormatError,
   syncDav,
 } from './index'
+import { decryptSecretsEnvelope } from './crypto'
 
 function makeProvider(overrides: Partial<Provider> = {}): Provider {
   return {
@@ -891,13 +892,22 @@ describe('syncDav encrypted API key sync, passphrase handling, and origin bindin
     expect((await getKeySyncStatus(devB.platform)).state).toBe('wrong_passphrase')
     expect(server.files.get('/sprig/secrets.v1.json')?.etag).toBe('"tamper-aad"')
 
-    // Downgrade iterations below minimum bound -> rejected immediately with SecretsFormatError
+    // Downgrade iterations below minimum bound -> envelope rejected with SecretsFormatError;
+    // syncDav records the key failure, keeps the ciphertext, and still returns the plaintext library.
     const downgrade = { ...env, kdf: { ...env.kdf, iterations: 10 } }
-    server.files.set('/sprig/secrets.v1.json', { etag: '"downgrade"', body: JSON.stringify(downgrade) })
-    await expect(
-      syncDav(devB.platform, { ...DEFAULT_DAV, passphrase: 'aad-passphrase' }, makeLibrary()),
-    ).rejects.toThrow(SecretsFormatError)
-    expect(server.files.get('/sprig/secrets.v1.json')?.etag).toBe('"downgrade"')
+    const downgradeBody = JSON.stringify(downgrade)
+    await expect(decryptSecretsEnvelope(downgradeBody, 'aad-passphrase')).rejects.toThrow(SecretsFormatError)
+    server.files.set('/sprig/secrets.v1.json', { etag: '"downgrade"', body: downgradeBody })
+    const mergedDowngrade = await syncDav(
+      devB.platform,
+      { ...DEFAULT_DAV, passphrase: 'aad-passphrase' },
+      makeLibrary({ topics: [makeTopic({ id: 't_downgrade' })] }),
+    )
+    expect(mergedDowngrade.providers.map((p) => p.id)).toEqual(['p1'])
+    expect(mergedDowngrade.topics.map((t) => t.id)).toEqual(['t_downgrade'])
+    expect(server.files.get('/sprig/secrets.v1.json')).toEqual({ etag: '"downgrade"', body: downgradeBody })
+    expect(devB.secrets.get('api:p1')).toBeUndefined()
+    expect((await getKeySyncStatus(devB.platform)).state).toBe('error')
   })
 
   it('retries 412 conflict on secrets.v1.json without losing concurrent keys', async () => {
@@ -1058,14 +1068,19 @@ describe('syncDav security, error handling, and remote validation', () => {
       etag: '"v-ok"',
       body: JSON.stringify({ version: 1, library: makeLibrary() }),
     })
-    server.files.set('/sprig/secrets.v1.json', {
-      etag: '"s-bad"',
-      body: JSON.stringify({ version: 99 }),
-    })
-    await expect(
-      syncDav(platform, { ...DEFAULT_DAV, passphrase: 'vault-pass' }, makeLibrary()),
-    ).rejects.toThrow(SecretsFormatError)
-    expect(server.files.get('/sprig/secrets.v1.json')?.etag).toBe('"s-bad"')
+    const badSecretsBody = JSON.stringify({ version: 99 })
+    server.files.set('/sprig/secrets.v1.json', { etag: '"s-bad"', body: badSecretsBody })
+    await expect(decryptSecretsEnvelope(badSecretsBody, 'vault-pass')).rejects.toThrow(SecretsFormatError)
+    // The corrupted secrets file is kept as is; the plaintext library still syncs and the key status reports the failure.
+    const mergedWithBadSecrets = await syncDav(
+      platform,
+      { ...DEFAULT_DAV, passphrase: 'vault-pass' },
+      makeLibrary({ messages: [makeMessage({ id: 'm_with_bad_secrets' })] }),
+    )
+    expect(mergedWithBadSecrets.messages.map((m) => m.id)).toEqual(['m_with_bad_secrets'])
+    expect(server.files.get('/sprig/library.v1.json')?.body).toContain('m_with_bad_secrets')
+    expect(server.files.get('/sprig/secrets.v1.json')).toEqual({ etag: '"s-bad"', body: badSecretsBody })
+    expect((await getKeySyncStatus(platform)).state).toBe('error')
   })
 })
 

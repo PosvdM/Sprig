@@ -9,6 +9,7 @@ import { SyncController } from '../app/sync'
 import { createEngine } from '../engine'
 import { createBrowserPlatform } from '../platform/browser'
 import { guardedFetch } from '../platform/net'
+import { davGet, resolveDavConfig } from './dav'
 import { DavError, getKeySyncStatus, syncDav } from './index'
 
 function createIsolatedStorage(): Storage {
@@ -810,6 +811,7 @@ describe('Two-client loopback HTTP WebDAV integration (syncDav + createEngine + 
     expect(await davServer.readDiskFile(space, 'secrets.v1.json')).toBeNull()
 
     // 4) On retry, library PUT is skipped because disk already matches, then inject drop on secrets PUT.
+    //    The key stage failure is recorded in the key status; the merged plaintext library is still returned.
     injected = false
     davServer.requests.length = 0
     davServer.setInterceptor((req) => {
@@ -820,10 +822,20 @@ describe('Two-client loopback HTTP WebDAV integration (syncDav + createEngine + 
       }
       return false
     })
-    await expect(syncClient(clientA, dav)).rejects.toThrow(DavError)
+    const mergedAfterSecretsDrop = await syncClient(clientA, dav)
+    expect(mergedAfterSecretsDrop.messages.some((m) => m.text === '回复：断网前的一条消息')).toBe(true)
+    expect(await davServer.readDiskFile(space, 'library.v1.json')).toContain('回复：断网前的一条消息')
     expect(
       davServer.requests.filter((r) => r.method === 'PUT' && r.path === `/${space}/library.v1.json`),
     ).toHaveLength(0)
+    expect(
+      davServer.requests.filter((r) => r.method === 'PUT' && r.path === `/${space}/secrets.v1.json`),
+    ).toHaveLength(1)
+    expect(await davServer.readDiskFile(space, 'secrets.v1.json')).toBeNull()
+    const dropStatus = await getKeySyncStatus(clientA.platform)
+    expect(dropStatus.state).toBe('error')
+    expect(dropStatus.message).not.toContain(DAV_PASS)
+    expect(dropStatus.message).not.toContain(VAULT_PASS)
 
     // 5) Final retry after network recovers succeeds cleanly and client B receives both plaintext and encrypted key.
     davServer.setInterceptor(null)
@@ -1342,6 +1354,7 @@ describe('Two-client loopback HTTP WebDAV integration (syncDav + createEngine + 
     expect(trapServer.hits).toHaveLength(0)
 
     // 3) Redirect on GET/PUT secrets.v1.json (302 / 308) after library.v1.json succeeds.
+    //    The redirect is blocked at the DAV layer; syncDav records the key failure and still returns the plaintext result.
     const spaceSec = 'redirect-secrets'
     davServer.setInterceptor((req, res) => {
       if (req.url === `/${spaceSec}/secrets.v1.json`) {
@@ -1352,11 +1365,25 @@ describe('Two-client loopback HTTP WebDAV integration (syncDav + createEngine + 
       }
       return false
     })
-    await expect(
-      syncDav(client.platform, davConfigFor(spaceSec, VAULT_PASS), pickLibrary(snapshot)),
-    ).rejects.toThrow(DavError)
+    const resolvedSec = resolveDavConfig(davConfigFor(spaceSec, VAULT_PASS))
+    let secRedirectErr: unknown
+    try {
+      await davGet(client.platform, resolvedSec.secretsUrl, resolvedSec.authHeader)
+    } catch (e) {
+      secRedirectErr = e
+    }
+    expect(secRedirectErr).toBeInstanceOf(DavError)
+    expect((secRedirectErr as DavError).message).not.toContain(trapServer.origin)
+
+    const mergedSec = await syncDav(client.platform, davConfigFor(spaceSec, VAULT_PASS), pickLibrary(snapshot))
+    expect(mergedSec.providers.map((p) => p.id)).toContain('p_redir')
+    expect(await davServer.readDiskFile(spaceSec, 'library.v1.json')).toContain('p_redir')
+    expect(await davServer.readDiskFile(spaceSec, 'secrets.v1.json')).toBeNull()
     expect(trapServer.hits).toHaveLength(0)
-    expect((await getKeySyncStatus(client.platform)).state).toBe('error')
+    const secRedirectStatus = await getKeySyncStatus(client.platform)
+    expect(secRedirectStatus.state).toBe('error')
+    expect(secRedirectStatus.message).not.toContain(trapServer.origin)
+    expect(secRedirectStatus.message).not.toContain(DAV_PASS)
 
     // 4) Platform wrapper simulating Tauri maxRedirections:0 (returning 302 into guardedFetch/safeFetch) yields REDIRECT_BLOCKED.
     const tauriLikePlatform: Platform = {

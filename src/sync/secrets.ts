@@ -1,4 +1,5 @@
-import type { Library, Platform, Provider } from '../contracts'
+import type { Library, Platform } from '../contracts'
+import { withKeyAccess } from '../keyAccess'
 import {
   computeSecretDigest,
   decryptSecretsEnvelope,
@@ -9,13 +10,27 @@ import {
   WrongPassphraseError,
   type SecretEntry,
 } from './crypto'
-import { DavError, davGet, davPut, validateSafeOrigin } from './dav'
+import { davGet, davPut, encodeBase64Bytes, validateSafeOrigin } from './dav'
 
 export const KEY_SYNC_STATUS_KEY = 'sync:keyStatus'
 const KEY_SYNC_META_KEY = 'sync:keyMeta'
+const KEY_SYNC_META_VERSION = 2
 const MAX_CONFLICT_RETRIES = 4
 
-export type KeySyncState = 'idle' | 'skipped' | 'ok' | 'wrong_passphrase' | 'error'
+/**
+ * 上次 API Key 同步的结果。
+ * `conflict`：至少一个服务商的本机 Key 与云端 Key 不同，且无法判断哪一方是新的；双方都保留未动。
+ */
+export type KeySyncState = 'idle' | 'skipped' | 'ok' | 'conflict' | 'wrong_passphrase' | 'error'
+
+const KEY_SYNC_STATES: readonly KeySyncState[] = [
+  'idle',
+  'skipped',
+  'ok',
+  'conflict',
+  'wrong_passphrase',
+  'error',
+]
 
 export interface KeySyncStatus {
   state: KeySyncState
@@ -24,14 +39,38 @@ export interface KeySyncStatus {
   importedCount?: number
   uploadedCount?: number
   skippedOriginMismatch?: string[]
+  /** 本机 Key 与云端 Key 冲突、双方都保留的服务商 ID，按字典序排列。 */
+  conflicts?: string[]
 }
 
+/**
+ * 同步基线：本设备上次与某个 WebDAV 目标确认一致的 Key 摘要。
+ * 只存加盐摘要，不存 Key 本身。
+ */
 interface StoredKeyMeta {
   providerId: string
   origin: string
   salt: string
   hash: string
   updated: number
+}
+
+/** 本机某个服务商的 Key 槽位：`api:<id>` 和 `origin:<id>` 的原始值。 */
+interface LocalSlot {
+  key: string | null
+  rawOrigin: string | null
+}
+
+/**
+ * 对一个服务商的处理结果。`entry` 是同步后双方一致的条目，`expected` 是规划时读到的本机槽位。
+ * - `upload`：上传本机 Key；
+ * - `synced`：双方已经一致；
+ * - `import`：把远端 Key 写入本机并绑定 origin。
+ */
+interface PlannedAction {
+  kind: 'upload' | 'synced' | 'import'
+  entry: SecretEntry
+  expected: LocalSlot
 }
 
 function secretKeyName(providerId: string): string {
@@ -79,91 +118,137 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback
+}
+
 async function writeKeySyncStatus(platform: Platform, status: KeySyncStatus): Promise<void> {
   await platform.set(KEY_SYNC_STATUS_KEY, JSON.stringify(status))
 }
 
-export async function getKeySyncStatus(platform: Platform): Promise<KeySyncStatus> {
-  const raw = await platform.get(KEY_SYNC_STATUS_KEY)
-  if (!raw) {
-    return { state: 'idle', updated: 0, message: '' }
-  }
+/** 记录失败状态；记录本身失败时忽略，避免影响普通数据同步的结果。 */
+async function reportKeyError(platform: Platform, message: string): Promise<void> {
   try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!isPlainRecord(parsed)) {
-      return { state: 'idle', updated: 0, message: '' }
-    }
-    const state = parsed.state
-    if (
-      state !== 'idle' &&
-      state !== 'skipped' &&
-      state !== 'ok' &&
-      state !== 'wrong_passphrase' &&
-      state !== 'error'
-    ) {
-      return { state: 'idle', updated: 0, message: '' }
-    }
-    const status: KeySyncStatus = {
-      state,
-      updated: typeof parsed.updated === 'number' && Number.isFinite(parsed.updated) ? parsed.updated : 0,
-      message: typeof parsed.message === 'string' ? parsed.message : '',
-    }
-    if (typeof parsed.importedCount === 'number' && Number.isFinite(parsed.importedCount)) {
-      status.importedCount = parsed.importedCount
-    }
-    if (typeof parsed.uploadedCount === 'number' && Number.isFinite(parsed.uploadedCount)) {
-      status.uploadedCount = parsed.uploadedCount
-    }
-    if (
-      Array.isArray(parsed.skippedOriginMismatch) &&
-      parsed.skippedOriginMismatch.every((id) => typeof id === 'string')
-    ) {
-      status.skippedOriginMismatch = [...parsed.skippedOriginMismatch]
-    }
-    return status
+    await writeKeySyncStatus(platform, { state: 'error', updated: Date.now(), message })
   } catch {
-    return { state: 'idle', updated: 0, message: '' }
+    // The status is informational only.
   }
 }
 
-async function readKeyMeta(platform: Platform): Promise<Map<string, StoredKeyMeta>> {
-  const map = new Map<string, StoredKeyMeta>()
-  const raw = await platform.get(KEY_SYNC_META_KEY)
-  if (!raw) return map
+function idleStatus(): KeySyncStatus {
+  return { state: 'idle', updated: 0, message: '' }
+}
+
+function parseIdList(value: unknown): string[] | null {
+  if (!Array.isArray(value) || !value.every((id) => typeof id === 'string')) return null
+  return [...(value as string[])]
+}
+
+export function parseKeySyncStatus(raw: string | null): KeySyncStatus {
+  if (!raw) return idleStatus()
+  let parsed: unknown
   try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return map
-    for (const item of parsed) {
-      if (
-        isPlainRecord(item) &&
-        typeof item.providerId === 'string' &&
-        item.providerId.length > 0 &&
-        typeof item.origin === 'string' &&
-        typeof item.salt === 'string' &&
-        typeof item.hash === 'string' &&
-        typeof item.updated === 'number' &&
-        Number.isFinite(item.updated)
-      ) {
-        map.set(item.providerId, {
-          providerId: item.providerId,
-          origin: item.origin,
-          salt: item.salt,
-          hash: item.hash,
-          updated: item.updated,
-        })
-      }
-    }
+    parsed = JSON.parse(raw)
   } catch {
-    return map
+    return idleStatus()
+  }
+  if (!isPlainRecord(parsed)) return idleStatus()
+  const state = parsed.state
+  if (typeof state !== 'string' || !(KEY_SYNC_STATES as readonly string[]).includes(state)) {
+    return idleStatus()
+  }
+  const status: KeySyncStatus = {
+    state: state as KeySyncState,
+    updated: typeof parsed.updated === 'number' && Number.isFinite(parsed.updated) ? parsed.updated : 0,
+    message: typeof parsed.message === 'string' ? parsed.message : '',
+  }
+  if (typeof parsed.importedCount === 'number' && Number.isFinite(parsed.importedCount)) {
+    status.importedCount = parsed.importedCount
+  }
+  if (typeof parsed.uploadedCount === 'number' && Number.isFinite(parsed.uploadedCount)) {
+    status.uploadedCount = parsed.uploadedCount
+  }
+  const skipped = parseIdList(parsed.skippedOriginMismatch)
+  if (skipped) status.skippedOriginMismatch = skipped
+  const conflicts = parseIdList(parsed.conflicts)
+  if (conflicts) status.conflicts = conflicts
+  return status
+}
+
+export async function getKeySyncStatus(platform: Platform): Promise<KeySyncStatus> {
+  return parseKeySyncStatus(await platform.get(KEY_SYNC_STATUS_KEY))
+}
+
+function parseMetaList(value: unknown): Map<string, StoredKeyMeta> {
+  const map = new Map<string, StoredKeyMeta>()
+  if (!Array.isArray(value)) return map
+  for (const item of value) {
+    if (
+      isPlainRecord(item) &&
+      typeof item.providerId === 'string' &&
+      item.providerId.length > 0 &&
+      typeof item.origin === 'string' &&
+      typeof item.salt === 'string' &&
+      typeof item.hash === 'string' &&
+      typeof item.updated === 'number' &&
+      Number.isFinite(item.updated)
+    ) {
+      map.set(item.providerId, {
+        providerId: item.providerId,
+        origin: item.origin,
+        salt: item.salt,
+        hash: item.hash,
+        updated: item.updated,
+      })
+    }
   }
   return map
 }
 
-async function writeKeyMeta(platform: Platform, map: Map<string, StoredKeyMeta>): Promise<void> {
-  const list = Array.from(map.values()).sort((a, b) =>
-    a.providerId < b.providerId ? -1 : a.providerId > b.providerId ? 1 : 0,
-  )
-  await platform.set(KEY_SYNC_META_KEY, JSON.stringify(list))
+/**
+ * 读取全部基线，按 WebDAV 目标分组。
+ * 没有目标标识的数组格式无法确定属于哪个 WebDAV 目标，按没有基线处理。
+ */
+async function readAllKeyMeta(platform: Platform): Promise<Map<string, Map<string, StoredKeyMeta>>> {
+  const scopes = new Map<string, Map<string, StoredKeyMeta>>()
+  const raw = await platform.get(KEY_SYNC_META_KEY)
+  if (!raw) return scopes
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return scopes
+  }
+  if (!isPlainRecord(parsed) || parsed.version !== KEY_SYNC_META_VERSION || !isPlainRecord(parsed.scopes)) {
+    return scopes
+  }
+  for (const [scope, list] of Object.entries(parsed.scopes)) {
+    scopes.set(scope, parseMetaList(list))
+  }
+  return scopes
+}
+
+async function writeAllKeyMeta(
+  platform: Platform,
+  scopes: Map<string, Map<string, StoredKeyMeta>>,
+): Promise<void> {
+  const out: Record<string, StoredKeyMeta[]> = {}
+  for (const [scope, map] of scopes) {
+    out[scope] = Array.from(map.values()).sort((a, b) =>
+      a.providerId < b.providerId ? -1 : a.providerId > b.providerId ? 1 : 0,
+    )
+  }
+  await platform.set(KEY_SYNC_META_KEY, JSON.stringify({ version: KEY_SYNC_META_VERSION, scopes: out }))
+}
+
+/**
+ * WebDAV 目标标识：密钥文件地址和用户名的 SHA-256 摘要。
+ * 基线按目标隔离，换到另一个 WebDAV 目录或账号时不沿用原目标的基线。
+ */
+export async function computeKeyScope(secretsUrl: string, username: string): Promise<string> {
+  const data = new TextEncoder().encode(`sprig-key-scope\0${secretsUrl}\0${username}`)
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data)
+  return encodeBase64Bytes(new Uint8Array(digest))
 }
 
 async function matchesMeta(
@@ -177,72 +262,128 @@ async function matchesMeta(
   return digest === meta.hash
 }
 
-function buildActiveProviderMap(library: Library): Map<string, { provider: Provider; origin: string }> {
-  const active = new Map<string, { provider: Provider; origin: string }>()
-  for (const provider of library.providers) {
-    if (provider.deleted === true) continue
-    const origin = validateSafeOrigin(provider.baseUrl)
-    if (!origin) continue
-    active.set(provider.id, { provider, origin })
+async function buildMeta(entry: SecretEntry): Promise<StoredKeyMeta> {
+  const salt = randomSaltBase64()
+  return {
+    providerId: entry.providerId,
+    origin: entry.origin,
+    salt,
+    hash: await computeSecretDigest(salt, entry.providerId, entry.origin, entry.apiKey),
+    updated: entry.updated,
   }
-  return active
 }
 
+function sameSlot(a: LocalSlot, b: LocalSlot): boolean {
+  return a.key === b.key && a.rawOrigin === b.rawOrigin
+}
+
+async function readSlot(platform: Platform, providerId: string): Promise<LocalSlot> {
+  const key = await platform.getSecret(secretKeyName(providerId))
+  const rawOrigin = await platform.get(originKeyName(providerId))
+  return { key: key && key.length > 0 ? key : null, rawOrigin }
+}
+
+/**
+ * 写入导入的 Key。原绑定的 origin 与目标不同时先解除绑定，再写 Key，最后绑定目标 origin；
+ * 中途失败时本机 Key 不会绑定到不属于它的 origin。
+ */
+async function writeImportedKey(platform: Platform, current: LocalSlot, entry: SecretEntry): Promise<void> {
+  if (current.rawOrigin !== entry.origin) {
+    await platform.set(originKeyName(entry.providerId), '')
+  }
+  await platform.setSecret(secretKeyName(entry.providerId), entry.apiKey)
+  if (current.rawOrigin !== entry.origin) {
+    await platform.set(originKeyName(entry.providerId), entry.origin)
+  }
+}
+
+interface LocalSnapshot {
+  slots: Map<string, LocalSlot>
+  meta: Map<string, StoredKeyMeta>
+}
+
+/**
+ * 加密同步 API Key。普通数据已经同步完成，这里的任何失败只记录到 `sync:keyStatus`，不抛出。
+ *
+ * 判断以本设备与同一 WebDAV 目标上次确认一致的基线为准，不比较时间戳：
+ * - 只有一方相对基线有变化时，采用变化的一方；
+ * - 双方都有变化，或没有基线而双方不同，记为冲突，本机和云端都不改动。
+ */
 export async function syncSecrets(
   platform: Platform,
   secretsUrl: string,
   authHeader: string,
   passphrase: string | null,
   mergedLibrary: Library,
-): Promise<void> {
+  scope: string,
+): Promise<KeySyncStatus> {
   if (!passphrase) {
-    await writeKeySyncStatus(platform, {
+    const status: KeySyncStatus = {
       state: 'skipped',
       updated: Date.now(),
       message: '未配置同步口令，已跳过 API Key 加密同步',
-    })
-    return
+    }
+    try {
+      await writeKeySyncStatus(platform, status)
+    } catch {
+      // The status is informational only.
+    }
+    return status
+  }
+  try {
+    return await runSecretsSync(platform, secretsUrl, authHeader, passphrase, mergedLibrary, scope)
+  } catch (err) {
+    const message = errorMessage(err, 'API Key 同步失败')
+    await reportKeyError(platform, message)
+    return { state: 'error', updated: Date.now(), message }
+  }
+}
+
+async function runSecretsSync(
+  platform: Platform,
+  secretsUrl: string,
+  authHeader: string,
+  passphrase: string,
+  mergedLibrary: Library,
+  scope: string,
+): Promise<KeySyncStatus> {
+  const liveProviders = mergedLibrary.providers.filter((p) => p.deleted !== true)
+  const activeOrigins = new Map<string, string>()
+  for (const provider of liveProviders) {
+    const origin = validateSafeOrigin(provider.baseUrl)
+    if (origin) activeOrigins.set(provider.id, origin)
   }
 
-  const activeProviders = buildActiveProviderMap(mergedLibrary)
-  const existingMeta = await readKeyMeta(platform)
-
   for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
-    let remoteRes
-    try {
-      remoteRes = await davGet(platform, secretsUrl, authHeader)
-    } catch (err) {
-      await writeKeySyncStatus(platform, {
-        state: 'error',
-        updated: Date.now(),
-        message: err instanceof Error ? err.message : '读取远端加密密钥文件失败',
-      })
-      throw err
-    }
+    // 1. 在锁内读取本机状态；网络请求期间不持锁。
+    const local: LocalSnapshot = await withKeyAccess(platform, async () => {
+      const slots = new Map<string, LocalSlot>()
+      for (const provider of liveProviders) {
+        slots.set(provider.id, await readSlot(platform, provider.id))
+      }
+      const meta = (await readAllKeyMeta(platform)).get(scope) ?? new Map<string, StoredKeyMeta>()
+      return { slots, meta }
+    })
 
+    // 2. 读取并解密远端文件。
+    const remoteRes = await davGet(platform, secretsUrl, authHeader)
     let remoteEntries: SecretEntry[] = []
     if (remoteRes.exists) {
       try {
-        const decrypted = await decryptSecretsEnvelope(remoteRes.body, passphrase)
-        remoteEntries = decrypted.entries
+        remoteEntries = (await decryptSecretsEnvelope(remoteRes.body, passphrase)).entries
       } catch (err) {
         if (err instanceof WrongPassphraseError) {
-          // Wrong passphrase must not throw, overwrite remote ciphertext, or modify local keys.
-          await writeKeySyncStatus(platform, {
+          // 口令错误时不覆盖远端密文，也不改动本机 Key。
+          const status: KeySyncStatus = {
             state: 'wrong_passphrase',
             updated: Date.now(),
             message: '同步口令错误，无法解密远端 API Key；已保留远端密文与本机 Key',
-          })
-          return
+          }
+          await writeKeySyncStatus(platform, status)
+          return status
         }
-        const message =
-          err instanceof SecretsFormatError ? err.message : '远端加密密钥文件校验失败'
-        await writeKeySyncStatus(platform, {
-          state: 'error',
-          updated: Date.now(),
-          message,
-        })
-        throw err
+        if (err instanceof SecretsFormatError) throw err
+        throw new SecretsFormatError('远端加密密钥文件校验失败')
       }
     }
 
@@ -251,9 +392,8 @@ export async function syncSecrets(
     for (const entry of remoteEntries) {
       const ck = compositeKey(entry.providerId, entry.origin)
       const prev = remoteByComposite.get(ck)
-      if (!prev || entry.updated > prev.updated) {
-        remoteByComposite.set(ck, entry)
-      }
+      // Duplicate composite entries are not produced by this client; keep one deterministically.
+      if (!prev || entry.updated > prev.updated) remoteByComposite.set(ck, entry)
       let origins = remoteOriginsByProvider.get(entry.providerId)
       if (!origins) {
         origins = new Set<string>()
@@ -262,197 +402,197 @@ export async function syncSecrets(
       origins.add(entry.origin)
     }
 
+    // 3. 逐个服务商规划。
     const mergedByComposite = new Map<string, SecretEntry>(remoteByComposite)
-    const pendingImports: Array<{ providerId: string; origin: string; apiKey: string; updated: number }> = []
-    const syncedEntriesForMeta: Array<{ providerId: string; origin: string; apiKey: string; updated: number }> = []
+    const actions: PlannedAction[] = []
+    const conflicts = new Set<string>()
     const skippedOriginMismatch = new Set<string>()
-    let uploadedCount = 0
 
-    // Track non-deleted providers with unsafe or invalid baseUrls that hold local or remote keys.
-    for (const provider of mergedLibrary.providers) {
-      if (provider.deleted === true || activeProviders.has(provider.id)) continue
-      const localKey = await platform.getSecret(secretKeyName(provider.id))
-      if ((localKey && localKey.length > 0) || remoteOriginsByProvider.has(provider.id)) {
-        skippedOriginMismatch.add(provider.id)
-      }
-    }
-
-    for (const [providerId, { provider, origin }] of activeProviders.entries()) {
-      const localKey = await platform.getSecret(secretKeyName(providerId))
-      const rawBoundOrigin = await platform.get(originKeyName(providerId))
-      const boundOrigin = rawBoundOrigin ? validateSafeOrigin(rawBoundOrigin) : null
-      const ck = compositeKey(providerId, origin)
-      const remoteEntry = remoteByComposite.get(ck)
-      const meta = existingMeta.get(providerId)
-
-      const remoteOrigins = remoteOriginsByProvider.get(providerId)
-      const hasOnlyOtherRemoteOrigins =
-        !remoteEntry &&
-        remoteOrigins !== undefined &&
-        Array.from(remoteOrigins).some((rOrigin) => rOrigin !== origin)
-      if (hasOnlyOtherRemoteOrigins) {
-        skippedOriginMismatch.add(providerId)
+    for (const provider of liveProviders) {
+      const providerId = provider.id
+      const slot = local.slots.get(providerId) ?? { key: null, rawOrigin: null }
+      const origin = activeOrigins.get(providerId)
+      if (!origin) {
+        // 地址不安全或无效的服务商：有 Key 时只记录跳过，不上传也不导入。
+        if (slot.key || remoteOriginsByProvider.has(providerId)) skippedOriginMismatch.add(providerId)
+        continue
       }
 
-      if (localKey && localKey.length > 0) {
-        if (boundOrigin !== origin) {
-          // If the local key was previously synced for the old origin (not hand-entered locally)
-          // and remote has a verified entry for the new origin, update cleanly.
-          if (
-            boundOrigin &&
-            remoteEntry &&
-            (await matchesMeta(meta, providerId, boundOrigin, localKey)) &&
-            remoteEntry.updated >= (meta?.updated ?? 0)
-          ) {
-            pendingImports.push({
-              providerId,
-              origin,
-              apiKey: remoteEntry.apiKey,
-              updated: remoteEntry.updated,
-            })
-            syncedEntriesForMeta.push({
-              providerId,
-              origin,
-              apiKey: remoteEntry.apiKey,
-              updated: remoteEntry.updated,
-            })
-          } else {
-            // Local key is bound to a different origin (or unbound); never upload or rebind it.
-            skippedOriginMismatch.add(providerId)
-          }
-          continue
+      const remoteEntry = remoteByComposite.get(compositeKey(providerId, origin))
+      const meta = local.meta.get(providerId)
+
+      if (!slot.key) {
+        // 本机没有 Key：只导入 providerId 与 origin 都严格匹配的远端条目。
+        if (remoteEntry) {
+          actions.push({ kind: 'import', entry: remoteEntry, expected: slot })
+        } else if (remoteOriginsByProvider.has(providerId)) {
+          // 远端只有该服务商其他 origin 的 Key，不导入。
+          skippedOriginMismatch.add(providerId)
         }
+        continue
+      }
 
-        // Local key exists and matches the provider's current validated origin.
-        if (!remoteEntry) {
-          const entry: SecretEntry = {
-            providerId,
-            origin,
-            apiKey: localKey,
-            updated: Math.max(Date.now(), provider.updated),
-          }
-          mergedByComposite.set(ck, entry)
-          syncedEntriesForMeta.push(entry)
-          uploadedCount += 1
-        } else if (remoteEntry.apiKey === localKey) {
-          syncedEntriesForMeta.push(remoteEntry)
+      const localKey = slot.key
+      let boundOrigin = slot.rawOrigin ? validateSafeOrigin(slot.rawOrigin) : null
+      if (!slot.rawOrigin && meta && (await matchesMeta(meta, providerId, meta.origin, localKey))) {
+        // 导入中途失败会留下没有绑定的 Key。Key 正是本目标上次同步的值时，按基线的 origin 继续处理。
+        boundOrigin = meta.origin
+      }
+
+      if (boundOrigin !== origin) {
+        if (remoteEntry && remoteEntry.apiKey === localKey) {
+          // 本机 Key 与远端该 origin 的条目相同，可以绑定到该 origin。
+          actions.push({ kind: 'import', entry: remoteEntry, expected: slot })
+        } else if (
+          remoteEntry &&
+          boundOrigin &&
+          (await matchesMeta(meta, providerId, boundOrigin, localKey))
+        ) {
+          // 本机 Key 是旧 origin 上同步过的值且未改动，服务商已迁移到新 origin：采用远端新 origin 的 Key。
+          actions.push({ kind: 'import', entry: remoteEntry, expected: slot })
         } else {
-          const localUnchanged = await matchesMeta(meta, providerId, origin, localKey)
-          if (localUnchanged && remoteEntry.updated > (meta?.updated ?? 0)) {
-            pendingImports.push({
-              providerId,
-              origin,
-              apiKey: remoteEntry.apiKey,
-              updated: remoteEntry.updated,
-            })
-            syncedEntriesForMeta.push(remoteEntry)
-          } else {
-            const entry: SecretEntry = {
-              providerId,
-              origin,
-              apiKey: localKey,
-              updated: Math.max(Date.now(), remoteEntry.updated + 1, provider.updated),
-            }
-            mergedByComposite.set(ck, entry)
-            syncedEntriesForMeta.push(entry)
-            uploadedCount += 1
-          }
+          // 本机 Key 绑定在别的 origin 或没有绑定：不上传，也不改绑。
+          skippedOriginMismatch.add(providerId)
         }
-      } else if (remoteEntry) {
-        // New device or empty local slot: import only because providerId + origin matched strictly.
-        pendingImports.push({
+        continue
+      }
+
+      if (!remoteEntry) {
+        const entry: SecretEntry = {
           providerId,
           origin,
-          apiKey: remoteEntry.apiKey,
-          updated: remoteEntry.updated,
-        })
-        syncedEntriesForMeta.push(remoteEntry)
+          apiKey: localKey,
+          updated: Math.max(Date.now(), provider.updated),
+        }
+        mergedByComposite.set(compositeKey(providerId, origin), entry)
+        actions.push({ kind: 'upload', entry, expected: slot })
+        continue
+      }
+
+      if (remoteEntry.apiKey === localKey) {
+        actions.push({ kind: 'synced', entry: remoteEntry, expected: slot })
+        continue
+      }
+
+      const hasBase = meta !== undefined && meta.origin === origin
+      const localChanged = !(await matchesMeta(meta, providerId, origin, localKey))
+      const remoteChanged = !(await matchesMeta(meta, providerId, origin, remoteEntry.apiKey))
+      if (hasBase && !localChanged && remoteChanged) {
+        actions.push({ kind: 'import', entry: remoteEntry, expected: slot })
+      } else if (hasBase && localChanged && !remoteChanged) {
+        const entry: SecretEntry = {
+          providerId,
+          origin,
+          apiKey: localKey,
+          updated: Math.max(Date.now(), remoteEntry.updated + 1, provider.updated),
+        }
+        mergedByComposite.set(compositeKey(providerId, origin), entry)
+        actions.push({ kind: 'upload', entry, expected: slot })
+      } else {
+        conflicts.add(providerId)
       }
     }
 
+    // 4. 需要时上传合并后的密文；412 时重新读取远端和本机状态再合并。
     const mergedEntries = sortEntries(Array.from(mergedByComposite.values()))
     const needsPut =
       mergedEntries.length > 0 && (!remoteRes.exists || !entriesEqual(remoteEntries, mergedEntries))
-
     if (needsPut) {
       const envelope = await encryptSecretsPayload(
-        {
-          version: SECRETS_DOCUMENT_VERSION,
-          entries: mergedEntries,
-        },
+        { version: SECRETS_DOCUMENT_VERSION, entries: mergedEntries },
         passphrase,
       )
-      let putResult
-      try {
-        putResult = await davPut(
-          platform,
-          secretsUrl,
-          authHeader,
-          JSON.stringify(envelope),
-          {
-            remoteExisted: remoteRes.exists,
-            etag: remoteRes.etag,
-            lastModified: remoteRes.lastModified,
-          },
-        )
-      } catch (err) {
-        await writeKeySyncStatus(platform, {
-          state: 'error',
-          updated: Date.now(),
-          message: err instanceof Error ? err.message : '上传远端加密密钥文件失败',
-        })
-        throw err
-      }
-
-      if (!putResult.ok) {
-        // 412 concurrent modification: retry loop to re-GET, re-decrypt, and re-merge.
-        continue
-      }
-    }
-
-    // Apply local imports only after remote write succeeded (or was unnecessary).
-    for (const item of pendingImports) {
-      await platform.set(originKeyName(item.providerId), item.origin)
-      await platform.setSecret(secretKeyName(item.providerId), item.apiKey)
-    }
-
-    const nextMeta = new Map<string, StoredKeyMeta>(existingMeta)
-    for (const synced of syncedEntriesForMeta) {
-      const salt = randomSaltBase64()
-      const hash = await computeSecretDigest(salt, synced.providerId, synced.origin, synced.apiKey)
-      nextMeta.set(synced.providerId, {
-        providerId: synced.providerId,
-        origin: synced.origin,
-        salt,
-        hash,
-        updated: synced.updated,
+      const putResult = await davPut(platform, secretsUrl, authHeader, JSON.stringify(envelope), {
+        remoteExisted: remoteRes.exists,
+        etag: remoteRes.etag,
+        lastModified: remoteRes.lastModified,
       })
+      if (!putResult.ok) continue
     }
-    await writeKeyMeta(platform, nextMeta)
+
+    // 5. 远端写入成功（或无需写入）后，在锁内应用到本机并更新基线。
+    const applied = await withKeyAccess(platform, () =>
+      applyActions(platform, scope, local.meta, actions),
+    )
 
     const mismatchList = Array.from(skippedOriginMismatch).sort()
+    const conflictList = Array.from(conflicts).sort()
+    let message: string
+    if (applied.error) {
+      message = applied.error
+    } else if (conflictList.length > 0) {
+      message = '部分 API Key 与云端不一致，已保留本机和云端的 Key'
+    } else if (mismatchList.length > 0) {
+      message = 'API Key 已同步；部分 Provider 地址与签发源不匹配，已跳过其 Key'
+    } else {
+      message = 'API Key 已加密同步'
+    }
     const status: KeySyncStatus = {
-      state: 'ok',
+      state: applied.error ? 'error' : conflictList.length > 0 ? 'conflict' : 'ok',
       updated: Date.now(),
-      message:
-        mismatchList.length > 0
-          ? 'API Key 已同步；部分 Provider 地址与签发源不匹配，已跳过其 Key'
-          : 'API Key 已加密同步',
-      importedCount: pendingImports.length,
-      uploadedCount,
+      message,
+      importedCount: applied.imported,
+      uploadedCount: actions.filter((a) => a.kind === 'upload').length,
     }
-    if (mismatchList.length > 0) {
-      status.skippedOriginMismatch = mismatchList
-    }
+    if (mismatchList.length > 0) status.skippedOriginMismatch = mismatchList
+    if (conflictList.length > 0) status.conflicts = conflictList
     await writeKeySyncStatus(platform, status)
-    return
+    return status
   }
 
-  const conflictErr = new DavError('CONFLICT', '加密密钥文件并发写入冲突过多，请稍后重试', 412)
-  await writeKeySyncStatus(platform, {
-    state: 'error',
-    updated: Date.now(),
-    message: conflictErr.message,
-  })
-  throw conflictErr
+  throw new Error('加密密钥文件并发写入冲突过多，请稍后重试')
+}
+
+/**
+ * 在锁内执行：导入前核对本机槽位仍是读取时的值，不一致时跳过该服务商，留到下次同步处理。
+ * 基线只在对应的本机写入完成后更新；中途失败时保留已完成部分的基线并返回错误。
+ */
+async function applyActions(
+  platform: Platform,
+  scope: string,
+  baseMeta: Map<string, StoredKeyMeta>,
+  actions: PlannedAction[],
+): Promise<{ imported: number; error?: string }> {
+  const allMeta = await readAllKeyMeta(platform)
+  const currentMeta = allMeta.get(scope) ?? new Map<string, StoredKeyMeta>()
+  const nextMeta = new Map(currentMeta)
+  let imported = 0
+  let error: string | undefined
+  let metaChanged = false
+
+  for (const action of actions) {
+    const providerId = action.entry.providerId
+    // 基线在本次同步期间被另一次同步改过时，不用本次的结果覆盖。
+    const before = baseMeta.get(providerId)
+    const now = currentMeta.get(providerId)
+    if (before?.hash !== now?.hash || before?.origin !== now?.origin) continue
+    try {
+      if (action.kind === 'import') {
+        const current = await readSlot(platform, providerId)
+        if (!sameSlot(current, action.expected)) continue
+        await writeImportedKey(platform, current, action.entry)
+        imported += 1
+      } else if (action.expected.rawOrigin !== action.entry.origin) {
+        // 本机 Key 就是该条目的值，但绑定丢失或写法不同：本机未改动时重新绑定。
+        const current = await readSlot(platform, providerId)
+        if (!sameSlot(current, action.expected)) continue
+        await platform.set(originKeyName(providerId), action.entry.origin)
+      }
+      nextMeta.set(providerId, await buildMeta(action.entry))
+      metaChanged = true
+    } catch (err) {
+      error = errorMessage(err, '写入本机 API Key 失败')
+      break
+    }
+  }
+
+  if (metaChanged) {
+    allMeta.set(scope, nextMeta)
+    try {
+      await writeAllKeyMeta(platform, allMeta)
+    } catch (err) {
+      error ??= errorMessage(err, '保存 API Key 同步记录失败')
+    }
+  }
+  return { imported, error }
 }

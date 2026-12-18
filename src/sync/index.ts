@@ -10,11 +10,12 @@ import {
   sanitizeLibraryLenient,
   serializeLibraryDocument,
 } from './schema'
-import { syncSecrets } from './secrets'
+import { computeKeyScope, syncSecrets } from './secrets'
 
 export { mergeLibraries } from './merge'
 export {
   getKeySyncStatus,
+  parseKeySyncStatus,
   KEY_SYNC_STATUS_KEY,
   type KeySyncState,
   type KeySyncStatus,
@@ -80,15 +81,21 @@ export async function syncDav(
     throw new DavError('CONFLICT', '普通数据同步并发冲突过多，请稍后重试', 412)
   }
 
-  // Sync optional encrypted API keys against the merged library.
-  // Empty or wrong passphrase must still succeed for plaintext library sync.
-  await syncSecrets(
-    platform,
-    resolved.secretsUrl,
-    resolved.authHeader,
-    resolved.passphrase,
-    mergedUploaded,
-  )
+  // API Key 同步的结果只记录在 sync:keyStatus。口令为空或错误、密钥文件损坏、网络或 HTTP 错误以及
+  // 412 重试耗尽时，已合并的普通数据照常返回，由调用方应用到本机。
+  try {
+    const scope = await computeKeyScope(resolved.secretsUrl, config.username)
+    await syncSecrets(
+      platform,
+      resolved.secretsUrl,
+      resolved.authHeader,
+      resolved.passphrase,
+      mergedUploaded,
+      scope,
+    )
+  } catch {
+    // syncSecrets records its own failures; nothing here may block the plaintext result.
+  }
 
   return restoreLocalActiveState(mergedUploaded, pendingMessages, activeTopicLeaves)
 }

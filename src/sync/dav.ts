@@ -3,8 +3,6 @@ import type { Dav, Platform } from '../contracts'
 export const LIBRARY_FILE_NAME = 'library.v1.json'
 export const SECRETS_FILE_NAME = 'secrets.v1.json'
 
-const IPV4_LOOPBACK_RE = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
-
 export class DavError extends Error {
   readonly code:
     | 'INVALID_CONFIG'
@@ -28,14 +26,13 @@ export class DavError extends Error {
   }
 }
 
+/**
+ * 允许使用 HTTP 的回环主机，与 `src/platform/net.ts` 的白名单一致。
+ * 平台层和 Tauri 权限只放行这两个主机，其他回环地址在这里同样拒绝。
+ */
 export function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase()
-  return (
-    lower === 'localhost' ||
-    lower === '::1' ||
-    lower === '[::1]' ||
-    IPV4_LOOPBACK_RE.test(lower)
-  )
+  return lower === 'localhost' || lower === '127.0.0.1'
 }
 
 /**
