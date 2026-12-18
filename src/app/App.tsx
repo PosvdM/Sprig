@@ -51,7 +51,7 @@ function Shell({ boot }: { boot: Boot }) {
   const status = useSyncExternalStore(sync.subscribe, sync.getStatus)
   const dark = useSyncExternalStore(subscribeDark, systemDark)
   const theme = resolveTheme(prefs.theme, dark)
-  const [tab, setTab] = useState<Tab | null>(null)
+  const [panel, setPanel] = useState<{ tab: Tab; editAssistantId?: string } | null>(null)
 
   useEffect(() => {
     const root = document.documentElement
@@ -60,11 +60,13 @@ function Shell({ boot }: { boot: Boot }) {
     root.style.colorScheme = theme
   }, [theme, prefs.ui])
 
-  const settings = useCallback((next?: Tab) => setTab(next ?? 'models'), [])
+  const settings = useCallback((tab: Tab = 'models', editAssistantId?: string) => {
+    setPanel({ tab, editAssistantId })
+  }, [])
   const runSync = useCallback(() => {
-    if (!sync.configured()) setTab('sync')
+    if (!sync.configured()) settings('sync')
     else void sync.sync(true)
-  }, [sync])
+  }, [sync, settings])
 
   const View = loadView(prefs.ui)
   // import.meta.env.DEV keeps the demo bar out of production builds.
@@ -85,7 +87,7 @@ function Shell({ boot }: { boot: Boot }) {
           <div className="sp-demo-frame">{view}</div>
         </>
       ) : view}
-      {tab && <Settings tab={tab} onTab={setTab} onClose={() => setTab(null)} state={state} engine={engine} sync={sync} status={status} prefs={prefs} demo={demo} />}
+      {panel && <Settings {...panel} onTab={settings} onClose={() => setPanel(null)} state={state} engine={engine} sync={sync} status={status} prefs={prefs} demo={demo} />}
     </>
   )
 }

@@ -22,6 +22,7 @@ const mismatchNote = (names: string[]) =>
 
 type Props = {
   tab: Tab
+  editAssistantId?: string
   onTab: (tab: Tab) => void
   onClose: () => void
   state: Snapshot
@@ -46,7 +47,7 @@ function message(error: unknown) {
   return error instanceof Error && error.message ? error.message : '操作失败'
 }
 
-export function Settings({ tab, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
+export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
@@ -68,7 +69,7 @@ export function Settings({ tab, onTab, onClose, state, engine, sync, status, pre
         <main className="sp-body">
           {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
           {tab === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
-          {tab === 'assistants' && <Assistants state={state} engine={engine} />}
+          {tab === 'assistants' && <Assistants state={state} engine={engine} initialId={editAssistantId ?? state.assistantId} />}
           {tab === 'presets' && <Presets state={state} engine={engine} />}
           {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
           {tab === 'appearance' && <Appearance prefs={prefs} />}
@@ -120,8 +121,8 @@ type Note = { kind: 'ok' | 'error'; text: string } | null
  * When the stored row changes (a save, fetched models or a sync), a draft without unsaved
  * edits follows it; a draft with unsaved edits is kept.
  */
-function useDraft<T extends { id: string }>(rows: T[]) {
-  const [selected, setSelected] = useState<string | null>(rows[0]?.id ?? null)
+function useDraft<T extends { id: string }>(rows: T[], initialId?: string) {
+  const [selected, setSelected] = useState<string | null>(() => rows.find(row => row.id === initialId)?.id ?? rows[0]?.id ?? null)
   const [fresh, setFresh] = useState<T | null>(null)
   const [draft, setDraft] = useState<T | null>(null)
   const [note, setNote] = useState<Note>(null)
@@ -427,11 +428,11 @@ function optionalNumber(value: string): number | undefined {
   return Number.isFinite(n) ? n : undefined
 }
 
-function Assistants({ state, engine }: { state: Snapshot; engine: Engine }) {
+function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Engine; initialId: string }) {
   const assistants = useMemo(() => live(state.assistants), [state.assistants])
   const providers = useMemo(() => live(state.providers), [state.providers])
   const presets = useMemo(() => live(state.presets), [state.presets])
-  const d = useDraft<Assistant>(assistants)
+  const d = useDraft<Assistant>(assistants, initialId)
   const listId = useId()
   const draft = d.draft
   const provider = providers.find(p => p.id === draft?.providerId)
