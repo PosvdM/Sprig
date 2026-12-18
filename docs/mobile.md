@@ -60,7 +60,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 需要在 Windows 上安装以下工具。它们都要接受 Android SDK 的许可协议，由开发者本人安装和同意：
 
-- Android Studio，或 Android SDK Command-line Tools。用 SDK Manager 安装 Platform（版本与 `tauri android init` 生成工程的 `compileSdk` 一致）、Platform-Tools、Build-Tools、NDK（Side by side，28 或更高，满足 16 KB 页大小要求）。
+- Android Studio，或 Android SDK Command-line Tools。用 SDK Manager 安装 Platform（版本与 `tauri android init` 生成工程的 `compileSdk` 一致；`compileSdk = 37` 对应 `Android SDK Platform 37.0`，包名 `platforms;android-37.0`）、Platform-Tools、Build-Tools、NDK（Side by side，28 或更高，满足 16 KB 页大小要求）。
 - JDK 17 或更高。Android Studio 自带的 `jbr` 可直接使用。
 - Rust 的 Android 目标：`rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`。只给真机出包时 `aarch64-linux-android` 就够了。
 

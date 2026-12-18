@@ -92,10 +92,17 @@ jobs:
           gradle_file=src-tauri/gen/android/app/build.gradle.kts
           compile_sdk=$(sed -n 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$gradle_file" | head -n 1)
           [[ -n "$compile_sdk" ]] || { echo "::error::compileSdk not found in $gradle_file"; exit 1; }
-          if [[ -d "$ANDROID_HOME/platforms/android-$compile_sdk" ]]; then
-            echo "Platform android-$compile_sdk is already installed"
+          # API 37 起 SDK Platform 的包名带次版本号，没有 platforms;android-37，
+          # AGP 把整数 compileSdk = 37 解析为 android-37.0。
+          if (( compile_sdk >= 37 )); then
+            platform="android-$compile_sdk.0"
           else
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-$compile_sdk"
+            platform="android-$compile_sdk"
+          fi
+          if [[ -d "$ANDROID_HOME/platforms/$platform" ]]; then
+            echo "Platform $platform is already installed"
+          else
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;$platform"
           fi
 
       - name: Build APK

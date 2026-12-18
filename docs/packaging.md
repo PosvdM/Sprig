@@ -4,15 +4,17 @@
 
 ## 验证状态
 
-这个流程没有在 GitHub 上运行过，也没有用它出过包。目前只做了本地检查：
+iOS 和 macOS 已在公开仓库的标准 runner 上用本流程出过包，Android 还没有成功出过包。
 
-| 检查 | 结果 |
+| 平台 | 结果 |
 | --- | --- |
-| actionlint 1.7.12，同时用 shellcheck 0.12.0 检查各步骤的脚本 | 无报错 |
-| 对每个 `run` 脚本执行 `bash -n`，以及 shellcheck `-S style` | 无报错 |
-| 用桩命令代替 Tauri CLI、Xcode、Android SDK、`codesign`、`hdiutil` 等工具，按步骤执行三个平台的脚本 | 正确产物通过核对，暂存目录只有产物和校验文件，校验文件可用 `sha256sum -c` 验证；缺少产物、文件名不符、多出文件、多出 ABI 或架构、已签名、设备族不含 iPad、签名不是 ad-hoc、NDK 低于 28 时，流程在对应步骤失败 |
+| `ios-ipa` | 2026-12-18 从提交 `6d3d476` 出包，用时约 6 分钟，全部步骤通过。环境为 `macos-15-arm64` 镜像 20261215.0602、Xcode 16.4、iPhoneOS 18.5 SDK、rustc 1.100.1；XcodeGen 和 `libimobiledevice` 未预装，由流程用 Homebrew 安装。下载的 IPA 与校验文件一致，`Info.plist` 中 `DTPlatformName` 为 `iphoneos`，`UIDeviceFamily` 为 `[1,2]`，可执行文件只含 `arm64` 且没有代码签名加载命令，`.app` 中没有 `_CodeSignature` 和 `embedded.mobileprovision` |
+| `macos-dmg` | 2026-12-18 从提交 `6d3d476` 出包，用时约 6 分钟，全部步骤通过，环境同上。构建日志显示 Tauri 以身份 `-` 签名 `.app` 并跳过公证。下载的 DMG 与校验文件一致，其中 HFS+ 卷内的可执行文件只含 `arm64`，CodeDirectory 带 adhoc 和 hardened runtime 标志，不含证书；DMG 本身没有签名 |
+| `android-apk` | 2026-12-18 从提交 `6d3d476` 的运行在“Install compile SDK platform”步骤失败，原因是 SDK 仓库中没有 `platforms;android-37`。安装步骤按下文 [Android APK](#android-apk) 的规则选择包名，这一步之后的 Gradle 构建和核对步骤还没有在 GitHub 上运行过 |
 
-模拟测试只检查流程自身的脚本和步骤之间的衔接，不能代替实际构建。runner 镜像中的工具版本、Tauri CLI 生成的工程和 Xcode、Gradle 的实际行为，要在第一次运行时确认。
+上表中下载后的检查在 Windows 上完成：用 `sha256sum -c` 核对校验文件，解析 `Info.plist`、Mach-O 头部和代码签名数据，没有运行或安装产物，也没有在真机上验证。DMG 的检查没有挂载镜像，按卷内容找到可执行文件，再从 runner 日志确认 `codesign --verify --strict` 通过。
+
+流程本身的脚本另做过本地检查：actionlint 1.7.12 配合 shellcheck 检查无报错；用桩命令代替 Tauri CLI、Xcode、Android SDK、`codesign`、`hdiutil` 等工具按步骤执行三个平台的脚本时，缺少产物、文件名不符、多出文件、多出 ABI 或架构、已签名、设备族不含 iPad、签名不是 ad-hoc、NDK 低于 28 时，流程在对应步骤失败。
 
 ## 费用
 
@@ -44,7 +46,8 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 
 - JDK 用 runner 预装的 JDK 17（`JAVA_HOME_17_X64`），Android SDK 用预装的 `ANDROID_HOME`，NDK 用 `ANDROID_NDK_LATEST_HOME`，版本低于 28 时失败。
 - Rust 只安装 `aarch64-linux-android` 目标，`tauri android init` 带 `--skip-targets-install`，不安装其他三个 Android 目标。
-- `src-tauri/gen/android/` 不在仓库中，每次运行由 `npx tauri android init --ci` 生成。之后读取生成的 `app/build.gradle.kts` 中的 `compileSdk`（`@tauri-apps/cli` 2.13.1 的模板为 37），对应的 SDK Platform 未预装时用 `sdkmanager` 安装。
+- `src-tauri/gen/android/` 不在仓库中，每次运行由 `npx tauri android init --ci` 生成。之后读取生成的 `app/build.gradle.kts` 中的 `compileSdk`（`@tauri-apps/cli` 2.13.1 的模板为 37，使用 AGP 9.5.2），对应的 SDK Platform 未预装时用 `sdkmanager` 安装。
+- API 37 起 SDK Platform 的包名带次版本号，没有 `platforms;android-37`，AGP 把整数 `compileSdk = 37` 对应到 `platforms;android-37.0`。因此 `compileSdk` 为 37 或更高时安装 `platforms;android-<N>.0`，36 及以下安装 `platforms;android-<N>`。`compileSdk` 不是整数赋值（如 `release(37) { minorApiLevel = 1 }`）时，该步骤失败，需要同步修改。`ubuntu-24.04` 镜像 20261129.29 已预装 `android-37.0`。
 - 出包命令为 `npx tauri android build --ci --apk --target aarch64`。release 构建类型没有签名配置，产物是 `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk`。
 - 核对条件：该目录下只有这一个 APK；APK 内只有 `arm64-v8a` 一种 ABI，且包含 `lib/arm64-v8a/libsprig_lib.so`；`META-INF/` 下没有 v1 签名文件，`apksigner verify` 不通过。
 
