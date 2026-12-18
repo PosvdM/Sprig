@@ -404,4 +404,70 @@ describe('settings → local key → sync', () => {
     restarted.dispose()
     a.ctl.dispose()
   })
+
+  it('holds a real syncDav follow-up until /a/ -> /b/ SYNC_SETTINGS save finishes, preventing cross-folder merge and key leak', async () => {
+    const folderA = `app-${++n}-a`
+    const folderB = `app-${++n}-b`
+    const a = await device()
+    a.engine.saveProvider(provider('仅在A目录'))
+    await a.engine.setKey(PROVIDER_ID, 'sk-fake-mid-save-folder-a')
+    await a.ctl.save(settings(folderA), USERS['user-one'], VAULT)
+    await a.ctl.sync()
+
+    const b = await device()
+    await b.ctl.save({ ...settings(folderA), auto: true }, USERS['user-one'], VAULT)
+    let getHit!: () => void
+    const getReached = new Promise<void>(r => { getHit = r })
+    let getRelease!: () => void
+    const getGate = new Promise<void>(r => { getRelease = r })
+    dav.hold = (user, method, path) => {
+      if (user !== 'user-one' || method !== 'GET' || path !== `/${folderA}/library.v1.json`) return undefined
+      getHit()
+      return getGate
+    }
+
+    const oldRun = b.ctl.sync(true)
+    await getReached
+
+    // Pause saveNow at SYNC_SETTINGS write after epoch has already been incremented.
+    let saveHit!: () => void
+    const saveReached = new Promise<void>(r => { saveHit = r })
+    let saveRelease!: () => void
+    const saveGate = new Promise<void>(r => { saveRelease = r })
+    const baseSet = b.platform.set
+    b.platform.set = async (name, value) => {
+      if (name === 'sync:settings') {
+        saveHit()
+        await saveGate
+      }
+      return baseSet.call(b.platform, name, value)
+    }
+
+    const saving = b.ctl.save({ ...settings(folderB), auto: true })
+    await saveReached
+
+    // Let the stale /a/ run finish and also trigger a manual sync while saveNow is still suspended.
+    getRelease()
+    dav.hold = null
+    await oldRun
+    const midManual = b.ctl.sync(true)
+    await new Promise(r => setTimeout(r, 30))
+    expect(b.engine.getSnapshot().providers.some(p => p.name === '仅在A目录')).toBe(false)
+    expect(await localKey(b)).toBeNull()
+
+    b.platform.set = baseSet
+    saveRelease()
+    await Promise.all([saving, midManual])
+    for (let i = 0; i < 200 && !dav.files.has(`user-one/${folderB}/library.v1.json`); i++) await new Promise(r => setTimeout(r, 10))
+    await idle(b.ctl)
+
+    expect(b.ctl.getStatus().state).toBe('ok')
+    expect(b.engine.getSnapshot().providers.some(p => p.name === '仅在A目录')).toBe(false)
+    expect(await localKey(b)).toBeNull()
+    expect(dav.files.get(`user-one/${folderB}/library.v1.json`)).not.toContain('仅在A目录')
+    expect(dav.files.has(`user-one/${folderB}/secrets.v1.json`)).toBe(false)
+    expect((await b.ctl.keyStatus())?.state).toBe('ok')
+    expect((await b.ctl.keyStatus())?.importedCount).toBe(0)
+    a.ctl.dispose(); b.ctl.dispose()
+  })
 })

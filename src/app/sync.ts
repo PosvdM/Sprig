@@ -182,6 +182,9 @@ export class SyncController {
   // Key status of the last sync of the current folder; null after the folder or target changed, undefined until read.
   private key: KeySyncStatus | null | undefined
   private saving: Promise<unknown> = Promise.resolve()
+  private savingCount = 0
+  private saveWait: Promise<void> | null = null
+  private saveWaitManual = false
   private cleanups: (() => void)[] = []
 
   constructor(private platform: Platform, private engine: Engine, private run: SyncFn, options: Partial<SyncOptions> = {}) {
@@ -325,6 +328,7 @@ export class SyncController {
     this.waitIdle = 'none'
     this.pending = 'none'
     this.dirty = false
+    this.saveWaitManual = false
     this.cleanups.forEach(fn => fn())
     this.cleanups = []
   }
@@ -410,9 +414,19 @@ export class SyncController {
    * the error is thrown; the target check still keeps an old secret away from the new target.
    */
   save(next: SyncSettings, password?: string | null, passphrase?: string | null): Promise<void> {
+    this.savingCount++
     const run = this.saving.then(() => this.saveNow(next, password, passphrase))
-    this.saving = run.catch(() => undefined)
+    this.saving = run.then(
+      () => { this.savingCount-- },
+      () => { this.savingCount-- },
+    )
     return run
+  }
+
+  private async waitForSaves(): Promise<void> {
+    while (this.savingCount > 0) {
+      await this.saving
+    }
   }
 
   private async saveNow(next: SyncSettings, password?: string | null, passphrase?: string | null) {
@@ -563,10 +577,23 @@ export class SyncController {
 
   /** Runs a sync now. Manual calls ignore the error pause. */
   async sync(manual = true): Promise<void> {
-    if (this.disposed) return
+    if (this.options.disabled || this.disposed) return
+    if (this.savingCount > 0) {
+      if (manual) this.saveWaitManual = true
+      if (!this.saveWait) {
+        this.saveWait = this.waitForSaves().then(() => {
+          const runManual = this.saveWaitManual
+          this.saveWait = null
+          this.saveWaitManual = false
+          return this.sync(runManual)
+        })
+      }
+      return this.saveWait
+    }
     if (this.loadError()) {
       await this.ready()
-      if (this.disposed) return
+      if (this.options.disabled || this.disposed) return
+      if (this.savingCount > 0) return this.sync(manual)
     }
     if (!this.configured()) return
     if (!manual) {
@@ -647,7 +674,7 @@ export class SyncController {
       if (stale() && !this.disposed) {
         // The target or directory changed, or sync was turned off meanwhile; save() already published the new state.
         if (this.status.state === 'syncing') this.publish(this.idleStatus())
-        if (this.settings.auto && this.configured() && this.pending === 'none') this.pending = 'auto'
+        if (this.savingCount === 0 && this.settings.auto && this.configured() && this.pending === 'none') this.pending = 'auto'
       }
       if (!this.disposed) {
         const next = this.pending
