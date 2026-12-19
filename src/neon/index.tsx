@@ -260,6 +260,15 @@ export default function NeonView({
   const streaming = state.generation && tree.byId.get(state.generation.messageId)
   const lastMsgSignature = lastMsg ? `${lastMsg.id}:${lastMsg.text.length}:${lastMsg.status}` : ''
 
+  const syncNearBottom = useCallback(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+    const near = distance < 96
+    isNearBottomRef.current = near
+    setShowScrollBottom(!near && tree.activePath.length > 0)
+  }, [tree.activePath.length])
+
   useEffect(() => {
     const currTopicId = activeTopic?.id ?? null
     if (prevTopicIdRef.current !== currTopicId) {
@@ -276,13 +285,15 @@ export default function NeonView({
     }
   }, [activeTopic?.id, tree.activePath.length, lastMsgSignature, streaming?.text, scrollToBottom])
 
+  // Recompute bottom distance when same-topic content changes while not following,
+  // since shrinking content at scrollTop = 0 does not emit a scroll event.
+  useEffect(() => {
+    if (pendingLocateIdRef.current || isNearBottomRef.current) return
+    syncNearBottom()
+  }, [activeTopic?.id, tree, streaming?.text, syncNearBottom])
+
   function handleStreamScroll() {
-    const scroller = scrollRef.current
-    if (!scroller) return
-    const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
-    const near = distance < 96
-    isNearBottomRef.current = near
-    setShowScrollBottom(!near && tree.activePath.length > 0)
+    syncNearBottom()
   }
 
   function updateDraft(next: string) {

@@ -1065,4 +1065,465 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
       await context.close()
     }
   })
+
+  it('5. Neon 桌面与 390px 窄屏：顶部删早期消息或切短分支后隐藏回底并恢复跟随，长对话仍不强制跳底', async () => {
+    mockA.reset()
+    const buildShortenScrollSeed = (mockBaseUrl) => {
+      const t0 = new Date(2026, 2, 19, 15, 0, 0).getTime()
+      const makeLongText = (prefix, count) =>
+        Array.from(
+          { length: count },
+          (_, i) => `${prefix}第 ${i + 1} 段：雨后的石板路微微反光，风从巷口吹过，树影在窗纸上慢慢晃动。`,
+        ).join('\n\n')
+      return {
+        library: {
+          providers: [
+            {
+              id: 'prov-a',
+              updated: t0,
+              name: '云芽模型',
+              baseUrl: mockBaseUrl,
+              models: ['alpha-1'],
+            },
+          ],
+          assistants: [
+            {
+              id: 'asst-1',
+              updated: t0,
+              name: '跟随回归助手',
+              system: '保持简洁自然。',
+              providerId: 'prov-a',
+              model: 'alpha-1',
+              mode: 'chat',
+              presetId: 'preset-gemini',
+            },
+          ],
+          presets: [],
+          topics: [
+            {
+              id: 'topic-branch',
+              updated: t0 + 100_000,
+              assistantId: 'asst-1',
+              title: '顶部切短分支回归',
+              leafId: 'ba1',
+            },
+            {
+              id: 'topic-delete',
+              updated: t0 + 90_000,
+              assistantId: 'asst-1',
+              title: '顶部删早期消息回归',
+              leafId: 'da2',
+            },
+          ],
+          messages: [
+            // 话题 1：3 条同级根分支（超长 -> 仍长且末尾可重试 -> 短分支 2 条消息）
+            {
+              id: 'bu1a',
+              updated: t0 + 10_000,
+              sentAt: t0 + 10_000,
+              topicId: 'topic-branch',
+              parentId: null,
+              role: 'user',
+              text: '分支一提问（超长）',
+              status: 'done',
+              mode: 'chat',
+            },
+            {
+              id: 'ba1',
+              updated: t0 + 12_000,
+              sentAt: t0 + 12_000,
+              topicId: 'topic-branch',
+              parentId: 'bu1a',
+              role: 'assistant',
+              text: makeLongText('分支一长回复', 24),
+              status: 'done',
+              mode: 'chat',
+              providerId: 'prov-a',
+              model: 'alpha-1',
+            },
+            {
+              id: 'bu1b',
+              updated: t0 + 14_000,
+              sentAt: t0 + 14_000,
+              topicId: 'topic-branch',
+              parentId: null,
+              role: 'user',
+              text: '分支二提问（仍较长）',
+              status: 'done',
+              mode: 'chat',
+            },
+            {
+              id: 'ba2',
+              updated: t0 + 16_000,
+              sentAt: t0 + 16_000,
+              topicId: 'topic-branch',
+              parentId: 'bu1b',
+              role: 'assistant',
+              text: makeLongText('分支二长回复', 20),
+              status: 'done',
+              mode: 'chat',
+              providerId: 'prov-a',
+              model: 'alpha-1',
+            },
+            {
+              id: 'bu2b',
+              updated: t0 + 16_500,
+              sentAt: t0 + 16_500,
+              topicId: 'topic-branch',
+              parentId: 'ba2',
+              role: 'user',
+              text: '分支二追问',
+              status: 'done',
+              mode: 'chat',
+            },
+            {
+              id: 'ba2_tail',
+              updated: t0 + 17_000,
+              sentAt: t0 + 17_000,
+              topicId: 'topic-branch',
+              parentId: 'bu2b',
+              role: 'assistant',
+              text: '分支二末尾回复。',
+              status: 'done',
+              mode: 'chat',
+              providerId: 'prov-a',
+              model: 'alpha-1',
+            },
+            {
+              id: 'bu1c',
+              updated: t0 + 18_000,
+              sentAt: t0 + 18_000,
+              topicId: 'topic-branch',
+              parentId: null,
+              role: 'user',
+              text: '分支三提问（短）',
+              status: 'done',
+              mode: 'chat',
+            },
+            {
+              id: 'ba3',
+              updated: t0 + 20_000,
+              sentAt: t0 + 20_000,
+              topicId: 'topic-branch',
+              parentId: 'bu1c',
+              role: 'assistant',
+              text: '分支三简短回复。',
+              status: 'done',
+              mode: 'chat',
+              providerId: 'prov-a',
+              model: 'alpha-1',
+            },
+            // 话题 2：前两条短消息 + 后续超长消息（顶部删除 du2 后剩 du1 + da1 两条短消息）
+            {
+              id: 'du1',
+              updated: t0 + 30_000,
+              sentAt: t0 + 30_000,
+              topicId: 'topic-delete',
+              parentId: null,
+              role: 'user',
+              text: '第一条简短提问',
+              status: 'done',
+              mode: 'chat',
+            },
+            {
+              id: 'da1',
+              updated: t0 + 32_000,
+              sentAt: t0 + 32_000,
+              topicId: 'topic-delete',
+              parentId: 'du1',
+              role: 'assistant',
+              text: '第一条简短回复。',
+              status: 'done',
+              mode: 'chat',
+              providerId: 'prov-a',
+              model: 'alpha-1',
+            },
+            {
+              id: 'du2',
+              updated: t0 + 34_000,
+              sentAt: t0 + 34_000,
+              topicId: 'topic-delete',
+              parentId: 'da1',
+              role: 'user',
+              text: '第二条提问（删除后缩短）',
+              status: 'done',
+              mode: 'chat',
+            },
+            {
+              id: 'da2',
+              updated: t0 + 36_000,
+              sentAt: t0 + 36_000,
+              topicId: 'topic-delete',
+              parentId: 'du2',
+              role: 'assistant',
+              text: makeLongText('后续超长内容', 24),
+              status: 'done',
+              mode: 'chat',
+              providerId: 'prov-a',
+              model: 'alpha-1',
+            },
+          ],
+        },
+        ui: {
+          assistantId: 'asst-1',
+          topicId: 'topic-branch',
+        },
+      }
+    }
+
+    const enqueueLongStream = (label) => {
+      const chunks = Array.from(
+        { length: 22 },
+        (_, i) => `${label}自动跟随段落 ${i + 1}：微风吹过庭院，云影从屋脊缓缓滑向远山。\n\n`,
+      )
+      mockA.enqueueStreamText(chunks, 12)
+    }
+
+    const verifyShortenAndFollow = async ({ viewport, btnSel, label, isNarrow }) => {
+      const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+      try {
+        const page = await context.newPage()
+        const guards = attachPageGuards(page)
+        await page.setViewportSize(viewport)
+        await seedAndOpen(page, vite.url, buildShortenScrollSeed(mockA.baseUrl), { ui: 'neon', theme: 'light' })
+
+        // 给 prov-a 填上内存 API Key，后续通过助手「重试生成」验证自动跟随状态恢复
+        if (isNarrow) {
+          await page.locator('button[aria-label="切换话题栏"]').click()
+        }
+        await page.locator('button[aria-label="打开设置"]').click()
+        const settingsDialog = page.getByRole('dialog', { name: '设置' })
+        await settingsDialog.waitFor({ state: 'visible' })
+        await settingsDialog.getByRole('tab', { name: '模型服务' }).click()
+        await settingsDialog.getByRole('group', { name: 'API Key' }).locator('input').fill(KEY_A)
+        await settingsDialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+        await settingsDialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
+        await settingsDialog.locator('button[aria-label="关闭设置"]').click()
+        await settingsDialog.waitFor({ state: 'hidden' })
+
+        // 1. 长对话切到另一条仍长的分支：不得强制跳底，且回底按钮保持可见
+        await page.locator('.sn-stream').evaluate((el) => {
+          el.scrollTop = 0
+        })
+        await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
+        await page.locator('article.sn-msg-user').first().locator('button[aria-label="下一分支版本"]').click()
+        await page.locator('article.sn-msg-user', { hasText: '分支二提问（仍较长）' }).waitFor({ state: 'visible' })
+        await page.waitForTimeout(160)
+        const stillLongState = await page.locator('.sn-stream').evaluate((el) => ({
+          scrollTop: el.scrollTop,
+          distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }))
+        assert.ok(stillLongState.scrollTop <= 2, `${label} 长对话切到另一长分支不得强制跳底：scrollTop=${stillLongState.scrollTop}`)
+        assert.ok(stillLongState.distance >= 200, `${label} 分支二应仍明显超出视口：distance=${stillLongState.distance}`)
+        assert.equal(await page.locator(btnSel).isVisible(), true, `${label} 仍可滚动的长分支应继续显示回底按钮`)
+
+        // 2. 长对话向上停留在阅读位置时新流式到达：不得强制跳底
+        let releaseRest
+        const restGate = new Promise((resolve) => {
+          releaseRest = resolve
+        })
+        let firstChunkSent
+        const firstChunkPromise = new Promise((resolve) => {
+          firstChunkSent = resolve
+        })
+        mockA.enqueue(async ({ res, body, cors }) => {
+          res.writeHead(200, {
+            ...cors,
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          })
+          const sendChunk = (content) => {
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'chatcmpl-long-stay',
+                object: 'chat.completion.chunk',
+                model: body.model,
+                choices: [{ index: 0, delta: { content }, finish_reason: null }],
+              })}\n\n`,
+            )
+          }
+          sendChunk('流式首段：先输出一段内容。\n\n')
+          firstChunkSent()
+          await restGate
+          for (let i = 1; i <= 14; i++) {
+            sendChunk(`流式后续段落 ${i}：长对话未跟随时阅读位置保持不动。\n\n`)
+            await new Promise((r) => setTimeout(r, 12))
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-long-stay',
+              object: 'chat.completion.chunk',
+              model: body.model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            })}\n\n`,
+          )
+          res.write('data: [DONE]\n\n')
+          res.end()
+        })
+
+        // 先滚到底部触发分支二末尾回复的受控流式重试，首段到达后再滚回顶部阅读位（scrollTop=120）
+        await page.locator('.sn-stream').evaluate((el) => {
+          el.scrollTop = el.scrollHeight
+        })
+        await page.waitForTimeout(100)
+        const ba2TailCard = page.locator('article.sn-msg-assistant').last()
+        await ba2TailCard.hover()
+        await ba2TailCard.locator('button[aria-label="重试生成"]').click()
+        await firstChunkPromise
+        await page.waitForTimeout(120)
+        await page.locator('.sn-stream').evaluate((el) => {
+          el.scrollTop = 120
+        })
+        await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
+        const beforeLongStream = await page.locator('.sn-stream').evaluate((el) => ({
+          scrollTop: el.scrollTop,
+          distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }))
+        assert.ok(beforeLongStream.distance >= 200, `${label} 长对话流式前应明显距底：distance=${beforeLongStream.distance}`)
+        releaseRest()
+        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.waitForTimeout(160)
+        const afterLongStream = await page.locator('.sn-stream').evaluate((el) => ({
+          scrollTop: el.scrollTop,
+          distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }))
+        assert.ok(
+          Math.abs(afterLongStream.scrollTop - beforeLongStream.scrollTop) <= 4,
+          `${label} 长对话未跟随时流式更新不得强制跳底：before=${beforeLongStream.scrollTop}, after=${afterLongStream.scrollTop}`,
+        )
+        assert.equal(await page.locator(btnSel).isVisible(), true, `${label} 长对话未跟随时回底按钮应保持可见`)
+
+        // 3. 在顶部切到短分支（2 条消息，不再可滚动，scrollTop 仍为 0 无 scroll 事件）：回底按钮隐藏且后续生成恢复跟随
+        await page.locator('.sn-stream').evaluate((el) => {
+          el.scrollTop = 0
+        })
+        await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
+        await page.evaluate(() => {
+          const el = document.querySelector('.sn-stream')
+          window.__sprigScrollEvents = 0
+          window.__sprigScrollListener = () => {
+            window.__sprigScrollEvents += 1
+          }
+          el?.addEventListener('scroll', window.__sprigScrollListener)
+        })
+        await page.locator('article.sn-msg-user').first().locator('button[aria-label="下一分支版本"]').click()
+        await page.locator('article.sn-msg-user', { hasText: '分支三提问（短）' }).waitFor({ state: 'visible' })
+        await page.waitForTimeout(160)
+        const shortBranchMetrics = await page.evaluate(() => {
+          const el = document.querySelector('.sn-stream')
+          if (el && window.__sprigScrollListener) {
+            el.removeEventListener('scroll', window.__sprigScrollListener)
+          }
+          return {
+            scrollTop: el?.scrollTop ?? -1,
+            overflow: el ? el.scrollHeight - el.clientHeight : -1,
+            scrollEvents: window.__sprigScrollEvents ?? -1,
+          }
+        })
+        assert.equal(shortBranchMetrics.scrollTop, 0, `${label} 切到短分支后 scrollTop 应仍为 0`)
+        assert.ok(shortBranchMetrics.overflow <= 2, `${label} 短分支应不再可滚动：overflow=${shortBranchMetrics.overflow}`)
+        assert.equal(shortBranchMetrics.scrollEvents, 0, `${label} 切到短分支场景应复现无 scroll 事件`)
+        assert.equal(await page.locator(btnSel).count(), 0, `${label} 顶部切到短分支后回底按钮不得残留`)
+
+        // 通过编辑提问触发新一轮流式生成（handleEditMessage 不强制重置 isNearBottomRef），验证已恢复自动跟随
+        enqueueLongStream(`${label}-短分支`)
+        const shortQuestion = page.locator('article.sn-msg-user').first()
+        await shortQuestion.hover()
+        await shortQuestion.locator('button[aria-label="编辑消息"]').click()
+        await shortQuestion.locator('textarea[aria-label="编辑提问内容"]').fill('分支三改写提问（验证恢复自动跟随）')
+        await shortQuestion.locator('button', { hasText: '保存并发送' }).click()
+        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.waitForTimeout(160)
+        const afterBranchFollow = await page.locator('.sn-stream').evaluate((el) => ({
+          scrollTop: el.scrollTop,
+          overflow: el.scrollHeight - el.clientHeight,
+          distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }))
+        assert.ok(afterBranchFollow.overflow > 200, `${label} 短分支后续长流应超出视口：overflow=${afterBranchFollow.overflow}`)
+        assert.ok(afterBranchFollow.distance < 16, `${label} 顶部切短分支后后续生成应恢复自动跟随到底部：distance=${afterBranchFollow.distance}`)
+        assert.equal(await page.locator(btnSel).count(), 0, `${label} 恢复跟随到底部后回底按钮应保持隐藏`)
+
+        // 4. 切换到 topic-delete：滚到顶部后删除早期消息 du2，留下 du1 + da1 两条短消息且不再可滚动（scrollTop 仍为 0 无 scroll 事件）
+        if (isNarrow) {
+          await page.locator('button[aria-label="切换话题栏"]').click()
+        }
+        await page.locator('.sn-topic-select', { hasText: '顶部删早期消息回归' }).click()
+        await page.locator('article.sn-msg-user', { hasText: '第二条提问（删除后缩短）' }).waitFor({ state: 'visible' })
+        await page.locator('.sn-stream').evaluate((el) => {
+          el.scrollTop = 0
+        })
+        await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
+
+        await page.evaluate(() => {
+          const el = document.querySelector('.sn-stream')
+          window.__sprigScrollEvents = 0
+          window.__sprigScrollListener = () => {
+            window.__sprigScrollEvents += 1
+          }
+          el?.addEventListener('scroll', window.__sprigScrollListener)
+        })
+        const secondUserMsg = page.locator('article.sn-msg-user', { hasText: '第二条提问（删除后缩短）' })
+        await secondUserMsg.hover()
+        await secondUserMsg.locator('button[aria-label="删除消息"]').click()
+        const delDialog = page.locator('.sp-delete-dialog[open]')
+        await delDialog.waitFor({ state: 'visible', timeout: 5000 })
+        await delDialog.locator('button.sp-delete-confirm').click()
+        await secondUserMsg.waitFor({ state: 'hidden', timeout: 5000 })
+        await page.waitForTimeout(160)
+
+        const afterDeleteMetrics = await page.evaluate(() => {
+          const el = document.querySelector('.sn-stream')
+          if (el && window.__sprigScrollListener) {
+            el.removeEventListener('scroll', window.__sprigScrollListener)
+          }
+          return {
+            scrollTop: el?.scrollTop ?? -1,
+            overflow: el ? el.scrollHeight - el.clientHeight : -1,
+            scrollEvents: window.__sprigScrollEvents ?? -1,
+            msgCount: document.querySelectorAll('article.sn-msg').length,
+          }
+        })
+        assert.equal(afterDeleteMetrics.msgCount, 2, `${label} 删除早期消息后应仍保留 2 条消息`)
+        assert.equal(afterDeleteMetrics.scrollTop, 0, `${label} 顶部删除后 scrollTop 应仍为 0`)
+        assert.ok(afterDeleteMetrics.overflow <= 2, `${label} 删除后话题应不再可滚动：overflow=${afterDeleteMetrics.overflow}`)
+        assert.equal(afterDeleteMetrics.scrollEvents, 0, `${label} 顶部删除场景应复现无 scroll 事件`)
+        assert.equal(await page.locator(btnSel).count(), 0, `${label} 顶部删除早期消息后回底按钮不得残留`)
+
+        // 通过编辑留下的第一条提问触发新一轮流式生成（不走 handleSend 强制置位），验证自动跟随已恢复
+        enqueueLongStream(`${label}-删除后`)
+        const remainingQuestion = page.locator('article.sn-msg-user').first()
+        await remainingQuestion.hover()
+        await remainingQuestion.locator('button[aria-label="编辑消息"]').click()
+        await remainingQuestion.locator('textarea[aria-label="编辑提问内容"]').fill('删除早期消息后改写提问（验证恢复自动跟随）')
+        await remainingQuestion.locator('button', { hasText: '保存并发送' }).click()
+        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.waitForTimeout(160)
+        const afterDeleteFollow = await page.locator('.sn-stream').evaluate((el) => ({
+          scrollTop: el.scrollTop,
+          overflow: el.scrollHeight - el.clientHeight,
+          distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }))
+        assert.ok(afterDeleteFollow.overflow > 200, `${label} 删除后后续长流应超出视口：overflow=${afterDeleteFollow.overflow}`)
+        assert.ok(afterDeleteFollow.distance < 16, `${label} 顶部删消息后后续生成应恢复自动跟随到底部：distance=${afterDeleteFollow.distance}`)
+        assert.equal(await page.locator(btnSel).count(), 0, `${label} 恢复跟随到底部后回底按钮应保持隐藏`)
+
+        guards.assertClean(getBlockedExternalUrls)
+      } finally {
+        await context.close()
+      }
+    }
+
+    await verifyShortenAndFollow({
+      viewport: { width: 1440, height: 900 },
+      btnSel: '.sn-scroll-bottom',
+      label: 'Neon 桌面端',
+      isNarrow: false,
+    })
+    await verifyShortenAndFollow({
+      viewport: { width: 390, height: 844 },
+      btnSel: '.sn-scroll-bottom-inline',
+      label: 'Neon 390px 窄屏',
+      isNarrow: true,
+    })
+  })
 })
