@@ -421,18 +421,35 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
       assert.ok(serializedNeon.includes('烟雨初歇'), 'Neon 追问请求应包含已选中的版本 3')
       assert.ok(!serializedNeon.includes('雨后的石阶泛着微光'), 'Neon 追问请求不得包含未选中的版本 2')
 
-      // 窄屏 390×844 横滑验证与无整页横向溢出（Neon & Opus）
+      // 窄屏 390×844 横滑验证、无整页横向溢出与对比卡片「更多」不单独换行（Neon & Opus）
       await page.setViewportSize({ width: 390, height: 844 })
       await page.waitForTimeout(160)
       const neonNarrow = await page.evaluate(() => {
         const rail = document.querySelector('.sp-compare')
+        const cards = Array.from(document.querySelectorAll('.sp-compare .sp-version'))
+        const moreAligned = cards.every((card) => {
+          const toolbar = card.querySelector('.sn-msg-toolbar')
+          const more = toolbar?.querySelector('button[aria-label="更多操作"]')
+          const del = toolbar?.querySelector('button[aria-label="删除消息"]')
+          const pager = toolbar?.querySelector('.sn-branch-pager')
+          const children = toolbar ? Array.from(toolbar.children) : []
+          const pagerOk = !pager || (children.indexOf(pager) > children.indexOf(more) && children.indexOf(pager) === children.length - 1)
+          return Boolean(
+            more &&
+              del &&
+              Math.abs(more.getBoundingClientRect().top - del.getBoundingClientRect().top) < 8 &&
+              pagerOk,
+          )
+        })
         return {
           pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
           railScrollable: Boolean(rail && rail.scrollWidth > rail.clientWidth + 20),
+          moreAligned,
         }
       })
       assert.ok(neonNarrow.pageOverflow <= 1, `Neon 窄屏对比不得造成整页横向溢出：${neonNarrow.pageOverflow}`)
       assert.equal(neonNarrow.railScrollable, true, 'Neon 窄屏对比轨道应支持横滑')
+      assert.equal(neonNarrow.moreAligned, true, 'Neon 390px 对比卡片「更多」不得单独换行且版本切换应在末尾')
       await maybeShot(page, 'mobile-compare-390')
 
       // 切回 Opus 检验窄屏对比与失败末轮默认选中重答
@@ -443,13 +460,30 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
       await page.waitForTimeout(160)
       const opusNarrow = await page.evaluate(() => {
         const rail = document.querySelector('.sp-compare')
+        const cards = Array.from(document.querySelectorAll('.sp-compare .sp-version'))
+        const moreAligned = cards.every((card) => {
+          const toolbar = card.querySelector('.op-tools')
+          const more = toolbar?.querySelector('button[aria-label="更多操作"]')
+          const del = toolbar?.querySelector('button[aria-label="删除消息"]')
+          const pager = toolbar?.querySelector('.op-ver')
+          const children = toolbar ? Array.from(toolbar.children) : []
+          const pagerOk = !pager || (children.indexOf(pager) > children.indexOf(more) && children.indexOf(pager) === children.length - 1)
+          return Boolean(
+            more &&
+              del &&
+              Math.abs(more.getBoundingClientRect().top - del.getBoundingClientRect().top) < 8 &&
+              pagerOk,
+          )
+        })
         return {
           pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
           railScrollable: Boolean(rail && rail.scrollWidth > rail.clientWidth + 20),
+          moreAligned,
         }
       })
       assert.ok(opusNarrow.pageOverflow <= 1, `Opus 窄屏对比不得造成整页横向溢出：${opusNarrow.pageOverflow}`)
       assert.equal(opusNarrow.railScrollable, true, 'Opus 窄屏对比轨道应支持横滑')
+      assert.equal(opusNarrow.moreAligned, true, 'Opus 390px 对比卡片「更多」不得单独换行且版本切换应在末尾')
 
       // 失败末轮：新话题触发一次报错（队列为空返回 500），再点重试应默认选中新重答
       await page.setViewportSize({ width: 1280, height: 860 })

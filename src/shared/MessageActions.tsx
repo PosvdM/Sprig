@@ -6,6 +6,63 @@ import './messages.css'
 
 const INTERNAL_GEMINI_ERROR = /文档|工具|read_document|write_document|写入正文|正文保存失败|模型最后的回复|超出轮次/
 
+export type CacheUsage = { promptTokens: number; cachedTokens: number }
+export type MessageWithCacheUsage = Message & { cacheUsage?: CacheUsage }
+
+export type FormattedCacheRate = {
+  text: string
+  title: string
+  state: 'value' | 'none'
+}
+
+function isValidCacheUsage(usage: unknown): usage is CacheUsage {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return false
+  const { promptTokens, cachedTokens } = usage as Record<string, unknown>
+  return (
+    typeof promptTokens === 'number' &&
+    typeof cachedTokens === 'number' &&
+    Number.isSafeInteger(promptTokens) &&
+    Number.isSafeInteger(cachedTokens) &&
+    promptTokens > 0 &&
+    cachedTokens >= 0 &&
+    cachedTokens <= promptTokens
+  )
+}
+
+function formatCachePercent(cachedTokens: number, promptTokens: number): string {
+  if (cachedTokens === 0) return '0%'
+  if (cachedTokens === promptTokens) return '100%'
+  const tenths = Math.round((cachedTokens / promptTokens) * 1000)
+  if (tenths <= 0) return '<0.1%'
+  if (tenths >= 1000) return '>99.9%'
+  return tenths % 10 === 0 ? `${tenths / 10}%` : `${(tenths / 10).toFixed(1)}%`
+}
+
+export function formatCacheUsage(
+  message: Pick<Message, 'role' | 'status'> & { cacheUsage?: CacheUsage },
+): FormattedCacheRate | null {
+  if (message.role !== 'assistant') return null
+  if (message.status === 'done' && isValidCacheUsage(message.cacheUsage)) {
+    const { cachedTokens, promptTokens } = message.cacheUsage
+    return {
+      text: `缓存 ${formatCachePercent(cachedTokens, promptTokens)}`,
+      title: `缓存命中 ${cachedTokens.toLocaleString('en-US')} / ${promptTokens.toLocaleString('en-US')} tokens`,
+      state: 'value',
+    }
+  }
+  const title =
+    message.status === 'pending'
+      ? '生成完成后显示缓存命中率'
+      : message.status === 'error' || message.status === 'cancelled'
+        ? '回复未完成，无缓存命中统计'
+        : '暂无可靠的缓存命中统计'
+  return {
+    text: '缓存 —',
+    title,
+    state: 'none',
+  }
+}
+
 export function formatMessageTime(message: Pick<Message, 'sentAt' | 'updated'>): {
   text: string
   iso: string
@@ -22,13 +79,28 @@ export function formatMessageTime(message: Pick<Message, 'sentAt' | 'updated'>):
   }
 }
 
-export function MessageTime({ message }: { message: Message }) {
+export function MessageTime({ message }: { message: MessageWithCacheUsage }) {
   const formatted = formatMessageTime(message)
-  if (!formatted) return null
+  const cache = formatCacheUsage(message)
+  if (!formatted && !cache) return null
+  if (!cache) {
+    return (
+      <time className="sp-message-time" dateTime={formatted!.iso} title={formatted!.title}>
+        {formatted!.text}
+      </time>
+    )
+  }
   return (
-    <time className="sp-message-time" dateTime={formatted.iso} title={formatted.title}>
-      {formatted.text}
-    </time>
+    <span className="sp-message-stamp">
+      {formatted && (
+        <time className="sp-message-time" dateTime={formatted.iso} title={formatted.title}>
+          {formatted.text}
+        </time>
+      )}
+      <span className="sp-message-cache" title={cache.title} data-cache-state={cache.state}>
+        {cache.text}
+      </span>
+    </span>
   )
 }
 

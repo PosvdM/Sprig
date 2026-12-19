@@ -1,5 +1,8 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { formatMessageTime, replyError } from './MessageActions'
+import type { Message } from '../contracts'
+import { formatCacheUsage, formatMessageTime, MessageTime, replyError, type MessageWithCacheUsage } from './MessageActions'
 
 describe('formatMessageTime', () => {
   it('formats sentAt as MM/DD HH:mm', () => {
@@ -16,6 +19,170 @@ describe('formatMessageTime', () => {
 
   it('returns null for invalid timestamps', () => {
     expect(formatMessageTime({ updated: Number.NaN })).toBeNull()
+  })
+})
+
+describe('formatCacheUsage', () => {
+  const TOOL_OR_MODE_LEAK = /read_document|write_document|工具|涩涩|普通|gemini|chat/i
+
+  it('returns null for user messages even when cacheUsage is attached', () => {
+    expect(
+      formatCacheUsage({
+        role: 'user',
+        status: 'done',
+        cacheUsage: { promptTokens: 1000, cachedTokens: 800 },
+      }),
+    ).toBeNull()
+  })
+
+  it('formats integer, decimal, exact-zero, exact-full, and extreme near-zero/near-full ratios', () => {
+    const cases: Array<[number, number, string, string]> = [
+      [0, 1000, '缓存 0%', '缓存命中 0 / 1,000 tokens'],
+      [0, 1, '缓存 0%', '缓存命中 0 / 1 tokens'],
+      [1000, 1000, '缓存 100%', '缓存命中 1,000 / 1,000 tokens'],
+      [1, 1, '缓存 100%', '缓存命中 1 / 1 tokens'],
+      [800, 1000, '缓存 80%', '缓存命中 800 / 1,000 tokens'],
+      [125, 1000, '缓存 12.5%', '缓存命中 125 / 1,000 tokens'],
+      [1, 3, '缓存 33.3%', '缓存命中 1 / 3 tokens'],
+      [2, 3, '缓存 66.7%', '缓存命中 2 / 3 tokens'],
+      [7999, 10000, '缓存 80%', '缓存命中 7,999 / 10,000 tokens'],
+      [1, 1000, '缓存 0.1%', '缓存命中 1 / 1,000 tokens'],
+      [1, 2000, '缓存 0.1%', '缓存命中 1 / 2,000 tokens'],
+      [1, 2001, '缓存 <0.1%', '缓存命中 1 / 2,001 tokens'],
+      [1, 100000, '缓存 <0.1%', '缓存命中 1 / 100,000 tokens'],
+      [999, 1000, '缓存 99.9%', '缓存命中 999 / 1,000 tokens'],
+      [1999, 2000, '缓存 >99.9%', '缓存命中 1,999 / 2,000 tokens'],
+      [9999, 10000, '缓存 >99.9%', '缓存命中 9,999 / 10,000 tokens'],
+      [1, Number.MAX_SAFE_INTEGER, '缓存 <0.1%', `缓存命中 1 / ${Number.MAX_SAFE_INTEGER.toLocaleString('en-US')} tokens`],
+      [
+        Number.MAX_SAFE_INTEGER - 1,
+        Number.MAX_SAFE_INTEGER,
+        '缓存 >99.9%',
+        `缓存命中 ${(Number.MAX_SAFE_INTEGER - 1).toLocaleString('en-US')} / ${Number.MAX_SAFE_INTEGER.toLocaleString('en-US')} tokens`,
+      ],
+    ]
+    for (const [cachedTokens, promptTokens, text, title] of cases) {
+      const out = formatCacheUsage({
+        role: 'assistant',
+        status: 'done',
+        cacheUsage: { promptTokens, cachedTokens },
+      })
+      expect(out).toEqual({ text, title, state: 'value' })
+      expect(out?.title).not.toMatch(TOOL_OR_MODE_LEAK)
+    }
+  })
+
+  it('shows placeholder when cacheUsage is missing or invalid on done assistant messages', () => {
+    const invalidInputs: unknown[] = [
+      undefined,
+      null,
+      '80%',
+      [],
+      { promptTokens: 0, cachedTokens: 0 },
+      { promptTokens: -10, cachedTokens: 0 },
+      { promptTokens: 100, cachedTokens: -1 },
+      { promptTokens: 100, cachedTokens: 101 },
+      { promptTokens: 100.5, cachedTokens: 50 },
+      { promptTokens: 100, cachedTokens: 50.5 },
+      { promptTokens: Number.NaN, cachedTokens: 0 },
+      { promptTokens: Number.POSITIVE_INFINITY, cachedTokens: 0 },
+      { promptTokens: Number.MAX_SAFE_INTEGER + 1, cachedTokens: 0 },
+      { promptTokens: '100', cachedTokens: '80' },
+    ]
+    for (const cacheUsage of invalidInputs) {
+      const out = formatCacheUsage({
+        role: 'assistant',
+        status: 'done',
+        cacheUsage: cacheUsage as MessageWithCacheUsage['cacheUsage'],
+      })
+      expect(out?.text).toBe('缓存 —')
+      expect(out?.state).toBe('none')
+      expect(out?.title).toBeTruthy()
+      expect(out?.title).not.toMatch(TOOL_OR_MODE_LEAK)
+    }
+  })
+
+  it('ignores cacheUsage on non-done assistant messages and shows placeholder', () => {
+    for (const status of ['pending', 'error', 'cancelled'] as const) {
+      const out = formatCacheUsage({
+        role: 'assistant',
+        status,
+        cacheUsage: { promptTokens: 1000, cachedTokens: 800 },
+      })
+      expect(out?.text).toBe('缓存 —')
+      expect(out?.state).toBe('none')
+      expect(out?.title).toBeTruthy()
+      expect(out?.title).not.toMatch(TOOL_OR_MODE_LEAK)
+    }
+  })
+})
+
+describe('MessageTime', () => {
+  const baseTime = new Date(2026, 2, 5, 9, 7, 0).getTime()
+  const baseMessage: Message = {
+    id: 'm1',
+    updated: baseTime,
+    sentAt: baseTime,
+    topicId: 't1',
+    parentId: null,
+    role: 'user',
+    text: '你好',
+    status: 'done',
+    mode: 'chat',
+  }
+
+  it('renders only timestamp for user messages', () => {
+    const html = renderToStaticMarkup(
+      createElement(MessageTime, {
+        message: { ...baseMessage, role: 'user', cacheUsage: { promptTokens: 100, cachedTokens: 80 } },
+      }),
+    )
+    expect(html).toContain('sp-message-time')
+    expect(html).toContain('03/05 09:07')
+    expect(html).not.toContain('sp-message-cache')
+    expect(html).not.toContain('缓存')
+  })
+
+  it('renders timestamp and cache hit rate beside it for assistant messages', () => {
+    const htmlWithValue = renderToStaticMarkup(
+      createElement(MessageTime, {
+        message: {
+          ...baseMessage,
+          role: 'assistant',
+          cacheUsage: { promptTokens: 1200, cachedTokens: 960 },
+        },
+      }),
+    )
+    expect(htmlWithValue).toContain('sp-message-stamp')
+    expect(htmlWithValue).toContain('sp-message-time')
+    expect(htmlWithValue).toContain('03/05 09:07')
+    expect(htmlWithValue).toContain('sp-message-cache')
+    expect(htmlWithValue).toContain('缓存 80%')
+    expect(htmlWithValue).toContain('缓存命中 960 / 1,200 tokens')
+
+    const htmlWithoutValue = renderToStaticMarkup(
+      createElement(MessageTime, {
+        message: { ...baseMessage, role: 'assistant' },
+      }),
+    )
+    expect(htmlWithoutValue).toContain('03/05 09:07')
+    expect(htmlWithoutValue).toContain('缓存 —')
+  })
+
+  it('keeps rendering cache indicator on assistant messages even if timestamp is invalid', () => {
+    const html = renderToStaticMarkup(
+      createElement(MessageTime, {
+        message: {
+          ...baseMessage,
+          role: 'assistant',
+          sentAt: undefined,
+          updated: Number.NaN,
+          cacheUsage: { promptTokens: 500, cachedTokens: 250 },
+        },
+      }),
+    )
+    expect(html).not.toContain('sp-message-time')
+    expect(html).toContain('缓存 50%')
   })
 })
 

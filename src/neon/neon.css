@@ -1225,6 +1225,8 @@
   align-items: center;
   gap: 7px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .sn-assistant-glyph {
@@ -1239,18 +1241,22 @@
   font-size: 13px;
   font-weight: 600;
   color: var(--sn-ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .sn-assistant-provider {
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  min-height: 20px;
+  max-width: 100%;
   padding: 0 7px;
   border-radius: 7px;
   background: var(--sn-surface-subtle);
   border: 1px solid var(--sn-border);
   font-size: 11px;
   color: var(--sn-ink-2);
+  overflow-wrap: anywhere;
 }
 
 .sn-assistant-body {
