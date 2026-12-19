@@ -179,13 +179,31 @@ async function run1() {
     const t = await lastAssistant().locator('.op-md').innerText()
     check(t.includes('回声：你好，改过的问题') && t.includes('上下文 0 条'), t)
   })
-  await step('chat: retry creates assistant sibling', async () => {
+  await step('chat: retry shows both versions side by side, set as context switches', async () => {
     const a = lastAssistant()
     await a.hover()
     await a.getByRole('button', { name: '重试' }).click()
     await opusIdle()
-    const ver = await lastAssistant().locator('.op-ver .op-ver-num').innerText()
-    check(ver.trim() === '2 / 2', 'version ' + ver)
+    const wrap = page.locator('.sp-compare-wrap').last()
+    const cards = wrap.locator('.sp-compare .sp-version')
+    check((await cards.count()) === 2, 'compare cards ' + (await cards.count()))
+    for (let i = 0; i < 2; i++) {
+      const t = await cards.nth(i).locator('.op-md').innerText()
+      check(t.includes('回声：你好，改过的问题'), `card ${i + 1}: ${t}`)
+    }
+    const pager = wrap.locator('.sp-compare-context .sp-compare-pager-num')
+    let num = (await pager.innerText()).trim()
+    check(num === '1/2', 'context after retry ' + num)
+    check(await cards.nth(0).evaluate((el) => el.classList.contains('is-context')), 'original reply not kept as context')
+    await cards.nth(1).getByRole('button', { name: '设为上下文' }).click()
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll('.sp-compare-wrap')
+      return all[all.length - 1]?.querySelector('.sp-compare-context .sp-compare-pager-num')?.textContent?.trim() === '2/2'
+    }, null, { timeout: 5000 }).catch(() => {})
+    num = (await pager.innerText()).trim()
+    check(num === '2/2', 'context after 设为上下文 ' + num)
+    check(await cards.nth(1).evaluate((el) => el.classList.contains('is-context')), 'second reply not context')
+    return num
   })
   await step('error recovery: HTTP 500 shown without server text, retry succeeds', async () => {
     await opusSend('失败一次的问题')
@@ -220,18 +238,22 @@ async function run1() {
     await page.getByRole('radiogroup', { name: '对话模式' }).getByRole('radio', { name: '涩涩', exact: true }).click()
     await opusSend('写一段春天')
     const a = lastAssistant()
-    const t = await a.locator('.op-md').innerText()
-    check(t.includes('春日小记') && t.includes('写一段春天'), t)
+    const t = (await a.locator('.op-md').innerText()).replace(/\s+/g, ' ').trim()
+    check(t === '春日小记 写一段春天。 风从河面吹来，柳枝刚冒出新芽。', 'not only document text: ' + t)
     check(!(await a.locator('.op-msg-err').count()), 'error shown')
-    const sum = await a.locator('.op-trace > summary').innerText()
-    check(/6 项/.test(sum), 'trace ' + sum)
-    return sum
+    check(!(await a.locator('.op-trace').count()), 'tool trace shown')
+    const all = await a.innerText()
+    for (const hidden of ['read_document', 'write_document', '工具', 'OK']) check(!all.includes(hidden), `reply shows ${hidden}: ${all.slice(0, 200)}`)
+    return t
   })
   await shot('03-opus-gemini.png')
   await step('涩涩模式 · OK without write is an error', async () => {
     await opusSend('跳过写入的请求')
-    const err = await lastAssistant().locator('.op-msg-err').innerText()
-    check(err.includes('模型没有写入正文'), err)
+    const a = lastAssistant()
+    const err = (await a.locator('.op-msg-err').innerText()).trim()
+    check(err === '回复未完成，请重试。', err)
+    const all = await a.innerText()
+    for (const leak of ['写入正文', '直接回复了内容', 'write_document', 'read_document', '工具', 'OK']) check(!all.includes(leak), `internal error shown (${leak}): ${all.slice(0, 200)}`)
     return err
   })
 
