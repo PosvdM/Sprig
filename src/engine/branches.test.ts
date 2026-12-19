@@ -252,6 +252,26 @@ describe('branch selection records', () => {
     expect(topic(looped).leafId).toBe(b1)
   })
 
+  it('hides a message whose id an earlier live row of another topic uses, as a lookup by id does', async () => {
+    const row = (id: string, topicId: string, parentId: string | null, updated: number, role: Message['role'] = 'assistant'): Message => ({ id, updated, topicId, parentId, role, text: id, status: 'done', mode: 'chat' })
+    const lib: Library = {
+      providers: [],
+      assistants: [],
+      presets: [],
+      topics: [
+        { id: 'main', updated: 10, assistantId: 'assistant-default', title: 'main', leafId: 'a1' },
+        { id: 'other', updated: 1, assistantId: 'assistant-default', title: 'other', leafId: 'b1' },
+      ],
+      messages: [row('b1', 'other', null, 1, 'user'), row('q1', 'main', null, 1, 'user'), row('a1', 'main', 'q1', 2), row('b1', 'main', 'q1', 3)],
+    }
+    const m = mock(new Map([['library', JSON.stringify(lib)], ['ui', JSON.stringify({ assistantId: 'assistant-default', topicId: 'main' })]]))
+    const engine = await createEngine(m.platform)
+    engine.chooseBranch('q1')
+    const main = engine.getSnapshot().topics.find((t) => t.id === 'main')!
+    expect(main.leafId).toBe('a1')
+    expect('branchChoices' in main).toBe(false)
+  })
+
   it('syncs the record and keeps it when an older version drops it', async () => {
     const ctx = await compared()
     ctx.engine.chooseBranch(byText(ctx, 'B1').id)
