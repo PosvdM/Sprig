@@ -1,7 +1,73 @@
 // Network helpers for OpenAI-compatible endpoints: address checks, streaming parse and safe error text.
+import type { CacheUsage } from '../contracts'
+import { isCacheUsage } from '../sync/schema'
 
 export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } }
-export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean }
+/**
+ * `usage`: the prompt cache use from the last usage object the response reported; null when that
+ * object lacks a usable prompt or cached token count, absent when the response reported none.
+ */
+export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; usage?: CacheUsage | null }
+
+/**
+ * The prompt cache use in an OpenAI-compatible `usage` object, or null. The cached count is
+ * `prompt_tokens_details.cached_tokens`, or `prompt_cache_hit_tokens` when the former is absent.
+ * A missing count is never taken as 0.
+ */
+export function reportedUsage(usage: unknown): CacheUsage | null {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
+  const u = usage as Record<string, any>
+  const details = u.prompt_tokens_details
+  const fromDetails = details && typeof details === 'object' ? details.cached_tokens : undefined
+  const cached = fromDetails ?? u.prompt_cache_hit_tokens
+  const out = { promptTokens: u.prompt_tokens, cachedTokens: cached }
+  return isCacheUsage(out) ? out : null
+}
+
+/** Largest part of an error body read by `rejectsUsageOption`. */
+const ERROR_BODY_LIMIT = 16 * 1024
+const USAGE_OPTION = /stream_options|include_usage/i
+
+/**
+ * True when an error response names `stream_options` or `include_usage`: the JSON fields
+ * `error.message`, `error.param`, `error.code`, `message`, or `detail` as a string or as FastAPI
+ * validation items (`loc`, `msg`), else the plain text body. Other JSON fields are not read, as
+ * some servers echo the whole request there. Reads at most 16 KiB; the text is never shown.
+ */
+export async function rejectsUsageOption(res: Response): Promise<boolean> {
+  if (!res.body) return false
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  try {
+    while (text.length < ERROR_BODY_LIMIT) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      text += decoder.decode(chunk.value, { stream: true })
+    }
+  } catch {
+    return false
+  } finally {
+    reader.cancel().catch(() => undefined)
+  }
+  let body: any
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return USAGE_OPTION.test(text)
+  }
+  const parts: unknown[] = []
+  if (body && typeof body === 'object') {
+    const error = body.error
+    if (error && typeof error === 'object') parts.push(error.message, error.param, error.code)
+    else parts.push(error)
+    parts.push(body.message)
+    const detail = body.detail
+    if (Array.isArray(detail)) for (const item of detail) parts.push(...(Array.isArray(item?.loc) ? item.loc : []), item?.msg)
+    else parts.push(detail)
+  }
+  return parts.some((p) => typeof p === 'string' && USAGE_OPTION.test(p))
+}
 
 /** Thrown for failures whose message is safe to show to the user. */
 export class SafeError extends Error {}
@@ -90,6 +156,9 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
       throw new SafeError('服务端返回的流数据无法解析')
     }
     if (event?.error) throw new SafeError('服务端在回复过程中报错')
+    // With include_usage the usage arrives in a final chunk whose choices are empty; some
+    // providers repeat a running total in other chunks, so the last one counts.
+    if (event?.usage != null) reply.usage = reportedUsage(event.usage)
     applyChoice(event?.choices?.[0], false)
     onDelta()
   }
@@ -122,6 +191,7 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
       throw new SafeError('连接中断，已保留收到的内容')
     }
     if (body?.error) throw new SafeError('服务端返回错误')
+    if (body?.usage != null) reply.usage = reportedUsage(body.usage)
     applyChoice(body?.choices?.[0], true)
     reply.finished = true
     onDelta()
