@@ -18,10 +18,13 @@
 ## 对话模式、预设与工具记录
 
 - **模式与标识**：代码和存储中使用内部模式值 `chat`（界面显示「普通对话」）和 `gemini`（界面显示「涩涩模式」，助手列表、消息标签和模式切换短标签为「涩涩」）。内置默认涩涩预设的内部 ID 为 `preset-gemini`，默认名称为「涩涩模式」。引擎与界面不限制模型名，兼容任意真实模型 ID。每次请求使用哪个服务商和模型见[模型选择](#模型选择)。
-- **助手系统提示词与文档前置提示词**：普通对话把非空的 `assistant.system` 作为请求的 system 消息，不使用 `preset.documentPrefix`。涩涩模式的 system 消息只有 `preset.system`，轮次指令只有 `preset.instruction`；预设的 `documentPrefix`（可选，供多个助手共用，缺省为空）和助手的系统提示词可能包含涩涩内容，因此作为文档的一部分放进本轮 `read_document` 的工具结果。第二、三次请求里的工具结果为 JSON，按顺序包含 `document_prefix`（前置提示词）、`assistant_setting`（助手设定）和必有的 `request`（套用模板后的本轮输入）；前两项去除首尾空白后为空时省略，原样发送，不做 `{{input}}` 模板替换。引擎按对象本身替换本轮这一条 `read_document` 结果，服务商给读、写两次工具调用使用相同 ID 时，`write_document` 的保存回执不受影响。第一次请求还没有工具结果，不含这两项。保存的 `trace` 只记录 `{"request": ...}`，所以回放历史轮次时不会重复发送旧内容，每轮（包括重答）只带发送时预设和助手的当前内容，已保存的助手和预设也不被改写。
+- **助手系统提示词与文档前置提示词**：普通对话把非空的 `assistant.system` 作为请求的 system 消息，不使用 `preset.documentPrefix`。涩涩模式的 system 消息只有 `preset.system`，轮次指令只有 `preset.instruction`；预设的 `documentPrefix`（可选，供多个助手共用，缺省为空）和助手的系统提示词可能包含涩涩内容，因此作为文档的一部分放进本轮 `read_document` 的工具结果。`read_document` 的工具结果为 JSON，按顺序包含 `document_prefix`（前置提示词）、`assistant_setting`（助手设定）和必有的 `request`（套用模板后的输入）；前两项去除首尾空白后为空时省略，原样发送，不做 `{{input}}` 模板替换。
+- **文档前缀的注入位置**：保存和同步的 `trace` 中，`read_document` 结果只有 `{"request": ...}`。`generate` 构造请求时取发送时预设和助手的最新内容（两项都为空时不注入），由 `contextFor` 放进当前路径上最早一轮可回放完整轨迹的涩涩回复中：取该轮第一条 `read_document` 结果（`readResultIndex`），且内容必须只有 `request` 一个字符串字段（`storedRequest`）。按工具调用所在的助手步骤对应结果，服务商在各步或各轮重复使用同一个调用 ID 时也不会错配。未选中分支、出错、取消或轨迹不完整的轮次不会回放轨迹，也就不会携带前缀。路径上没有这样的轮次时，`Turn.inject` 让本轮第二、三次请求中的读取结果携带前缀；引擎按对象本身替换这一条结果，服务商给读、写两次工具调用使用相同 ID 时，`write_document` 的保存回执不受影响。第一次请求还没有本轮工具结果。
+  - 这样同一路径上每次请求都以上一次请求的消息为前缀，包括三次请求之间和跨轮、重启之后，便于服务商复用提示词缓存；是否实际命中由服务商决定。修改前置提示词或助手设定后，下一次请求在同一位置发送新内容，前缀随之改变。
+  - 已保存的助手、预设和 `trace` 都不被改写。旧版本保存的 `trace` 不迁移，读取结果包含其他字段时不用来携带前缀，按原样回放。
 - **涩涩预设缺失行为**：助手处于 `gemini` 模式时，引擎按 `assistant.presetId` 查找未删除的预设，不回退到其他预设。仅当 `presetId === 'preset-gemini'` 且库中完全不存在 `preset-gemini` 记录（包括墓碑）时，才回退到 `defaultPreset()`。若指定的预设不存在或已删除，引擎不发起网络请求，直接将本轮助手回复记为 `error`（提示在「设置 → 助手」中重新选择预设），重新选定预设后可直接重试。
-- **工具记录（`Message.trace`）**：涩涩模式按 `read_document` → `write_document` → 最终普通回复（等于 `preset.expected`）三段往返执行，正文落盘并完成最终回复后才标记 `done`。构造下一轮上下文（`contextFor`）时只回放当前分支上状态为 `done` 的轮次；双方均为 `gemini` 模式且 `traceComplete(reply.trace)` 为真（每次工具调用均有对应响应、恰好一次 `write_document` 且末尾为无工具调用的普通回复）时回放完整工具轨迹，否则回放纯文本。编辑助手回复生成同级版本时，完整 `trace` 会同步更新 `write_document` 的参数和返回字数，不完整则丢弃 `trace`。
-- **界面展示与脱敏**：两个界面共用 `src/trace.ts` 解析工具明细。折叠态通过 `hasTraceIssue` 做轻量异常检查；展开时通过 `redactTraceValue` 和 `redactTraceString` 对敏感字段名、鉴权头、带凭据 URL、常见 Key 模式和本机用户目录做脱敏与截断，并兼容旧格式记录。
+- **工具记录（`Message.trace`）**：涩涩模式按 `read_document` → `write_document` → 最终普通回复（等于 `preset.expected`）三段往返执行，正文落盘并完成最终回复后才标记 `done`。第二次请求流式返回时，`documentPreview`（`src/engine/documentStream.ts`）从累积的 `write_document` 参数中取出 `text` 的已完整部分写入消息正文，不显示未完整的转义序列和其后的字段；参数一次整包返回时同样适用。完整参数仍另行校验，校验失败时这一轮记为出错。两种模式的流式正文都最多每 `STREAM_SAVE_MS` 落盘一次。构造下一轮上下文（`contextFor`）时只回放当前分支上状态为 `done` 的轮次；双方均为 `gemini` 模式且 `traceComplete(reply.trace)` 为真（每次工具调用均有对应响应、恰好一次 `write_document` 且末尾为无工具调用的普通回复）时回放完整工具轨迹，否则回放纯文本。编辑助手回复生成同级版本时，完整 `trace` 会同步更新 `write_document` 的参数和返回字数，不完整则丢弃 `trace`。
+- **界面展示**：两个界面的聊天区不显示工具记录、步骤、模式标签和最终的 `OK`，涩涩模式与普通对话使用相同的消息、等待和输入组件。涩涩回复的错误信息涉及工具协议时，`replyError`（`src/shared/MessageActions.tsx`）统一显示「回复未完成，请重试。」。
 
 ## 模型选择
 
@@ -44,6 +47,14 @@
 
 - `engine.forkTopic(messageId)` 复制当前路径并切换到同一助手下的新话题。选中回复时复制到该回复为止。选中提问时只复制此前的对话，把提问放入新话题的输入框，用户可修改后发送。草稿只在当前界面保留，未发送前不会写入聊天记录。新话题标题为「分支 · 」加原标题（原标题已有该前缀时不再叠加），并沿用原话题的 `modelOverride`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成或正在写入最终状态的回复时拒绝分支。
 - `Snapshot.generation`（`{ messageId, startedAt }`）在每次生成开始时记录助手回复的 ID 和 `Date.now()`，与 `busy` 同时设置和清除，供界面显示已等待的秒数。它只存在于内存快照，不入库、不同步。未发请求就记为错误的回复（如缺少模型或预设）不设置该字段。
+
+## 消息编辑、删除与版本对比
+
+- **编辑**：`engine.edit` 编辑提问时在原提问旁新建同级提问并发送，原提问及其后续保留。编辑助手回复时保存为同级新版本并选中它，不发请求，原回复及其后续保留。
+- **重答与上下文**：`engine.retry` 在同一提问下生成同级回复。只有提问是当前路径的末尾，或其选中回复是未完成的末轮时，新回复才成为选中分支；否则 `Topic.leafId` 保持不变，原回复和后续对话继续作为上下文，直到用户点「设为上下文」（`engine.chooseBranch`）。`chooseBranch` 选中该消息及其最近更新的后续，请求只带选中的版本。
+- **并排对比**：同一提问有多个回复时，`MessageGroup`（`src/shared/MessageActions.tsx`）把它们放在可横向滚动的对比卡片中，顶部的编号按钮和左右箭头用于定位。当前上下文的卡片显示「当前上下文」，其他卡片显示「设为上下文」。版本切换器放在操作栏最后。
+- **删除**：确认框用 `subtreeIds`（`src/engine/messageTree.ts`）计算该消息和全部后代的条数，确认后把这一集合传给 `engine.deleteMessage(id, expectedIds)`。引擎重新计算集合，不一致时不删除并提示重新确认；一致时为整棵子树写入墓碑，同级消息保留。选中分支在被删子树内时，移到剩余同级中已完成且最近更新的一条的最新后续，没有同级时移到父消息。话题正在生成回复时拒绝删除。同步合并后，`repairLeaves` 把指向已删除或已迁走消息的 `leafId` 按同样的规则重新指向话题内的消息。
+- **发送时间**：`Message.sentAt` 记录提问发送、回复开始生成或回复新版本保存的时间，流式输出和同步不改变它；没有该字段的旧记录用 `updated`。界面按这个时间排列同级版本。鼠标悬停在任一消息上时，整段对话的所有消息以 `MM/DD HH:mm` 显示时间，提问的时间在气泡上方，回复的时间在模型名旁；时间元素始终占位，显示时不改变布局。同步文档中 `sentAt` 必须是 `Date` 可表示的毫秒数（`isSentAt`），否则丢弃该字段。
 
 ## 界面偏好
 
@@ -95,6 +106,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 - **助手删除与话题恢复**：被删除的助手下若有删除方未见过的新消息（或接收了恢复消息的话题），会创建带「（已恢复）」标记的助手副本并将这些话题迁过去；没有新消息的旧话题保持隐藏。
 - **合并局限**：
   - 两台设备离线同时修改同一条服务商、助手、预设或话题元数据（包括 `modelOverride`）时，不做字段级合并，按 `pickRowWinner` 保留较新的一份。
+  - 不认识 `Message.sentAt` 的旧版本同步时会去掉该字段且不改变 `updated`，合并时保留带该字段的原行；旧版本设备修改过的消息会失去发送时间，回退为 `updated`。
   - `Topic.modelOverride` 和 `Message.providerId` 由同步模块校验：覆盖值必须是只含字符串 `providerId`、`model` 的对象（多余字段丢弃），`providerId` 必须是字符串，远端文档中有格式错误时整次同步停止。本机宽松读取时，如仅模型覆盖损坏，保留话题和消息，以空的服务商和模型标记覆盖失效，用户重新选模或恢复默认后才能发送。不认识这两个字段的旧版本在同步时会去掉它们且不改变 `updated`；这样的行与原行只差这两个字段，合并时保留原行。本机清除话题模型时总会写入更大的 `updated`，不会被旧值撤回。旧版本设备对同一行做了新的修改（如重命名话题、切换分支，或合并恢复时迁移消息）后，新版本更新且不含这两个字段，话题会回到跟随助手默认模型。
   - `Preset.documentPrefix` 必须是字符串，否则整行无效；没有该字段的旧预设照常读取，视为空。旧版本去掉该字段的同时间版本按上述规则不会覆盖原预设，旧版本设备对预设做了更新的修改后，前置提示词会丢失。
   - 已经在旧版本中被拆散、且双方输入都不再保留父消息原话题归属证据的旧记录，不会自动重新拼接。
@@ -155,6 +167,8 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 - `src/sync/recovery.test.ts`、`src/sync/keys.test.ts`、`src/sync/sync.test.ts`、`src/sync/dav.integration.test.ts`：合并恢复、加密密钥同步与 WebDAV 并发控制
 - `src/engine/guards.test.ts`、`src/engine/engine.test.ts`、`src/engine/fixes.test.ts`：异常库启动保护、服务地址校验、预设缺失与引擎核心流程
 - `src/engine/models.test.ts`：话题模型与带模型重答的实际请求、涩涩模式文档前置提示词与助手设定、话题分支、生成状态，以及相关字段的重启和同步
+- `src/engine/conversation.test.ts`：编辑、删除、重答时的选中分支、发送时间、正文流式预览，以及文档前缀在多轮请求中的位置
+- `src/shared/messageActions.test.ts`、`src/shared/pending.test.ts`：发送时间格式、错误文案和等待状态
 
 ```sh
 npx vitest run src/app

@@ -426,8 +426,14 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 6)
+      // 第 2 轮回放的首轮读取结果与第 1 轮发送的相同，前缀保持一致；第 2 轮自己的读取结果只含 request
       const previousRead = chats[3].body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'call_r1')
-      assert.deepEqual(JSON.parse(previousRead.content), { request: '请写一句关于春雨的描写' })
+      assert.equal(previousRead.content, document)
+      assert.deepEqual(chats[3].body.messages.slice(0, chats[2].body.messages.length), chats[2].body.messages)
+      for (const chat of chats.slice(4, 6)) {
+        const ownRead = chat.body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'call_r2')
+        assert.deepEqual(JSON.parse(ownRead.content), { request: '接着续写一句' })
+      }
       assert.ok(
         JSON.stringify(chats[3].body.messages).includes(docText1),
         '第 2 轮涩涩模式请求上下文应当携带第 1 轮写入的正文轨迹',
