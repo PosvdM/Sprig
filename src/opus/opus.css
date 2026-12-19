@@ -155,7 +155,9 @@
 @keyframes op-fade { to { opacity: 0; } }
 .op-msg.is-user { display: flex; flex-direction: column; align-items: flex-end; }
 .op-user-text { max-width: 82%; padding: 10px 15px; border-radius: 18px 18px 6px 18px; background: var(--user); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.75; }
-.op-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; min-width: 0; max-width: 100%; font-size: 12px; color: var(--muted); }
+.op-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-bottom: 6px; min-width: 0; max-width: 100%; font-size: 12px; color: var(--muted); }
+.op-meta-id { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.op-meta-id .op-sprig { flex: none; }
 .op-meta-model { color: var(--ink-2); font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
 .op-meta-provider { padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 5%, transparent); font-size: 11px; color: var(--muted); max-width: 100%; overflow-wrap: anywhere; }
 .op-md { font-size: 15.5px; line-height: 1.9; letter-spacing: .01em; color: var(--ink); overflow-wrap: anywhere; min-width: 0; }
@@ -207,6 +209,8 @@
 .op-compose-foot .op-model { height: 32px; max-width: min(46vw, 220px); font-size: 12.5px; }
 .op-tobottom { position: absolute; left: 50%; top: -44px; z-index: 2; display: grid; place-items: center; width: 34px; height: 34px; margin-left: -17px; border-radius: 12px; color: var(--ink-2); background: var(--paper); box-shadow: 0 0 0 1px var(--line-2), 0 4px 14px rgba(40, 30, 20, .12); }
 .op-tobottom:hover { color: var(--green-ink); }
+.op-bar-tobottom { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; flex: none; color: var(--ink-2); background: var(--paper); box-shadow: inset 0 0 0 1px var(--line-2); transition: background .12s, color .12s, box-shadow .12s; }
+.op-bar-tobottom:hover { color: var(--green-ink); background: var(--green-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 42%, var(--line-2)); }
 .op-compose-box { display: flex; align-items: flex-end; gap: 8px; width: 100%; max-width: var(--sp-chat-width, 90%); margin: 0 auto; padding: 10px 10px 10px 16px; border-radius: 20px; background: var(--paper); border: 1px solid var(--line-2); box-shadow: 0 2px 12px rgba(60, 50, 30, .055); transition: border-color .15s, box-shadow .15s; }
 .op-compose-box:focus-within { border-color: color-mix(in srgb, var(--green) 60%, var(--line-2)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 14%, transparent), 0 2px 12px rgba(60, 50, 30, .055); }
 .op-compose textarea { flex: 1; min-width: 0; border: 0; outline: none; background: none; resize: none; padding: 5px 0; font-size: 15px; line-height: 1.65; max-height: 260px; }

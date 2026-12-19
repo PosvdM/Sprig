@@ -253,15 +253,16 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
       await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
 
-      const compareVersions = page.locator('.sp-compare .sp-version')
+      const compareWrap = page.locator('.sp-compare-wrap').first()
+      const compareVersions = compareWrap.locator('.sp-compare .sp-version')
       assert.equal(await compareVersions.count(), 2, '重试后应并排展示 2 个同级回答')
       assert.equal((await compareVersions.nth(0).locator('.op-md').innerText()).trim(), '分支二回答B2')
       assert.equal((await compareVersions.nth(1).locator('.op-md').innerText()).trim(), '分支二重试回答B2-v2')
       assert.ok(await compareVersions.nth(0).evaluate((el) => el.classList.contains('is-context')), '重试完成后默认保留原有效回答为当前上下文')
-      assert.equal((await compareVersions.nth(0).locator('.op-ver .op-ver-num').innerText()).trim(), '1 / 2')
+      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/2')
       await compareVersions.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
       assert.ok(await compareVersions.nth(1).evaluate((el) => el.classList.contains('is-context')), '点击「设为上下文」后应切换当前上下文')
-      assert.equal((await compareVersions.nth(1).locator('.op-ver .op-ver-num').innerText()).trim(), '2 / 2')
+      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 5)
@@ -501,7 +502,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'opus')
       assert.equal((await page.locator('article.op-msg.is-user .op-user-text').nth(0).innerText()).trim(), '重载持久化问题')
       assert.equal((await page.locator('.sp-version.is-context .op-md').innerText()).trim(), '重载前回答-版本2')
-      assert.equal((await page.locator('.sp-version.is-context .op-ver .op-ver-num').innerText()).trim(), '2 / 2')
+      assert.equal((await page.locator('.sp-compare-wrap .sp-compare-pager-num').innerText()).trim(), '2/2')
 
       // 浏览器平台下秘密仅存于内存，重载后直接发消息应明确提示缺少 API Key，而非静默失败
       await sendInOpus(page, '重载后未重填Key发送')
@@ -537,7 +538,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       await page.locator('.sprig-neon').waitFor({ state: 'visible' })
       assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'neon')
       assert.equal((await page.locator('article.sn-msg-user .sn-user-bubble').nth(0).innerText()).trim(), '重载持久化问题')
-      assert.equal((await page.locator('.sp-version.is-context .sn-pager-count').innerText()).trim(), '2 / 2')
+      assert.equal((await page.locator('.sp-compare-wrap .sp-compare-pager-num').innerText()).trim(), '2/2')
 
       // Neon 中打开分支树并切换到版本 1
       await page.locator('.sn-tree-toggle-btn').click()

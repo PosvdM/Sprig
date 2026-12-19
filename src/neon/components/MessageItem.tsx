@@ -28,6 +28,7 @@ interface MessageItemProps {
   engine: Engine
   selected: boolean
   activeId: string
+  inCompare?: boolean
   theme: 'light' | 'dark'
   message: Message
   siblings: Message[]
@@ -53,6 +54,7 @@ export function MessageItem({
   engine,
   selected,
   activeId,
+  inCompare = false,
   theme,
   message,
   siblings,
@@ -240,7 +242,7 @@ export function MessageItem({
   }, [message.id, message.role, busy, hasText, hasBranches, siblings.length, onRetry, onForkTopic, onOpenBranchTree])
 
   const branchPager =
-    selected && hasBranches ? (
+    !inCompare && selected && hasBranches ? (
       <div className="sn-branch-pager" role="group" aria-label="同级分支版本切换">
         <button
           type="button"
@@ -340,6 +342,7 @@ export function MessageItem({
         activeId={activeId}
         providers={providers}
         busy={busy}
+        align={message.role === 'user' ? 'end' : 'start'}
         onSelectVersion={onChooseBranch}
         onOpenBranchTree={onOpenBranchTree}
         onClose={() => setVersionOpen(false)}
@@ -428,7 +431,8 @@ export function MessageItem({
   const isError = message.status === 'error'
   const isCancelled = message.status === 'cancelled'
   const msgProviderName = providerNameFor(providers, message.providerId)
-  const showToolbar = !editing && (!isPending || hasBranches)
+  const modelLabel = message.model || effectiveModelChoice?.model || '助手'
+  const showToolbar = !editing && (!isPending || Boolean(branchPager))
 
   return (
     <article
@@ -439,11 +443,15 @@ export function MessageItem({
       }${isPending ? ' is-pending' : ''}`}
     >
       <div className="sn-assistant-head">
-        <span className="sn-assistant-glyph" aria-hidden="true">
-          <SprigMark width={24} height={24} />
+        <span className="sn-assistant-id">
+          <span className="sn-assistant-glyph" aria-hidden="true">
+            <SprigMark width={24} height={24} />
+          </span>
+          <span className="sn-assistant-model" title={modelLabel}>{modelLabel}</span>
         </span>
-        <span className="sn-assistant-model">{message.model || effectiveModelChoice?.model || '助手'}</span>
-        {msgProviderName && <span className="sn-assistant-provider">{msgProviderName}</span>}
+        {msgProviderName && (
+          <span className="sn-assistant-provider" title={msgProviderName}>{msgProviderName}</span>
+        )}
         <MessageTime message={message} />
       </div>
 

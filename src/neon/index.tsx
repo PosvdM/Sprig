@@ -85,6 +85,9 @@ export default function NeonView({
   const [deleteTarget, setDeleteTarget] = useState<Topic | null>(null)
   const [highlightedId, setHighlightedId] = useState<string | null>(null)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [narrowLayout, setNarrowLayout] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 679px)').matches,
+  )
   const [dismissedError, setDismissedError] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
   const [desktopPickerOpen, setDesktopPickerOpen] = useState(false)
@@ -217,6 +220,14 @@ export default function NeonView({
 
   // Close transient drawers on Escape.
   useEffect(() => {
+    const mq = window.matchMedia('(max-width: 679px)')
+    const sync = () => setNarrowLayout(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
+
+  useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       if (renameTarget || deleteTarget) return
@@ -269,7 +280,7 @@ export default function NeonView({
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
     const near = distance < 96
     isNearBottomRef.current = near
-    setShowScrollBottom(!near && tree.activePath.length > 0)
+    setShowScrollBottom(distance > 240 && tree.activePath.length > 0)
   }
 
   function updateDraft(next: string) {
@@ -900,13 +911,24 @@ export default function NeonView({
                   </div>
                 ) : (
                   tree.activePath.map((active, idx) => (
-                    <MessageGroup key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id} active={active} siblings={getSiblings(tree, active.id).siblings}>
+                    <MessageGroup
+                      key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id}
+                      active={active}
+                      siblings={getSiblings(tree, active.id).siblings}
+                      ui="neon"
+                      theme={theme}
+                      providers={providers}
+                      busy={state.busy}
+                      onSelectVersion={handleChooseBranch}
+                      onOpenBranchTree={() => setTreeOpen(true)}
+                    >
                       {(msg, siblings, selected, meta) => (
                         <MessageItem
                           key={msg.id}
                           engine={engine}
                           selected={selected}
                           activeId={meta.activeId}
+                          inCompare={meta.compare}
                           theme={theme}
                           message={msg}
                           siblings={siblings}
@@ -934,20 +956,20 @@ export default function NeonView({
               </div>
             </div>
 
-            {showScrollBottom && (
-              <button
-                type="button"
-                className="sn-scroll-bottom"
-                onClick={() => scrollToBottom('smooth')}
-                aria-label="回到底部"
-                title="回到底部"
-              >
-                <ArrowDown size={15} strokeWidth={1.9} />
-                <span>回到底部</span>
-              </button>
-            )}
-
             <div className="sn-composer-region">
+              {showScrollBottom && !narrowLayout && (
+                <button
+                  type="button"
+                  className="sn-scroll-bottom"
+                  onClick={() => scrollToBottom('smooth')}
+                  aria-label="回到底部"
+                  title="回到底部"
+                >
+                  <ArrowDown size={15} strokeWidth={1.9} />
+                  <span>回到底部</span>
+                </button>
+              )}
+
               <div className="sn-composer-mobile-bar">
                 <ModelPicker
                   theme={theme}
@@ -996,6 +1018,18 @@ export default function NeonView({
                 <div className="sn-composer-foot">
                   <div className="sn-composer-meta">
                     <span className="sn-composer-hint">Enter 发送 · Shift+Enter 换行</span>
+                    {showScrollBottom && narrowLayout && (
+                      <button
+                        type="button"
+                        className="sn-scroll-bottom-inline"
+                        onClick={() => scrollToBottom('smooth')}
+                        aria-label="回到底部"
+                        title="回到底部"
+                      >
+                        <ArrowDown size={14} strokeWidth={1.9} />
+                        <span>回到底部</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="sn-composer-actions">

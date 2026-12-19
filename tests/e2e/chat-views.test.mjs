@@ -186,18 +186,27 @@ async function assertHoverTimestampsStable(page, ui) {
   }
 }
 
-async function assertPagerAfterMoreButton(cardLocator, ui) {
-  const ok = await cardLocator.evaluate((card, viewUi) => {
-    const toolbar = card.querySelector(viewUi === 'opus' ? '.op-tools' : '.sn-msg-toolbar')
-    const more = toolbar?.querySelector('button[aria-label="更多操作"]')
-    const pager = toolbar?.querySelector(viewUi === 'opus' ? '.op-ver' : '.sn-branch-pager')
-    if (!toolbar || !more || !pager) return false
-    const children = Array.from(toolbar.children)
-    const moreIdx = children.indexOf(more)
-    const pagerIdx = children.indexOf(pager)
-    return moreIdx >= 0 && pagerIdx > moreIdx && pagerIdx === children.length - 1
+async function assertCompareContextOutside(wrapLocator, ui, expectedText) {
+  const result = await wrapLocator.evaluate((wrap, viewUi) => {
+    const head = wrap.querySelector('.sp-compare-head')
+    const ctx = head?.querySelector('.sp-compare-context')
+    const label = ctx?.querySelector('.sp-compare-context-label')?.textContent?.trim() ?? ''
+    const num = ctx?.querySelector('.sp-compare-pager-num')?.textContent?.trim() ?? ''
+    const cards = Array.from(wrap.querySelectorAll('.sp-compare .sp-version'))
+    const inlinePagers = cards.reduce(
+      (sum, card) => sum + card.querySelectorAll(viewUi === 'opus' ? '.op-ver' : '.sn-branch-pager').length,
+      0,
+    )
+    const headRect = head?.getBoundingClientRect()
+    const ctxRect = ctx?.getBoundingClientRect()
+    const atRightEnd = Boolean(headRect && ctxRect && Math.abs(ctxRect.right - headRect.right) <= 4)
+    return { hasCtx: Boolean(ctx), label, num, inlinePagers, atRightEnd }
   }, ui)
-  assert.equal(ok, true, `${ui} 版本切换器必须位于操作栏最后且在更多按钮之后`)
+  assert.equal(result.hasCtx, true, `${ui} 对比区顶部必须显示上下文切换器`)
+  assert.equal(result.label, '上下文', `${ui} 对比区顶部切换器必须标明「上下文」`)
+  assert.equal(result.num, expectedText, `${ui} 对比区顶部上下文计数应为 ${expectedText}，实际：${result.num}`)
+  assert.equal(result.inlinePagers, 0, `${ui} 助手并排卡片内不得保留原版本切换器`)
+  assert.equal(result.atRightEnd, true, `${ui} 上下文切换器必须位于对比区顶部最右端`)
 }
 
 describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 E2E', { concurrency: 1 }, () => {
@@ -253,11 +262,12 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
       await firstOpusReply.getByRole('button', { name: '保存为新版本' }).click()
 
       assert.equal(mockA.chatRequests().length, reqCountBeforeOpusEdit, 'Opus 编辑助手回复不得发送网络请求')
-      const opusCards = page.locator('.sp-compare').first().locator('.sp-version')
+      const opusWrap = page.locator('.sp-compare-wrap').first()
+      const opusCards = opusWrap.locator('.sp-compare .sp-version')
       assert.equal(await opusCards.count(), 2)
       assert.equal((await opusCards.nth(1).locator('.op-md').innerText()).trim(), '第一轮手工润色版回答。')
       assert.ok(await opusCards.nth(1).evaluate((el) => el.classList.contains('is-context')))
-      await assertPagerAfterMoreButton(opusCards.nth(1), 'opus')
+      await assertCompareContextOutside(opusWrap, 'opus', '2/2')
 
       // 切回原始回答，验证第二轮延续对话完好保留
       await opusCards.nth(0).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
@@ -277,11 +287,12 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
       await secondNeonReply.getByRole('button', { name: '保存为新版本' }).click()
 
       assert.equal(mockA.chatRequests().length, reqCountBeforeNeonEdit, 'Neon 编辑助手回复不得发送网络请求')
-      const neonSecondCompare = page.locator('.sp-compare').last().locator('.sp-version')
+      const neonSecondWrap = page.locator('.sp-compare-wrap').last()
+      const neonSecondCompare = neonSecondWrap.locator('.sp-compare .sp-version')
       assert.equal(await neonSecondCompare.count(), 2)
       assert.ok((await neonSecondCompare.nth(1).innerText()).includes('第二轮 Neon 手工编辑版。'))
       assert.ok(await neonSecondCompare.nth(1).evaluate((el) => el.classList.contains('is-context')))
-      await assertPagerAfterMoreButton(neonSecondCompare.nth(1), 'neon')
+      await assertCompareContextOutside(neonSecondWrap, 'neon', '2/2')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
@@ -432,13 +443,11 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
           const more = toolbar?.querySelector('button[aria-label="更多操作"]')
           const del = toolbar?.querySelector('button[aria-label="删除消息"]')
           const pager = toolbar?.querySelector('.sn-branch-pager')
-          const children = toolbar ? Array.from(toolbar.children) : []
-          const pagerOk = !pager || (children.indexOf(pager) > children.indexOf(more) && children.indexOf(pager) === children.length - 1)
           return Boolean(
             more &&
               del &&
               Math.abs(more.getBoundingClientRect().top - del.getBoundingClientRect().top) < 8 &&
-              pagerOk,
+              !pager,
           )
         })
         return {
@@ -449,7 +458,7 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
       })
       assert.ok(neonNarrow.pageOverflow <= 1, `Neon 窄屏对比不得造成整页横向溢出：${neonNarrow.pageOverflow}`)
       assert.equal(neonNarrow.railScrollable, true, 'Neon 窄屏对比轨道应支持横滑')
-      assert.equal(neonNarrow.moreAligned, true, 'Neon 390px 对比卡片「更多」不得单独换行且版本切换应在末尾')
+      assert.equal(neonNarrow.moreAligned, true, 'Neon 390px 对比卡片「更多」不得单独换行且卡片内不应保留版本切换器')
       await maybeShot(page, 'mobile-compare-390')
 
       // 切回 Opus 检验窄屏对比与失败末轮默认选中重答
@@ -466,13 +475,11 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
           const more = toolbar?.querySelector('button[aria-label="更多操作"]')
           const del = toolbar?.querySelector('button[aria-label="删除消息"]')
           const pager = toolbar?.querySelector('.op-ver')
-          const children = toolbar ? Array.from(toolbar.children) : []
-          const pagerOk = !pager || (children.indexOf(pager) > children.indexOf(more) && children.indexOf(pager) === children.length - 1)
           return Boolean(
             more &&
               del &&
               Math.abs(more.getBoundingClientRect().top - del.getBoundingClientRect().top) < 8 &&
-              pagerOk,
+              !pager,
           )
         })
         return {
@@ -483,7 +490,7 @@ describe('Sprig 双界面新版交互、对比卡片、时间、删除与流式 
       })
       assert.ok(opusNarrow.pageOverflow <= 1, `Opus 窄屏对比不得造成整页横向溢出：${opusNarrow.pageOverflow}`)
       assert.equal(opusNarrow.railScrollable, true, 'Opus 窄屏对比轨道应支持横滑')
-      assert.equal(opusNarrow.moreAligned, true, 'Opus 390px 对比卡片「更多」不得单独换行且版本切换应在末尾')
+      assert.equal(opusNarrow.moreAligned, true, 'Opus 390px 对比卡片「更多」不得单独换行且卡片内不应保留版本切换器')
 
       // 失败末轮：新话题触发一次报错（队列为空返回 500），再点重试应默认选中新重答
       await page.setViewportSize({ width: 1280, height: 860 })

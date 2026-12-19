@@ -405,11 +405,23 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
     const toolbarSel = viewUi === 'opus' ? '.op-tools' : '.sn-msg-toolbar'
     const pagerSel = viewUi === 'opus' ? '.op-ver' : '.sn-branch-pager'
     const headSel = viewUi === 'opus' ? '.op-meta' : '.sn-assistant-head'
-    const firstCompare = document.querySelector('.sp-compare')
+    const firstWrap = document.querySelector('.sp-compare-wrap')
+    const head = firstWrap?.querySelector('.sp-compare-head')
+    const ctxSwitch = firstWrap?.querySelector('.sp-compare-context')
+    const firstCompare = firstWrap?.querySelector('.sp-compare')
     const compareCards = firstCompare ? Array.from(firstCompare.querySelectorAll('.sp-version')) : []
+    const headRect = head?.getBoundingClientRect()
+    const ctxRect = ctxSwitch?.getBoundingClientRect()
+    const headerFits = Boolean(
+      headRect &&
+        ctxRect &&
+        ctxRect.right <= headRect.right + 1 &&
+        ctxRect.right <= window.innerWidth + 1 &&
+        ctxRect.left >= headRect.left - 1,
+    )
     const cardChecks = compareCards.map((card, idx) => {
       const cardRect = card.getBoundingClientRect()
-      const head = card.querySelector(headSel)
+      const cardHead = card.querySelector(headSel)
       const cache = card.querySelector('.sp-message-cache')
       const toolbar = card.querySelector(toolbarSel)
       const moreBtn = toolbar?.querySelector('button[aria-label="更多操作"]')
@@ -417,33 +429,29 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
       const pager = toolbar?.querySelector(pagerSel)
       const children = toolbar ? Array.from(toolbar.children) : []
       const firstAction = children[0]
-      const moreIdx = moreBtn ? children.indexOf(moreBtn) : -1
-      const pagerIdx = pager ? children.indexOf(pager) : -1
       const cacheRect = cache?.getBoundingClientRect()
-      const headRect = head?.getBoundingClientRect()
+      const cardHeadRect = cardHead?.getBoundingClientRect()
       const moreRect = moreBtn?.getBoundingClientRect()
       const deleteRect = deleteBtn?.getBoundingClientRect()
       const firstRect = firstAction?.getBoundingClientRect()
-      const pagerRect = pager?.getBoundingClientRect()
       return {
         index: idx,
         isContext: card.classList.contains('is-context'),
-        headFits: Boolean(headRect && headRect.right <= cardRect.right + 1 && headRect.left >= cardRect.left - 1),
+        headFits: Boolean(cardHeadRect && cardHeadRect.right <= cardRect.right + 1 && cardHeadRect.left >= cardRect.left - 1),
         cacheFits: Boolean(cacheRect && cacheRect.right <= cardRect.right + 1 && cacheRect.left >= cardRect.left - 1),
         moreSharesRowWithDelete: Boolean(moreRect && deleteRect && Math.abs(moreRect.top - deleteRect.top) < 8),
         moreSharesRowWithFirst: Boolean(moreRect && firstRect && Math.abs(moreRect.top - firstRect.top) < 8),
         moreFits: Boolean(moreRect && moreRect.right <= cardRect.right + 1),
         hasPager: Boolean(pager),
-        pagerAtEnd: !pager || (moreIdx >= 0 && pagerIdx > moreIdx && pagerIdx === children.length - 1),
-        pagerFits: !pagerRect || pagerRect.right <= cardRect.right + 1,
       }
     })
     const singleCaches = Array.from(document.querySelectorAll('article:not(.sp-version article) .sp-message-cache'))
     const singleOverflow = singleCaches.some((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
-    return { pageOverflow, cardChecks, singleOverflow }
+    return { pageOverflow, headerFits, cardChecks, singleOverflow }
   }, ui)
 
   assert.ok(narrowCheck.pageOverflow <= 1, `${ui} 390px 窄屏不得造成整页横向溢出：${narrowCheck.pageOverflow}`)
+  assert.equal(narrowCheck.headerFits, true, `${ui} 390px 窄屏对比区顶部上下文切换器不得溢出视口`)
   assert.equal(narrowCheck.singleOverflow, false, `${ui} 390px 窄屏普通消息缓存标签不得溢出视口`)
   assert.equal(narrowCheck.cardChecks.length, 3)
   for (const card of narrowCheck.cardChecks) {
@@ -452,8 +460,7 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
     assert.equal(card.moreSharesRowWithDelete, true, `${ui} 390px 卡片 #${card.index + 1} 「更多」不得单独换行（应与删除同行）`)
     assert.equal(card.moreSharesRowWithFirst, true, `${ui} 390px 卡片 #${card.index + 1} 「更多」应与首排操作按钮同行`)
     assert.equal(card.moreFits, true, `${ui} 390px 卡片 #${card.index + 1} 「更多」不得溢出卡片`)
-    assert.equal(card.pagerAtEnd, true, `${ui} 390px 卡片 #${card.index + 1} 版本切换器必须保持在操作栏末尾`)
-    assert.equal(card.pagerFits, true, `${ui} 390px 卡片 #${card.index + 1} 版本切换器不得溢出卡片`)
+    assert.equal(card.hasPager, false, `${ui} 390px 卡片 #${card.index + 1} 内部不应保留版本切换器`)
   }
 
   // 拍下 390px 窄屏预览图（悬停态，展示对比卡片缓存命中率与修复后的操作栏）
