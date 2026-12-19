@@ -11,8 +11,12 @@
 | `tests/e2e/sync-settings.test.mjs` | 同步设置、密钥冲突提示、切换目录、旧版密码处理，以及 WebDAV 地址换算和创建 `sprig` 文件夹 |
 | `tests/e2e/chat-width.test.mjs` | 通过外观滑块调整横屏宽度，检查两套界面的实际宽度与本机偏好。 |
 | `tests/e2e/chat-ux.test.mjs` | 在两套界面中检查话题选模、单次重答、分支操作、助手编辑、等待状态与横竖屏布局。 |
-| `tests/e2e/document-prefix.test.mjs` | 检查前置提示词的保存、重载、复制和恢复默认。 |
-| `tests/e2e/mock-openai.mjs` | 本地回环 OpenAI 兼容服务（`GET /v1/models`、流式 SSE `POST /v1/chat/completions`、请求记录与中止检测） |
+| `tests/e2e/chat-views.test.mjs` | 在两套界面中检查悬停显示发送时间、编辑回复、并排对比与「设为上下文」、删除确认，以及涩涩模式的正文流式显示。 |
+| `tests/e2e/cache-views.test.mjs` | 在两套界面中检查回复时间旁的缓存命中率（数值、边界、「缓存 —」）、与时间一起悬停显现、并排卡片各自显示和 390px 窄屏不溢出；经本地模拟服务检查 SSE 尾帧、非流式 JSON 与 `prompt_cache_hit_tokens`、`stream_options` 被拒后的兼容重发、涩涩模式三次请求按 token 总数加权、缺一次 `usage` 时显示「缓存 —」、重答独立记录与重载后保留。 |
+| `tests/e2e/compare-toolbar.test.mjs` | 在两套界面中检查对比区顶部的「上下文 ‹ 1/3 ›」：位于顶部右端并在横滑时可见、编号只定位不改上下文、箭头和版本列表切换上下文、方向键浏览卡片、出错版本可查看、生成中禁用切换；以及卡片内和单条回复不显示切换器、提问切换器仍在操作栏末尾、390px 窄屏的顶栏、超长模型名、操作栏和回到底部按钮。还检查 Opus 对比区按钮和删除确认框按钮的计算样式、从长话题切到空话题后回底按钮不残留，以及 Neon 向上滚动约 150px 时显示回底按钮、不遮正文、点击后恢复跟随。Neon 在桌面和 390px 窄屏下滚到顶部后删除早期消息或切到短分支，检查回底按钮隐藏并恢复跟随，长对话中仍不强制跳到底部。 |
+| `tests/e2e/unanswered-question.test.mjs` | 在两套界面中检查末尾未回答的提问：删除唯一回答后不请求、草稿和提问保留、没有助手卡片、显示「重新回答」和提示且 390px 窄屏不溢出；「重新回答」不复制提问、选中新回答、生成期间不重复请求且请求不含已删回答；直接发送新提问成为同级版本、原提问可切回重答；编辑后切回原提问重答并续写时请求带完整的上下文。 |
+| `tests/e2e/document-prefix.test.mjs` | 检查前置提示词的保存、重载、复制和恢复默认，以及涩涩模式三轮 9 次请求中前置提示词的位置和消息前缀。 |
+| `tests/e2e/mock-openai.mjs` | 本地回环 OpenAI 兼容服务（`GET /v1/models`、流式 SSE 与非流式 JSON `POST /v1/chat/completions`、可选的 `usage` 尾帧和拒绝 `stream_options` 的 400 响应、请求记录与中止检测） |
 | `tests/e2e/vite-server.mjs` | 在回环地址 `127.0.0.1` 启动与关闭项目 Vite 开发服务器（默认端口 `1532`，支持传入临时端口或 `SPRIG_E2E_PORT`） |
 | `tests/e2e/browser.mjs` | 解析 Chromium 可执行文件，创建临时隔离上下文并拦截所有非回环外部请求 |
 
@@ -52,6 +56,7 @@ node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2
 | 变量名 | 说明 | 默认值 |
 | --- | --- | --- |
 | `SPRIG_E2E_BROWSER` | 指定 Chromium/Chrome 可执行文件路径（优先级最高） | 未设置时依次检查 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`、`CHROME_PATH`、`playwright-core` 默认路径、Playwright 本地缓存目录与系统浏览器 |
+| `SPRIG_SHOT_DIR` | `chat-ux.test.mjs`、`chat-views.test.mjs`、`cache-views.test.mjs` 和 `compare-toolbar.test.mjs` 保存验收截图的目录，建议使用被忽略的 `artifacts/` 下的目录 | 未设置时不截图 |
 | `SPRIG_E2E_PORT` | 使用 `startViteServer()` 默认参数时的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
 
 ## 覆盖范围
@@ -60,7 +65,7 @@ node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2
 
 1. **配置、流式对话、编辑分叉与重试**：在真实首页通过「设置」弹窗新建本地回环服务商与助手，完成流式多轮对话，编辑历史用户消息生成分叉、重试助手回复并切换版本，断言每次请求体仅包含当前活动路径，且携带 `Authorization: Bearer` 请求头。
 2. **中途取消生成**：在流式回复尚未结束时点击停止按钮，断言页面保留已接收片段并标记「已停止」、底层 HTTP 流被中止，且下一轮请求上下文跳过已取消轮次。
-3. **涩涩模式三段工具往返与假成功拦截**：切换到「涩涩」，验证 `read_document` → `write_document` → `OK` 完整三段请求体、6 项 `trace` 记录与工具返回值、气泡呈现写入正文而非 `OK`、工具明细展开可读、下一轮上下文携带工具轨迹；验证「读后直接回 OK」「跳过读取直接回 OK」「写入空白正文」三类假成功均报错且不将 `OK` 渲染为正文。
+3. **涩涩模式三段工具往返与假成功拦截**：切换到「涩涩」，验证 `read_document` → `write_document` → `OK` 完整三段请求体与工具返回值，气泡只呈现写入正文，不显示工具明细、模式标签和 `OK`。第 2 轮回放的首轮读取结果与第 1 轮发送的相同，请求以上一轮最后一次请求的消息为前缀，第 2 轮自己的读取结果只含 `request`。验证「读后直接回 OK」「跳过读取直接回 OK」「写入空白正文」三类假成功均报错且不将 `OK` 渲染为正文。
 4. **页面重载与双外观（桌面与窄屏）**：验证页面重载后本地数据与分支版本恢复、内存密钥清空后的 `API Key` 报错提示、重填 Key 后「保存 Key」与「拉取模型」走通 `GET /v1/models`；在「Opus」与「Neon」两种外观的桌面端与 `390×844` 窄屏视口下验证分支切换、话题抽屉、分支树抽屉、模式切换、流式对话、重载持久化及无横向溢出。
 5. **设置表单脏状态回归**：验证新建模型服务商点击「保存」并提示「已保存」后，「拉取模型」按钮立即变为可用并可拉取 `/v1/models`。
 

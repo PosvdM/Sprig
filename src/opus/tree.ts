@@ -21,11 +21,12 @@ export type Conversation = {
   path: Message[]
   onPath: Set<string>
   siblings: (m: Message) => Message[]
+  children: (id: string) => Message[]
   roots: TreeNode[]
   count: number
 }
 
-const byTime = (a: Message, b: Message) => a.updated - b.updated || a.id.localeCompare(b.id)
+const byTime = (a: Message, b: Message) => (a.sentAt ?? a.updated) - (b.sentAt ?? b.updated) || a.id.localeCompare(b.id)
 
 /** 只取当前话题的未删除消息，从 topic.leafId 沿 parentId 回溯得到显示路径。 */
 export function conversation(state: Snapshot): Conversation {
@@ -58,6 +59,7 @@ export function conversation(state: Snapshot): Conversation {
     path,
     onPath: seen,
     siblings: m => kids.get(m.parentId && byId.has(m.parentId) ? m.parentId : null) ?? [m],
+    children: id => kids.get(id) ?? [],
     roots: (kids.get(null) ?? []).map(m => nodes.get(m.id)!),
     count: messages.length,
   }

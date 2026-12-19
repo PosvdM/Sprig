@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
@@ -15,7 +15,16 @@ import { ModelPickerPopover } from '../shared/ModelPickerPopover'
 import { PendingState } from '../shared/PendingState'
 import { useLongPress } from '../shared/useLongPress'
 import { VersionListPopover } from '../shared/VersionListPopover'
-import { conversation, hasTraceIssue, layout, leafCount, parseTrace, preview, redactText, traceSignature } from './tree'
+import {
+  ContextButton,
+  DeleteMessage,
+  MessageGroup,
+  MessageTime,
+  replyError,
+  RetryQuestionButton,
+  UnansweredQuestionHint,
+} from '../shared/MessageActions'
+import { conversation, layout, leafCount, preview, redactText } from './tree'
 import type { Branch, BranchRow } from './tree'
 import sprigAppIcon from '../assets/sprig-app.svg'
 import sprigAppSmallIcon from '../assets/sprig-app-small.svg'
@@ -91,8 +100,8 @@ function Icon({ label, onClick, children, active, disabled, className }: {
 
 type Confirm = { title: string; body: string; action: string; run: () => void }
 type RetryPickerState = { message: Message; anchorEl: HTMLElement } | null
-type VersionPopoverState = { messageId: string; siblings: Message[]; anchorEl: HTMLElement } | null
-type MessageMenuState = { message: Message; siblings: Message[]; anchorEl: HTMLElement } | null
+type VersionPopoverState = { activeId: string; messageId: string; siblings: Message[]; anchorEl: HTMLElement; align?: 'start' | 'end' } | null
+type MessageMenuState = { activeId: string; message: Message; siblings: Message[]; anchorEl: HTMLElement; canRetryUser?: boolean } | null
 type AssistantMenuState = { assistant: Assistant; point: { x: number; y: number } } | null
 
 /** 只在纵向滚动分支树，保持左侧连线可见；scrollIntoView 会同时横向滚动。 */
@@ -232,11 +241,23 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
   // 新内容到达时，仅当读者停留在底部才跟随滚动。
   const last = path[path.length - 1]
+  const streaming = state.generation && state.messages.find(m => m.id === state.generation?.messageId)
   useLayoutEffect(() => {
     const el = scroller.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [path.length, last?.text, last?.id])
-  useEffect(() => { stick.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight }, [state.topicId])
+    if (!el) return
+    if (stick.current) {
+      el.scrollTop = el.scrollHeight
+      setAway(false)
+    } else {
+      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 400)
+    }
+  }, [path.length, last?.text, last?.id, streaming?.text])
+  useEffect(() => {
+    stick.current = true
+    setAway(false)
+    const el = scroller.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [state.topicId])
 
   const onScroll = () => {
     const el = scroller.current
@@ -308,7 +329,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
   const handleRetry = (m: Message, choice?: ModelChoice) => {
     if (state.busy) return
-    stick.current = true
+    if (m.role === 'user') stick.current = true
     act(engine.retry(m.id, choice))
   }
 
@@ -471,7 +492,6 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
               >
                 <span className="op-asst-dot" aria-hidden="true">{a.name.slice(0, 1) || '·'}</span>
                 <span className="op-asst-name">{name}</span>
-                {a.mode === 'gemini' && <span className="op-asst-mode" title="涩涩模式">涩涩</span>}
               </button>
               <span className="op-asst-tools">
                 <Icon
@@ -610,9 +630,25 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
   const messageMenuItems = useMemo<ActionMenuItem[]>(() => {
     if (!messageMenu) return []
-    const { message: m, siblings: sibs, anchorEl } = messageMenu
+    const { activeId, message: m, siblings: sibs, anchorEl, canRetryUser } = messageMenu
     const items: ActionMenuItem[] = []
     if (m.role === 'user') {
+      if (canRetryUser) {
+        items.push({
+          id: 'retry',
+          label: '重新回答',
+          icon: <RotateCcw size={14} />,
+          disabled: state.busy,
+          onSelect: () => handleRetry(m),
+        })
+        items.push({
+          id: 'switch-retry',
+          label: '切换模型回答',
+          icon: <Sparkles size={14} />,
+          disabled: state.busy,
+          onSelect: () => setRetryPicker({ message: m, anchorEl }),
+        })
+      }
       items.push({
         id: 'edit',
         label: '编辑并分叉',
@@ -630,6 +666,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
       }
     } else {
       if (m.text.trim()) {
+        items.push({ id: 'edit', label: '编辑', icon: <Pencil size={14} />, disabled: state.busy, onSelect: () => setEditing(m.id) })
         items.push({
           id: 'copy',
           label: '复制内容',
@@ -672,7 +709,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         id: 'versions',
         label: `查看全部版本（${sibs.length}）`,
         icon: <Layers size={14} />,
-        onSelect: () => setVersionPopover({ messageId: m.id, siblings: sibs, anchorEl }),
+        onSelect: () => setVersionPopover({ activeId, messageId: m.id, siblings: sibs, anchorEl }),
       })
     }
     return items
@@ -713,6 +750,17 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
           </div>
           <span className="op-grow" />
           {assistant && !mobile && modelMode}
+          {mobile && away && path.length > 0 && (
+            <button
+              type="button"
+              className="op-bar-tobottom"
+              onClick={toBottom}
+              aria-label="回到最新消息"
+              title="回到最新消息"
+            >
+              <ArrowDown size={15} />
+            </button>
+          )}
           <button type="button" className={'op-branch-btn' + (treeOpen ? ' is-on' : '') + (branching ? ' has-branch' : '')} onClick={() => setTreeOpen(o => !o)}
             aria-label={(treeOpen ? '收起分支树' : '展开分支树') + (leaves > 1 ? `，共 ${leaves} 条分支` : '')} aria-expanded={treeOpen} title={treeOpen ? '收起分支树' : '展开分支树'}>
             <GitBranch size={16} aria-hidden="true" />
@@ -750,146 +798,150 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                 </div>
               )
             ) : (
-              <div className="op-blank"><Sprig size={48} /><p>{assistant.mode === 'gemini' ? '涩涩模式已开启，' : ''}写下第一句话开始。</p></div>
+              <div className="op-blank"><Sprig size={48} /><p>写下第一句话开始。</p></div>
             ))}
-            {path.map(m => {
-              const sibs = conv.siblings(m)
-              const idx = sibs.findIndex(s => s.id === m.id)
-              const pending = m.status === 'pending'
-              const hasText = Boolean(m.text.trim())
-              const msgProviderName = providerNameFor(liveProviders, m.providerId)
-              const startedAt = pending && state.generation?.messageId === m.id ? state.generation.startedAt : undefined
-              const showTools = editing !== m.id && (!pending || sibs.length > 1)
+            {path.map((active, pathIdx) => (
+              <MessageGroup
+                key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id}
+                active={active}
+                siblings={conv.siblings(active)}
+                ui="opus"
+                theme={theme}
+                providers={liveProviders}
+                busy={state.busy}
+                onSelectVersion={id => engine.chooseBranch(id)}
+                onOpenBranchTree={id => showInTree(id)}
+              >
+                {(m, sibs, selected, meta) => {
+                  const idx = sibs.findIndex(s => s.id === m.id)
+                  const pending = m.status === 'pending'
+                  const hasText = Boolean(m.text.trim())
+                  const msgProviderName = providerNameFor(liveProviders, m.providerId)
+                  const modelLabel = m.model || effectiveModel.choice?.model || assistant?.name || '助手'
+                  const startedAt = pending && state.generation?.messageId === m.id ? state.generation.startedAt : undefined
+                  const showInlinePager = !meta.compare && selected && sibs.length > 1
+                  const showTools = editing !== m.id && (!pending || showInlinePager)
+                  const canRetryUser =
+                    m.role === 'user' &&
+                    selected &&
+                    pathIdx === path.length - 1 &&
+                    leafId === m.id &&
+                    conv.children(m.id).length === 0
 
-              return (
-                <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '')}>
-                  {m.role === 'assistant' && (
-                    <div className="op-meta">
-                      <Sprig size={16} />
-                      <span className="op-meta-model">{m.model || effectiveModel.choice?.model || assistant?.name || '助手'}</span>
-                      {msgProviderName && <span className="op-meta-provider">{msgProviderName}</span>}
-                      {m.mode === 'gemini' && <span className="op-meta-mode">涩涩</span>}
-                    </div>
-                  )}
-                  {editing === m.id ? (
-                    <EditBox initial={m.text} onCancel={() => setEditing(null)} onSave={text => { setEditing(null); stick.current = true; act(engine.edit(m.id, text)) }} disabled={state.busy} />
-                  ) : m.role === 'user' ? (
-                    <div className="op-user-text">{m.text}</div>
-                  ) : (
-                    <div className="op-md">
-                      {m.text ? (
-                        <>
-                          <Markdown text={m.text} />
-                          {pending && m.mode === 'chat' && <span className="op-caret" aria-hidden="true" />}
-                          {pending && m.mode === 'gemini' && (
-                            <PendingState
-                              ui="opus"
-                              theme={theme}
-                              mode="gemini"
-                              trace={m.trace}
-                              hasText
-                              startedAt={startedAt}
-                              inline
-                              onCancel={() => engine.cancel()}
-                            />
+                  return (
+                    <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing === m.id ? ' is-editing' : '')}>
+                      {m.role === 'user' && <MessageTime message={m} />}
+                      {m.role === 'assistant' && (
+                        <div className="op-meta">
+                          <span className="op-meta-id">
+                            <Sprig size={16} />
+                            <span className="op-meta-model" title={modelLabel}>{modelLabel}</span>
+                          </span>
+                          {msgProviderName && <span className="op-meta-provider" title={msgProviderName}>{msgProviderName}</span>}
+                          <MessageTime message={m} />
+                        </div>
+                      )}
+                      {editing === m.id ? (
+                        <EditBox isReply={m.role === 'assistant'} initial={m.text} onCancel={() => setEditing(null)} onSave={text => { setEditing(null); if (m.role === 'user') stick.current = true; act(engine.edit(m.id, text)) }} disabled={state.busy} />
+                      ) : m.role === 'user' ? (
+                        <div className="op-user-text">{m.text}</div>
+                      ) : (
+                        <div className="op-md">
+                          {m.text ? (
+                            <>
+                              <Markdown text={m.text} />
+                              {pending && <span className="op-caret" aria-hidden="true" />}
+                            </>
+                          ) : pending ? (
+                            <PendingState ui="opus" theme={theme} startedAt={startedAt} onCancel={() => engine.cancel()} />
+                          ) : m.status !== 'error' ? (
+                            <p className="op-muted">（没有内容）</p>
+                          ) : null}
+                        </div>
+                      )}
+                      {m.status === 'error' && <p className="op-msg-err">{redactText(replyError(m), 400)}</p>}
+                      {m.status === 'cancelled' && <p className="op-muted op-small">已停止</p>}
+                      {showTools && (
+                        <div className="op-tools">
+                          {!pending && hasText && (
+                            <Icon label={copied === m.id ? '已复制' : '复制'} onClick={() => copy(m)}>
+                              {copied === m.id ? <Check size={14} /> : <Copy size={14} />}
+                            </Icon>
                           )}
-                        </>
-                      ) : pending ? (
-                        <PendingState
-                          ui="opus"
-                          theme={theme}
-                          mode={m.mode}
-                          trace={m.trace}
-                          hasText={false}
-                          startedAt={startedAt}
-                          onCancel={() => engine.cancel()}
-                        />
-                      ) : m.status !== 'error' ? (
-                        <p className="op-muted">（没有内容）</p>
-                      ) : null}
-                    </div>
-                  )}
-                  {m.trace && m.trace.length > 0 && (
-                    <OpusTrace
-                      trace={m.trace}
-                      traceSig={traceSignature(m.trace)}
-                      isGeminiMode={m.mode === 'gemini'}
-                      hasError={m.status === 'error'}
-                    />
-                  )}
-                  {m.status === 'error' && <p className="op-msg-err">{m.error ? redactText(m.error, 400) : '生成失败'}</p>}
-                  {m.status === 'cancelled' && <p className="op-muted op-small">已停止</p>}
-                  {showTools && (
-                    <div className="op-tools">
-                      {sibs.length > 1 && (
-                        <span className="op-ver" role="group" aria-label={`版本 ${idx + 1}/${sibs.length}`}>
-                          <button type="button" aria-label="上一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '上一版本'} disabled={idx <= 0 || state.busy} onClick={() => !state.busy && idx > 0 && engine.chooseBranch(sibs[idx - 1].id)}><ChevronLeft size={14} /></button>
-                          <button
-                            type="button"
-                            className="op-ver-num"
-                            title="打开同级版本列表"
-                            aria-haspopup="dialog"
-                            aria-expanded={versionPopover?.messageId === m.id}
-                            aria-label={`第 ${idx + 1} 个版本，共 ${sibs.length} 个，打开版本列表`}
-                            onClick={e => {
-                              const el = e.currentTarget
-                              setVersionPopover(curr => (curr?.messageId === m.id ? null : { messageId: m.id, siblings: sibs, anchorEl: el }))
-                            }}
-                          >
-                            {idx + 1} / {sibs.length}
-                          </button>
-                          <button type="button" aria-label="下一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '下一版本'} disabled={idx >= sibs.length - 1 || state.busy} onClick={() => !state.busy && idx < sibs.length - 1 && engine.chooseBranch(sibs[idx + 1].id)}><ChevronRight size={14} /></button>
-                        </span>
+                          {!pending && canRetryUser && (
+                            <RetryQuestionButton busy={state.busy} onRetry={() => handleRetry(m)} />
+                          )}
+                          {!pending && m.role === 'assistant' && (
+                            <>
+                              <Icon label="重试" onClick={() => handleRetry(m)} disabled={state.busy}><RotateCcw size={14} /></Icon>
+                              <button
+                                type="button"
+                                className="op-tool-btn"
+                                disabled={state.busy}
+                                aria-label="切换模型回答"
+                                title="切换模型重新回答（仅本次生效）"
+                                onClick={e => {
+                                  const el = e.currentTarget
+                                  setRetryPicker(curr => (curr?.message.id === m.id ? null : { message: m, anchorEl: el }))
+                                }}
+                              >
+                                <Sparkles size={13} aria-hidden="true" />
+                                <span>切换模型回答</span>
+                              </button>
+                            </>
+                          )}
+                          {m.role === 'assistant' && m.status === 'done' && sibs.length > 1 && (
+                            <ContextButton selected={selected} busy={state.busy} onSelect={() => engine.chooseBranch(m.id)} />
+                          )}
+                          {!pending && hasText && (
+                            <Icon label="编辑" onClick={() => setEditing(m.id)} disabled={state.busy}><Pencil size={14} /></Icon>
+                          )}
+                          {!pending && <DeleteMessage className="op-icon" engine={engine} message={m} busy={state.busy} />}
+                          {!pending && (
+                            <Icon
+                              label="更多操作"
+                              active={messageMenu?.message.id === m.id}
+                              onClick={e => {
+                                const el = e.currentTarget
+                                setMessageMenu(curr => (curr?.message.id === m.id ? null : { activeId: meta.activeId, message: m, siblings: sibs, anchorEl: el, canRetryUser }))
+                              }}
+                            >
+                              <MoreHorizontal size={14} />
+                            </Icon>
+                          )}
+                          {showInlinePager && (
+                            <span className="op-ver" role="group" aria-label={`版本 ${idx + 1}/${sibs.length}`}>
+                              <button type="button" aria-label="上一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '上一版本'} disabled={idx <= 0 || state.busy} onClick={() => !state.busy && idx > 0 && engine.chooseBranch(sibs[idx - 1].id)}><ChevronLeft size={14} /></button>
+                              <button
+                                type="button"
+                                className="op-ver-num"
+                                title="打开同级版本列表"
+                                aria-haspopup="dialog"
+                                aria-expanded={versionPopover?.messageId === m.id}
+                                aria-label={`第 ${idx + 1} 个版本，共 ${sibs.length} 个，打开版本列表`}
+                                onClick={e => {
+                                  const el = e.currentTarget
+                                  setVersionPopover(curr => (curr?.messageId === m.id ? null : { activeId: meta.activeId, messageId: m.id, siblings: sibs, anchorEl: el, align: m.role === 'user' ? 'end' : 'start' }))
+                                }}
+                              >
+                                {idx + 1} / {sibs.length}
+                              </button>
+                              <button type="button" aria-label="下一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '下一版本'} disabled={idx >= sibs.length - 1 || state.busy} onClick={() => !state.busy && idx < sibs.length - 1 && engine.chooseBranch(sibs[idx + 1].id)}><ChevronRight size={14} /></button>
+                            </span>
+                          )}
+                        </div>
                       )}
-                      {!pending && hasText && (
-                        <Icon label={copied === m.id ? '已复制' : '复制'} onClick={() => copy(m)}>
-                          {copied === m.id ? <Check size={14} /> : <Copy size={14} />}
-                        </Icon>
-                      )}
-                      {!pending && m.role === 'user' && (
-                        <Icon label="编辑" onClick={() => setEditing(m.id)} disabled={state.busy}><Pencil size={14} /></Icon>
-                      )}
-                      {!pending && m.role === 'assistant' && (
-                        <>
-                          <Icon label="重试" onClick={() => handleRetry(m)} disabled={state.busy}><RotateCcw size={14} /></Icon>
-                          <button
-                            type="button"
-                            className="op-tool-btn"
-                            disabled={state.busy}
-                            aria-label="切换模型回答"
-                            title="切换模型重新回答（仅本次生效）"
-                            onClick={e => {
-                              const el = e.currentTarget
-                              setRetryPicker(curr => (curr?.message.id === m.id ? null : { message: m, anchorEl: el }))
-                            }}
-                          >
-                            <Sparkles size={13} aria-hidden="true" />
-                            <span>切换模型回答</span>
-                          </button>
-                        </>
-                      )}
-                      {!pending && (
-                        <Icon
-                          label="更多操作"
-                          active={messageMenu?.message.id === m.id}
-                          onClick={e => {
-                            const el = e.currentTarget
-                            setMessageMenu(curr => (curr?.message.id === m.id ? null : { message: m, siblings: sibs, anchorEl: el }))
-                          }}
-                        >
-                          <MoreHorizontal size={14} />
-                        </Icon>
-                      )}
-                    </div>
-                  )}
-                </article>
-              )
-            })}
+                      {editing !== m.id && canRetryUser && <UnansweredQuestionHint />}
+                    </article>
+                  )
+                }}
+              </MessageGroup>
+            ))}
           </div>
         </div>
 
         <form className="op-compose" onSubmit={e => { e.preventDefault(); send() }}>
-          {away && (
+          {!mobile && away && path.length > 0 && (
             <button type="button" className="op-tobottom" onClick={toBottom} aria-label="回到最新消息" title="回到最新消息"><ArrowDown size={15} /></button>
           )}
           <div className={'op-compose-box' + (mobile ? ' is-stacked' : '')}>
@@ -897,7 +949,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
               value={draft}
               onChange={setDraft}
               disabled={!assistant}
-              placeholder={!assistant ? '先添加助手' : !effectiveModel.ready ? (effectiveModel.hasAnyModels ? '可先输入草稿，发送前在上方选择模型' : '可先输入草稿，配置模型后发送') : mobile || touch ? (assistant.mode === 'gemini' ? '在涩涩模式下写点什么' : '输入消息') : (assistant.mode === 'gemini' ? '涩涩模式 · Enter 发送，Shift+Enter 换行' : '输入消息，Enter 发送，Shift+Enter 换行')}
+              placeholder={!assistant ? '先添加助手' : !effectiveModel.ready ? (effectiveModel.hasAnyModels ? '可先输入草稿，发送前在上方选择模型' : '可先输入草稿，配置模型后发送') : mobile || touch ? '输入消息' : '输入消息，Enter 发送，Shift+Enter 换行'}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey && !isImeEnter(e) && !mobile && !touch) { e.preventDefault(); send() }
               }}
@@ -946,7 +998,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         defaultChoice={effectiveModel.defaultChoice}
         messageChoice={retryMessageChoice}
         disabled={state.busy}
-        align="start"
+        align={retryPicker?.message.role === 'user' ? 'end' : 'start'}
         preferredPlacement="top"
         onSelect={choice => {
           if (retryPicker) handleRetry(retryPicker.message, choice)
@@ -961,9 +1013,10 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         theme={theme}
         anchorEl={versionPopover?.anchorEl ?? null}
         siblings={versionPopover?.siblings ?? []}
-        activeId={versionPopover?.messageId ?? ''}
+        activeId={versionPopover?.activeId ?? ''}
         providers={liveProviders}
         busy={state.busy}
+        align={versionPopover?.align ?? 'start'}
         onSelectVersion={id => {
           if (!state.busy) engine.chooseBranch(id)
         }}
@@ -1014,65 +1067,6 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   )
 }
 
-/** 仅在展开时解析并脱敏明细，配合 traceSig 与 memo 避免流式输出期间重复解析历史记录。 */
-const OpusTrace = memo(function OpusTrace({
-  trace,
-  traceSig,
-  isGeminiMode,
-  hasError,
-}: {
-  trace: Record<string, unknown>[]
-  traceSig: string
-  isGeminiMode: boolean
-  hasError: boolean
-}) {
-  const [open, setOpen] = useState(false)
-  const count = trace.length
-  const hasIssue = useMemo(
-    () => (count > 0 ? hasError || hasTraceIssue(trace) : false),
-    [count, hasError, traceSig, trace],
-  )
-  const items = useMemo(
-    () => (open && count > 0 ? parseTrace(trace) : []),
-    [open, count, traceSig, trace],
-  )
-  if (count === 0) return null
-  return (
-    <details className="op-trace" open={open}>
-      <summary
-        onClick={e => {
-          e.preventDefault()
-          setOpen(v => !v)
-        }}
-      >
-        <span>{isGeminiMode ? '涩涩模式工具明细' : '工具明细'} · {count} 项</span>
-        {hasIssue && <span className="op-trace-flag is-error">有异常</span>}
-      </summary>
-      {open && items.map(item => {
-        const hasDetails = Object.keys(item.details).length > 0
-        const canOpen = Boolean(item.body || hasDetails)
-        return (
-          <details key={item.index} className={'op-trace-item is-' + item.tone}>
-            <summary className={canOpen ? undefined : 'is-static'}>
-              <span className="op-trace-idx">{item.index + 1}</span>
-              <span className="op-trace-title">{item.title}</span>
-              {item.status && <span className={'op-trace-status is-' + item.tone}>{item.status}</span>}
-              {item.summary && <span className="op-trace-summary">{item.summary}</span>}
-            </summary>
-            {item.body && (
-              <div className="op-trace-body">
-                {item.bodyLabel && <div className="op-trace-body-label">{item.bodyLabel}</div>}
-                <div className="op-trace-text">{item.body}</div>
-              </div>
-            )}
-            {hasDetails && <pre>{JSON.stringify(item.details, null, 2)}</pre>}
-          </details>
-        )
-      })}
-    </details>
-  )
-})
-
 function AutoText(props: { value: string; onChange: (v: string) => void; onKeyDown?: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void; placeholder?: string; disabled?: boolean; autoFocus?: boolean }) {
   const ref = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
@@ -1087,7 +1081,7 @@ function AutoText(props: { value: string; onChange: (v: string) => void; onKeyDo
   )
 }
 
-function EditBox({ initial, onSave, onCancel, disabled }: { initial: string; onSave: (t: string) => void; onCancel: () => void; disabled?: boolean }) {
+function EditBox({ initial, onSave, onCancel, disabled, isReply }: { isReply: boolean; initial: string; onSave: (t: string) => void; onCancel: () => void; disabled?: boolean }) {
   const [text, setText] = useState(initial)
   const ok = text.trim() && !disabled
   return (
@@ -1098,10 +1092,10 @@ function EditBox({ initial, onSave, onCancel, disabled }: { initial: string; onS
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isImeEnter(e) && ok) { e.preventDefault(); onSave(text.trim()) }
         }} />
       <div className="op-edit-act">
-        <span className="op-muted op-small">保存后生成新的分支</span>
+        <span className="op-muted op-small">{isReply ? '保存为同级新版本，不重新请求' : '保存后生成新的分支并发送'}</span>
         <span className="op-grow" />
         <button type="button" className="op-btn is-quiet" onClick={onCancel}>取消</button>
-        <button type="button" className="op-btn" disabled={!ok} onClick={() => onSave(text.trim())}>保存并发送</button>
+        <button type="button" className="op-btn" disabled={!ok} onClick={() => onSave(text.trim())}>{isReply ? '保存为新版本' : '保存并发送'}</button>
       </div>
     </div>
   )

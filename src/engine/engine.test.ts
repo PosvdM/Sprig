@@ -250,6 +250,9 @@ describe('branches', () => {
 
     ctx.replies.push(() => text('A2b'))
     await ctx.engine.retry(a2.id)
+    // The finished reply stays selected until the new one is chosen.
+    expect(path(ctx.engine).map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2', 'A2'])
+    ctx.engine.chooseBranch(ctx.engine.getSnapshot().messages.find((m) => m.text === 'A2b')!.id)
     const retried = path(ctx.engine)
     expect(retried.map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2', 'A2b'])
     expect(retried[3].parentId).toBe(q2.id)

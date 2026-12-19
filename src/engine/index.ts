@@ -1,8 +1,11 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
-import type { Assistant, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import type { Assistant, CacheUsage, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import { documentPreview } from './documentStream'
+import { subtreeIds } from './messageTree'
 import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize } from './library'
-import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
+import { SafeError, apiRoot, httpError, originOf, readReply, rejectsUsageOption, type Reply, type ToolCall } from './net'
+import { isCacheUsage } from '../sync/schema'
 
 export { defaultPreset, topicModel } from './library'
 
@@ -19,11 +22,19 @@ const secretKey = (providerId: string) => `api:${providerId}`
 const originKey = (providerId: string) => `origin:${providerId}`
 
 type Wire = Record<string, unknown>
+// The document prefix and the assistant setting that requests add to one read_document result.
+type DocumentParts = { prefix: string; setting: string }
 // `preset` is only set, and only used, in Gemini mode. `providerId` and `model` are the model the
-// request is sent to; the assistant supplies the system prompt and sampling settings.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string }
+// request is sent to; the assistant supplies the system prompt and sampling settings. `inject` is
+// set when this turn's own read_document result carries the document parts in requests, because
+// no earlier turn on the path can carry them. `usage` sums the cache use reported by the turn's
+// requests so far, and is null once a request reported none.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null }
 // Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
 type ChoiceSource = 'default' | 'topic' | 'retry'
+
+/** A 400 or 422 response that names the `stream_options` field; nothing was generated. */
+class UsageOptionRejected extends SafeError {}
 
 const sameOrigin = (a: string, b: string) => {
   try {
@@ -58,6 +69,49 @@ export function traceComplete(trace: unknown): boolean {
   const last = trace[trace.length - 1] as any
   return !open.size && writes === 1 && last.role === 'assistant' && !(Array.isArray(last.tool_calls) && last.tool_calls.length)
 }
+
+/**
+ * The rendered input of a stored read_document result, or undefined. Stored results hold the
+ * input alone as `{"request": …}`; anything else is not used to carry the document parts.
+ */
+export function storedRequest(content: unknown): string | undefined {
+  if (typeof content !== 'string') return undefined
+  try {
+    const value = JSON.parse(content)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+    const keys = Object.keys(value)
+    return keys.length === 1 && keys[0] === 'request' && typeof value.request === 'string' ? value.request : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Index of the first read_document result in a trace whose content `storedRequest` accepts, or -1.
+ * A tool result answers a call of the assistant step just before it, so a provider that reuses
+ * call ids across steps or turns (such as `call_0` for every call) still maps each result to its
+ * own call.
+ */
+export function readResultIndex(trace: readonly Wire[]): number {
+  let calls = new Map<unknown, unknown>()
+  for (let i = 0; i < trace.length; i++) {
+    const step = trace[i] as any
+    if (step?.role === 'assistant') {
+      calls = new Map((Array.isArray(step.tool_calls) ? step.tool_calls : []).map((c: any) => [c?.id, c?.function?.name]))
+    } else if (step?.role === 'tool' && calls.get(step.tool_call_id) === 'read_document') {
+      return storedRequest(step.content) === undefined ? -1 : i
+    }
+  }
+  return -1
+}
+
+/**
+ * A read_document result: the preset's document prefix, the assistant's system prompt and the
+ * input with the preset template applied, in this order. Blank parts are left out; the first two
+ * are sent as written, without template substitution.
+ */
+export const readResult = (request: string, prefix = '', setting = '') =>
+  JSON.stringify({ ...(prefix ? { document_prefix: prefix } : {}), ...(setting ? { assistant_setting: setting } : {}), request })
 
 /**
  * The stored library, or an empty one when none has been stored yet (`get` returns null). A
@@ -216,34 +270,187 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     return m && m.topicId === tid ? m : undefined
   }
   /**
+   * The live messages of one topic by id, and their live children by parent id in library order.
+   * As in `messageIn`, only the first live row of an id counts, so a row with a repeated id in
+   * another topic hides it here too. Built with one pass over the library for the selection work of
+   * a single operation and never kept, so it cannot go stale; a row added during the operation is
+   * added with `indexAdd`.
+   */
+  type TopicIndex = { byId: Map<string, Message>; kids: Map<string, Message[]> }
+  const indexAdd = (ix: TopicIndex, m: Message) => {
+    ix.byId.set(m.id, m)
+    if (m.parentId === null) return
+    const list = ix.kids.get(m.parentId)
+    if (list) list.push(m)
+    else ix.kids.set(m.parentId, [m])
+  }
+  const indexTopic = (tid: string): TopicIndex => {
+    const rows = lib.messages
+    const first = new Map<string, { m: Message; at: number }>()
+    for (let at = 0; at < rows.length; at++) {
+      const m = rows[at]
+      if (!m.deleted && m.topicId === tid && !first.has(m.id)) first.set(m.id, { m, at })
+    }
+    // A live row of another topic before the topic's row with the same id hides it.
+    for (let at = 0; at < rows.length; at++) {
+      const m = rows[at]
+      if (m.deleted || m.topicId === tid) continue
+      const own = first.get(m.id)
+      if (own && at < own.at) first.delete(m.id)
+    }
+    const ix: TopicIndex = { byId: new Map(), kids: new Map() }
+    for (const { m } of first.values()) indexAdd(ix, m)
+    return ix
+  }
+  const childrenOf = (ix: TopicIndex, parentId: string): readonly Message[] => ix.kids.get(parentId) ?? []
+  /** The most recently updated message; on a tie the first in library order. */
+  const newestOf = (rows: readonly Message[]) => rows.reduce<Message | undefined>((best, m) => (!best || m.updated > best.updated ? m : best), undefined)
+  /**
    * Live messages of the topic from the root to `leafId`, inclusive. The walk stops at a deleted,
    * missing or other-topic parent and at a repeated message, so request context never contains
    * deleted or foreign history and a corrupt chain cannot loop.
    */
-  const pathTo = (tid: string, leafId: string | null): Message[] => {
+  const pathTo = (ix: TopicIndex, leafId: string | null): Message[] => {
     const out: Message[] = []
     const seen = new Set<string>()
-    let cur = messageIn(tid, leafId)
+    let cur = leafId ? ix.byId.get(leafId) : undefined
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id)
-      out.unshift(cur)
-      cur = messageIn(tid, cur.parentId)
+      out.push(cur)
+      cur = cur.parentId ? ix.byId.get(cur.parentId) : undefined
     }
-    return out
+    return out.reverse()
   }
-  /** Follows the most recently updated live child within the topic down to a leaf. */
-  const deepest = (tid: string, messageId: string): string => {
+  /** The child recorded in `branchChoices` for `parentId` when it is still one of `kids`. */
+  const recordedChild = (t: Topic, parentId: string, kids: readonly Message[]) => {
+    const choices = t.branchChoices
+    const childId = choices && Object.prototype.hasOwnProperty.call(choices, parentId) ? choices[parentId] : undefined
+    return typeof childId === 'string' ? kids.find((k) => k.id === childId) : undefined
+  }
+  /**
+   * Follows the selection down to a leaf: below each message, the child recorded in the topic's
+   * `branchChoices`, else the most recently updated live child.
+   */
+  const deepest = (t: Topic, ix: TopicIndex, messageId: string): string => {
     let cur = messageId
     const seen = new Set<string>()
     for (;;) {
       seen.add(cur)
-      const kids = live(lib.messages)
-        .filter((m) => m.topicId === tid && m.parentId === cur && !seen.has(m.id))
-        .sort((a, b) => b.updated - a.updated)
-      if (!kids.length) return cur
-      cur = kids[0].id
+      const kids = childrenOf(ix, cur).filter((m) => !seen.has(m.id))
+      const next = recordedChild(t, cur, kids) ?? newestOf(kids)
+      if (!next) return cur
+      cur = next.id
     }
   }
+  /** Of `kids` below `parentId`: the recorded one, else finished ones first, then the most recently updated. */
+  const bestChild = (t: Topic, parentId: string | null, kids: readonly Message[]) => {
+    const sorted = [...kids].sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || b.updated - a.updated)
+    return (parentId !== null && recordedChild(t, parentId, sorted)) || sorted[0]
+  }
+  /**
+   * The selection after a branch below `parentId` became unusable: the latest continuation of the
+   * best remaining child (the recorded one, else finished replies first, then the most recently
+   * updated), else the parent itself. Below null, the children are the topic's roots, including live
+   * messages whose parent is deleted, missing or in another topic, as the views show them.
+   */
+  const fallbackLeaf = (t: Topic, ix: TopicIndex, parentId: string | null): string | null => {
+    const kids = parentId === null ? [...ix.byId.values()].filter((m) => !m.parentId || !ix.byId.has(m.parentId)) : childrenOf(ix, parentId)
+    const best = bestChild(t, parentId, kids)
+    return best ? deepest(t, ix, best.id) : parentId
+  }
+  /** The child that continues the selection below `parentId`: the one on the selected path, else as in `deepest`. */
+  const continuation = (t: Topic, ix: TopicIndex, parentId: string): string | undefined => {
+    const onPath = pathTo(ix, t.leafId).find((m) => m.parentId === parentId)
+    if (onPath) return onPath.id
+    const kids = childrenOf(ix, parentId)
+    return (recordedChild(t, parentId, kids) ?? newestOf(kids))?.id
+  }
+  /**
+   * The topic with `leafId` selected and `branchChoices` updated: each message on the new path whose
+   * parent has more than one live child is recorded as that parent's choice, and `pin` (a parent and
+   * child) is recorded when it is such a pair. Other entries are kept while their child is still a
+   * live child of a live parent with more than one live child, so a branch left now is continued the
+   * same way when it is selected again; entries that no longer apply are dropped. `updated` is not
+   * changed.
+   */
+  const select = (t: Topic, ix: TopicIndex, leafId: string | null, pin?: [string, string]): Topic => {
+    const fork = (parentId: string, childId: string) => {
+      if (!ix.byId.has(parentId)) return false
+      const kids = childrenOf(ix, parentId)
+      return kids.length > 1 && kids.some((k) => k.id === childId)
+    }
+    const next: Record<string, string> = {}
+    for (const [parentId, childId] of Object.entries(t.branchChoices ?? {})) if (fork(parentId, childId)) next[parentId] = childId
+    if (pin && fork(pin[0], pin[1])) next[pin[0]] = pin[1]
+    for (const m of pathTo(ix, leafId)) if (m.parentId && fork(m.parentId, m.id)) next[m.parentId] = m.id
+    const { branchChoices: _old, ...rest } = t
+    return Object.keys(next).length ? { ...rest, leafId, branchChoices: next } : { ...rest, leafId }
+  }
+  const sameSelection = (a: Topic, b: Topic) => {
+    const x = Object.entries(a.branchChoices ?? {})
+    const y = b.branchChoices ?? {}
+    return a.leafId === b.leafId && x.length === Object.keys(y).length && x.every(([k, v]) => Object.prototype.hasOwnProperty.call(y, k) && y[k] === v)
+  }
+  /**
+   * The selection for a topic whose selected question has live replies, or undefined. A merge can
+   * leave it there: one device deletes the only reply and selects the question, another adds a reply
+   * to it, and the newer topic row wins. A question stays selected only while it has no reply, so
+   * the selection moves to the best reply as in `bestChild` and its continuation. A question with a
+   * reply still being generated is left alone.
+   */
+  const answeredLeaf = (t: Topic): { ix: TopicIndex; leafId: string } | undefined => {
+    const ix = indexTopic(t.id)
+    const leaf = t.leafId ? ix.byId.get(t.leafId) : undefined
+    if (leaf?.role !== 'user') return undefined
+    const kids = childrenOf(ix, leaf.id)
+    if (kids.some((m) => m.status === 'pending' || m.id === finalizing)) return undefined
+    const best = bestChild(t, leaf.id, kids.filter((m) => m.role === 'assistant'))
+    return best ? { ix, leafId: deepest(t, ix, best.id) } : undefined
+  }
+  /**
+   * Points the selection of each live topic at a live message of the topic again. A merge can leave
+   * it on a message another device deleted or moved, or empty while the topic has messages. The
+   * selection moves to the nearest live ancestor in the topic, found through the stored rows
+   * including tombstones, and then as in `fallbackLeaf`. A selected question with live replies is
+   * handled as in `answeredLeaf`. Returns whether a topic changed.
+   */
+  const repairLeaves = (): boolean => {
+    const rows = new Map(lib.messages.map((m) => [m.id, m]))
+    // Only a question that some live message names as its parent is indexed for `answeredLeaf`.
+    const parents = new Set(live(lib.messages).map((m) => m.parentId))
+    let changed = false
+    for (const t of live(lib.topics)) {
+      const leaf = t.leafId === null ? undefined : messageIn(t.id, t.leafId)
+      if (leaf) {
+        if (leaf.role !== 'user' || !parents.has(leaf.id)) continue
+        const answered = answeredLeaf(t)
+        if (!answered || answered.leafId === t.leafId) continue
+        upsert('topics', { ...select(t, answered.ix, answered.leafId), updated: now() })
+        changed = true
+        continue
+      }
+      if (t.leafId === null && !hasMessages(t.id)) continue
+      let anchor: string | null = null
+      const seen = new Set<string>()
+      let cur = t.leafId ? rows.get(t.leafId) : undefined
+      while (cur && cur.topicId === t.id && cur.parentId && !seen.has(cur.id)) {
+        seen.add(cur.id)
+        const parent = rows.get(cur.parentId)
+        if (parent && !parent.deleted && parent.topicId === t.id) {
+          anchor = parent.id
+          break
+        }
+        cur = parent
+      }
+      const ix = indexTopic(t.id)
+      const leafId = fallbackLeaf(t, ix, anchor)
+      if (leafId === t.leafId) continue
+      upsert('topics', { ...select(t, ix, leafId), updated: now() })
+      changed = true
+    }
+    return changed
+  }
+  repairLeaves()
 
   /**
    * The preset of a Gemini-mode assistant, or undefined when it is missing or deleted: another
@@ -257,19 +464,34 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     return undefined
   }
 
-  /** Request context for the current path; failed turns are skipped. */
-  const contextFor = (history: Message[], mode: Mode): Wire[] => {
+  /**
+   * Request context for the given path; turns without a finished reply are skipped. With `parts`,
+   * the first finished Gemini turn whose trace is complete and has a stored read_document result
+   * carries them in that result, and `injected` is true. The stored traces are not changed.
+   */
+  const contextFor = (history: Message[], mode: Mode, parts?: DocumentParts): { wire: Wire[]; injected: boolean } => {
     const out: Wire[] = []
+    let injected = false
     for (let i = 0; i < history.length; i++) {
       const m = history[i]
       if (m.role !== 'user') continue
       const reply = history[i + 1]
       if (!reply || reply.role !== 'assistant' || reply.status !== 'done') continue
-      if (mode === 'gemini' && reply.mode === 'gemini' && traceComplete(reply.trace)) out.push(...(reply.trace as Wire[]))
-      else out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
       i++
+      if (!(mode === 'gemini' && reply.mode === 'gemini' && traceComplete(reply.trace))) {
+        out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
+        continue
+      }
+      const trace = reply.trace as Wire[]
+      const at = parts && !injected ? readResultIndex(trace) : -1
+      if (at < 0) {
+        out.push(...trace)
+        continue
+      }
+      injected = true
+      out.push(...trace.map((s, j) => (j === at ? { ...s, content: readResult(storedRequest(s.content)!, parts!.prefix, parts!.setting) } : s)))
     }
-    return out
+    return { wire: out, injected }
   }
 
   const geminiTools = (p: Preset) => [
@@ -319,8 +541,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       return { key, root, baseUrl: provider.baseUrl }
     })
 
-  const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal): Promise<{ res: Response; baseUrl: string }> => {
+  /**
+   * `usageOption`: the body carries `stream_options`; a 400 or 422 response that names it throws
+   * `UsageOptionRejected` instead of the HTTP error.
+   */
+  const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal, usageOption = false): Promise<{ res: Response; baseUrl: string }> => {
     const { key, root, baseUrl } = await credentials(providerId)
+    // Stopping while the key was being read must not start the request.
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
     let res: Response
     try {
       res = await platform.fetch(root + path, {
@@ -334,11 +562,19 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       throw new SafeError('无法连接服务')
     }
     if (!res.ok) {
+      const status = res.status
+      if (usageOption && (status === 400 || status === 422) && (await rejectsUsageOption(res, signal))) throw new UsageOptionRejected(httpError(status).message)
+      // A request stopped while its error was read ends as cancelled and is never sent again.
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
       res.body?.cancel().catch(() => undefined)
-      throw httpError(res.status)
+      throw httpError(status)
     }
     return { res, baseUrl }
   }
+
+  // Services that rejected `stream_options`, by provider, address and model; kept until restart.
+  // Their requests leave the field out and report no cache use.
+  const noUsageOption = new Set<string>()
 
   const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void): Promise<Reply> => {
     const a = turn.assistant
@@ -349,39 +585,48 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const reply: Reply = { content: '', toolCalls: [], finished: false }
-    const { res } = await request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
+    const service = `${turn.providerId}\0${find('providers', turn.providerId)!.baseUrl}\0${turn.model}`
+    const post = (usageOption: boolean) =>
+      request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body) }, signal, usageOption)
+    let res: Response
+    try {
+      ;({ res } = await post(!noUsageOption.has(service)))
+    } catch (e) {
+      // Sent once more without the field only when the service rejected it by name before
+      // generating anything; any other failure is reported as it is.
+      if (!(e instanceof UsageOptionRejected)) throw e
+      noUsageOption.add(service)
+      ;({ res } = await post(false))
+    }
     ;(turn as any).reply = reply
     await readReply(res, reply, () => onDelta(reply))
+    turn.usage = turn.usage && reply.usage ? { promptTokens: turn.usage.promptTokens + reply.usage.promptTokens, cachedTokens: turn.usage.cachedTokens + reply.usage.cachedTokens } : null
     return reply
   }
 
-  /** Chat mode: streams the reply into the message. The caller marks it done after storing it. */
-  const runChat = async (turn: Turn, signal: AbortSignal) => {
-    const sys = turn.assistant.system.trim()
-    const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
-    // Received text is saved at most once per STREAM_SAVE_MS, so closing or killing the app keeps
-    // it; the next start marks the still pending reply as interrupted.
+  // Both modes save partial text at the same cadence for recovery after interruption.
+  const streamText = (messageId: string) => {
+    let last = ''
     let savedAt = Date.now()
-    const reply = await complete(turn, messages, false, signal, (r) => {
-      patchMessage(turn.messageId, { text: r.content })
+    return (text: string) => {
+      if (last === text) return
+      last = text
+      patchMessage(messageId, { text })
       emit()
       if (Date.now() - savedAt >= STREAM_SAVE_MS) {
         savedAt = Date.now()
         save()
       }
-    })
-    patchMessage(turn.messageId, { text: reply.content })
+    }
   }
 
-  /**
-   * The read_document result, in this order: the preset's document prefix, the assistant's system
-   * prompt, and the input with the preset template applied. Blank parts are left out; the first
-   * two are sent as written, without template substitution, and only in requests. Gemini-mode
-   * content may be in them, so they are given to the model as part of the document and never in
-   * the system message or the turn instruction.
-   */
-  const readResult = (request: string, prefix = '', setting = '') =>
-    JSON.stringify({ ...(prefix ? { document_prefix: prefix } : {}), ...(setting ? { assistant_setting: setting } : {}), request })
+  const runChat = async (turn: Turn, signal: AbortSignal) => {
+    const sys = turn.assistant.system.trim()
+    const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
+    const publish = streamText(turn.messageId)
+    const reply = await complete(turn, messages, false, signal, (r) => publish(r.content))
+    publish(reply.content)
+  }
 
   const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
 
@@ -395,19 +640,16 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const trace: Wire[] = [{ role: 'user', content: p.instruction }]
     const keep = () => patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })) })
     const base: Wire[] = [{ role: 'system', content: p.system }, ...turn.context]
-    // The document prefix and the assistant's system prompt reach the model only inside this turn's
-    // read_document result (see readResult). The trace stores the rendered input alone, so saved
-    // and replayed history never contains them.
-    const prefix = (typeof p.documentPrefix === 'string' ? p.documentPrefix : '').trim()
-    const setting = turn.assistant.system.trim()
-    // The read_document result step of this turn, matched by identity: a provider may reuse the
+    // The trace stores the rendered input alone. When no earlier turn carries the document parts
+    // (see generate), only the requests of this turn add them to its read_document result. The
+    // read_document result step of this turn is matched by identity: a provider may reuse the
     // read call's id for the write call, and the write receipt must stay as stored.
     let readStep: Wire | undefined
     let readSent = ''
     const sent = () => (readStep ? trace.map((s) => (s === readStep ? { ...s, content: readSent } : s)) : trace)
-    const ask = async () => {
+    const ask = async (onDelta: (r: Reply) => void = () => undefined) => {
       try {
-        return await complete(turn, [...base, ...sent()], true, signal, () => undefined)
+        return await complete(turn, [...base, ...sent()], true, signal, onDelta)
       } catch (e) {
         const partial = (turn as any).reply as Reply | undefined
         if (partial && (partial.content || partial.toolCalls.length)) trace.push(assistantWire(partial))
@@ -431,15 +673,20 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const doc = p.template.split('{{input}}').join(turn.input)
     const readTool: Wire = { role: 'tool', tool_call_id: read.id, content: readResult(doc) }
     trace.push(assistantWire(r), readTool)
-    if (prefix || setting) {
+    if (turn.inject) {
       readStep = readTool
-      readSent = readResult(doc, prefix, setting)
+      readSent = readResult(doc, turn.inject.prefix, turn.inject.setting)
     }
     keep()
     emit()
 
-    // Step 2: one write_document with a non-empty text.
-    r = await ask()
+    // Preview only the body. A complete, validated call is still required before acknowledging it.
+    const preview = documentPreview()
+    const publish = streamText(turn.messageId)
+    r = await ask(({ toolCalls }) => {
+      const fn = toolCalls[0]?.function
+      if (toolCalls.length === 1 && fn?.name === 'write_document') publish(preview(fn.arguments))
+    })
     ;(turn as any).reply = undefined
     if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有写入正文，直接回复了内容' : '模型没有写入正文', r)
     const write = r.toolCalls[0] as ToolCall
@@ -497,8 +744,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
    * `choice` when given (a retry), else the topic's override, else the assistant's default; the
    * reply records the provider and model it is sent to. The engine stays busy until the final
    * state of the reply is stored; a reply that cannot be stored is marked as an error instead of done.
+   * `index` is the caller's index of the topic when the library has not changed since it was built.
    */
-  const generate = async (topic: Topic, userMessage: Message, choice?: ModelChoice) => {
+  const generate = async (topic: Topic, userMessage: Message, choice?: ModelChoice, keepSelection = false, index?: TopicIndex) => {
     const assistant = find('assistants', topic.assistantId)
     if (!assistant) return fail('助手不存在')
     const mode: Mode = assistant.mode
@@ -507,8 +755,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const source: ChoiceSource = choice ? 'retry' : t.modelOverride !== undefined ? 'topic' : 'default'
     const picked: unknown = choice ?? (t.modelOverride !== undefined ? t.modelOverride : { providerId: assistant.providerId, model: assistant.model })
     const target = isModelChoice(picked) ? { providerId: picked.providerId, model: picked.model } : undefined
+    // A comparison keeps the reply that continued the question before this one was added as the
+    // question's recorded choice, so switching branches later does not move to the new reply.
+    const ix = index ?? indexTopic(t.id)
+    const before = keepSelection ? continuation(t, ix, userMessage.id) : undefined
     const reply: Message = {
       id: id(),
+      sentAt: Date.now(),
       updated: now(),
       topicId: topic.id,
       parentId: userMessage.id,
@@ -519,10 +772,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       ...(target ? { model: target.model, providerId: target.providerId } : {}),
     }
     const problem = mode === 'gemini' && !preset ? MISSING_PRESET : choiceProblem(picked, source)
+    // No request is sent on a problem; the reply records why, and retry works once the cause is fixed.
+    const row: Message = problem || !target ? { ...reply, status: 'error', error: problem ?? '请重新选择模型' } : reply
+    upsert('messages', row)
+    indexAdd(ix, row)
+    // A comparison must not detach the conversation that already follows the original reply.
+    const selected = keepSelection ? select(t, ix, t.leafId, before ? [userMessage.id, before] : undefined) : select(t, ix, reply.id)
+    if (!sameSelection(selected, t)) upsert('topics', { ...selected, updated: now() })
     if (problem || !target) {
-      // No request is sent; the reply records why, and retry works once the cause is fixed.
-      upsert('messages', { ...reply, status: 'error', error: problem ?? '请重新选择模型' })
-      upsert('topics', { ...t, leafId: reply.id, updated: now() })
       emit()
       try {
         await persist()
@@ -531,8 +788,15 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       }
       return
     }
-    upsert('messages', reply)
-    upsert('topics', { ...t, leafId: reply.id, updated: now() })
+    // The current document prefix and assistant setting go into one read_document result in the
+    // requests only: the first usable one on the path above this question, else this turn's own.
+    // Each turn therefore sends the same earlier messages as the turn before it on the same path,
+    // as long as the parts are unchanged, which lets a provider reuse its prompt cache; whether it
+    // does depends on the provider. Saved and synced traces never contain the parts.
+    const prefix = preset && typeof preset.documentPrefix === 'string' ? preset.documentPrefix.trim() : ''
+    const setting = assistant.system.trim()
+    const parts = mode === 'gemini' && (prefix || setting) ? { prefix, setting } : undefined
+    const context = contextFor(pathTo(ix, userMessage.parentId), mode, parts)
     const turn: Turn = {
       messageId: reply.id,
       topicId: topic.id,
@@ -540,8 +804,10 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       providerId: target.providerId,
       model: target.model,
       ...(preset ? { preset: { ...preset } } : {}),
-      context: contextFor(pathTo(topic.id, userMessage.parentId), mode),
+      context: context.wire,
       input: userMessage.text,
+      ...(parts && !context.injected ? { inject: parts } : {}),
+      usage: { promptTokens: 0, cachedTokens: 0 },
     }
     busy = true
     generation = { messageId: reply.id, startedAt: Date.now() }
@@ -572,7 +838,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       else patchMessage(reply.id, { status: 'error', error: e instanceof SafeError ? e.message : '请求失败' })
     }
     if (ok) {
-      patchMessage(reply.id, { status: 'done' })
+      // The sums of all requests of the turn; a sum past the safe integers is left out.
+      const usage = turn.usage
+      patchMessage(reply.id, { status: 'done', ...(isCacheUsage(usage) ? { cacheUsage: { ...usage } } : {}) })
       finalizing = reply.id
     }
     let stored = true
@@ -649,13 +917,32 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       emit()
       save()
     },
+    deleteMessage(messageId, expectedIds) {
+      const m = find('messages', messageId)
+      const t = m && find('topics', m.topicId)
+      if (!m || !t) return fail('消息不存在')
+      if (busy && activeTopicId === t.id) return fail('这个话题正在生成回复，请先停止')
+      // The caller confirmed a count; any change to the subtree since then needs a new confirmation.
+      const ids = subtreeIds(lib.messages, m)
+      if (ids.size !== expectedIds.size || [...ids].some((x) => !expectedIds.has(x))) return fail('对话已更新，请重新确认删除范围')
+      const stamp = now()
+      lib.messages = lib.messages.map((row) => (ids.has(row.id) ? { ...row, deleted: true, base: row.updated, updated: stamp } : row))
+      // A selection inside the deleted subtree moves to a remaining sibling, else to the parent.
+      const ix = indexTopic(t.id)
+      const parent = m.parentId ? ix.byId.get(m.parentId) : undefined
+      const leafId = t.leafId && !ids.has(t.leafId) ? t.leafId : fallbackLeaf(t, ix, parent?.id ?? null)
+      upsert('topics', { ...select(t, ix, leafId), updated: stamp })
+      emit()
+      save()
+    },
     chooseBranch(messageId) {
       const m = find('messages', messageId)
       if (!m) return
       const t = find('topics', m.topicId)
       if (!t) return
       if (busy && activeTopicId === t.id) return fail('正在生成回复，请稍候或先停止')
-      upsert('topics', { ...t, leafId: deepest(t.id, m.id), updated: now() })
+      const ix = indexTopic(t.id)
+      upsert('topics', { ...select(t, ix, deepest(t, ix, m.id)), updated: now() })
       topicId = t.id
       assistantId = t.assistantId
       emit()
@@ -666,13 +953,18 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       fixSelection()
       const topic = find('topics', topicId)!
       const assistant = find('assistants', topic.assistantId)
-      const leaf = messageIn(topic.id, topic.leafId)?.id ?? null
-      const user: Message = { id: id(), updated: now(), topicId: topic.id, parentId: leaf, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
+      const ix = indexTopic(topic.id)
+      const leaf = topic.leafId ? ix.byId.get(topic.leafId) : undefined
+      // A question without a reply gets another version beside it instead of a follow-up below it,
+      // so the request never carries the unanswered question and the original stays selectable.
+      const parentId = leaf?.role === 'user' && !childrenOf(ix, leaf.id).length ? ((leaf.parentId ? ix.byId.get(leaf.parentId)?.id : undefined) ?? null) : (leaf?.id ?? null)
+      const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: topic.id, parentId, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
       // The first message of an untitled topic becomes its title; checked before the message is added.
       const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title
       upsert('messages', user)
-      upsert('topics', { ...topic, title, leafId: user.id, updated: now() })
-      await generate(find('topics', topic.id)!, user)
+      indexAdd(ix, user)
+      upsert('topics', { ...select(topic, ix, user.id), title, updated: now() })
+      await generate(find('topics', topic.id)!, user, undefined, false, ix)
     },
     async edit(messageId, text) {
       const m = find('messages', messageId)
@@ -683,14 +975,15 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         if (!text.trim()) return
         const assistant = find('assistants', topic.assistantId)
         const parentId = messageIn(topic.id, m.parentId)?.id ?? null
-        const user: Message = { id: id(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
+        const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
         upsert('messages', user)
         await generate(topic, user)
         return
       }
       // Editing a reply creates a finished sibling. A complete Gemini trace is kept with the new
       // text in write_document; an incomplete one is dropped, so the reply is replayed as plain text.
-      const { trace: original, error: _error, ...rest } = m
+      // The copy was not generated, so it has no cache use.
+      const { trace: original, error: _error, cacheUsage: _usage, ...rest } = m
       let trace: Record<string, unknown>[] | undefined
       if (m.status === 'done' && traceComplete(original)) {
         const pendingWrites = new Set<string>()
@@ -705,9 +998,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
           return s
         })
       }
-      const copy: Message = { ...rest, id: id(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
+      const copy: Message = { ...rest, id: id(), sentAt: Date.now(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
       upsert('messages', copy)
-      upsert('topics', { ...topic, leafId: copy.id, updated: now() })
+      upsert('topics', { ...select(topic, indexTopic(topic.id), copy.id), updated: now() })
       emit()
       try {
         await persist()
@@ -717,17 +1010,35 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     },
     async retry(messageId, choice) {
       const m = find('messages', messageId)
-      if (!m || m.role !== 'assistant' || !m.parentId || !guard()) return
+      if (!m) return
+      const pick = (): ModelChoice | undefined | string => (choice != null ? cleanChoice(choice) : undefined)
+      if (m.role === 'user') {
+        // Answers the selected question that has no reply. A question with any live child, or one
+        // that is not the selection, is ignored; a running reply counts as a child, so a repeated
+        // call during generation sends nothing.
+        const topic = find('topics', m.topicId)
+        if (!topic || topic.leafId !== m.id) return
+        const ix = indexTopic(topic.id)
+        if (childrenOf(ix, m.id).length || !guard()) return
+        const picked = pick()
+        if (typeof picked === 'string') return fail(picked)
+        await generate(topic, m, picked, false, ix)
+        return
+      }
+      if (m.role !== 'assistant' || !m.parentId || !guard()) return
       const user = messageIn(m.topicId, m.parentId)
       const topic = find('topics', m.topicId)
       if (!user || user.role !== 'user' || !topic) return
-      let picked: ModelChoice | undefined
-      if (choice != null) {
-        const clean = cleanChoice(choice)
-        if (typeof clean === 'string') return fail(clean)
-        picked = clean
-      }
-      await generate(topic, user, picked)
+      const picked = pick()
+      if (typeof picked === 'string') return fail(picked)
+      // The new reply is selected only when nothing usable is replaced: the question ends the
+      // selected path, or its selected reply is the failed last turn. Otherwise the selected reply
+      // and what follows it stay as the context until chooseBranch selects the new reply.
+      const ix = indexTopic(topic.id)
+      const path = pathTo(ix, topic.leafId)
+      const selected = path.find((x) => x.parentId === user.id && x.role === 'assistant')
+      const replace = path.some((x) => x.id === user.id) ? !selected || (selected.status !== 'done' && selected.id === topic.leafId) : !path.length
+      await generate(topic, user, picked, !replace, ix)
     },
     setTopicModel(choice) {
       fixSelection()
@@ -756,7 +1067,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const source = find('topics', m.topicId)
       if (!source) return fail('话题不存在')
       if (!find('assistants', source.assistantId)) return fail('助手不存在')
-      const history = pathTo(source.id, m.id)
+      const history = pathTo(indexTopic(source.id), m.id)
       // A reply still being generated or stored is not copied, so the copy never shows a state the original later loses.
       if (history.some((x) => x.status === 'pending' || x.id === finalizing)) return fail('正在生成回复，请稍候或先停止')
       const tid = id()
@@ -765,7 +1076,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (m.role === 'user') history.pop()
       const copies = history.map((x) => {
         const { base: _base, deleted: _deleted, ...rest } = x
-        const copy: Message = { ...structuredClone(rest), id: id(), updated: now(), topicId: tid, parentId }
+        const copy: Message = { ...structuredClone(rest), id: id(), sentAt: x.sentAt ?? x.updated, updated: now(), topicId: tid, parentId }
         parentId = copy.id
         return copy
       })
@@ -869,6 +1180,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       // The incoming library is merged with the local one, so rows changed locally during sync are kept.
       lib = mergeLibrary(lib, normalize(incoming))
       advanceClock()
+      repairLeaves()
       fixSelection()
       emit()
       await persist()

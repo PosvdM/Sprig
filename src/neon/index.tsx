@@ -24,6 +24,7 @@ import { resolveEffectiveModel } from '../shared/modelChoice'
 import { useLongPress } from '../shared/useLongPress'
 import { BranchTreePanel } from './components/BranchTreePanel'
 import { DeleteTopicDialog, RenameTopicDialog } from './components/Dialogs'
+import { MessageGroup } from '../shared/MessageActions'
 import { MessageItem } from './components/MessageItem'
 import { ModelPicker } from './components/ModelPicker'
 import { BranchTwigIcon, GeminiSparkIcon, SprigMark } from './icons'
@@ -84,6 +85,9 @@ export default function NeonView({
   const [deleteTarget, setDeleteTarget] = useState<Topic | null>(null)
   const [highlightedId, setHighlightedId] = useState<string | null>(null)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [narrowLayout, setNarrowLayout] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 679px)').matches,
+  )
   const [dismissedError, setDismissedError] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
   const [desktopPickerOpen, setDesktopPickerOpen] = useState(false)
@@ -216,6 +220,14 @@ export default function NeonView({
 
   // Close transient drawers on Escape.
   useEffect(() => {
+    const mq = window.matchMedia('(max-width: 679px)')
+    const sync = () => setNarrowLayout(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
+
+  useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       if (renameTarget || deleteTarget) return
@@ -245,12 +257,24 @@ export default function NeonView({
 
   // Follow streaming updates or topic switches gently without hijacking manual scroll.
   const lastMsg = tree.activePath[tree.activePath.length - 1]
+  const streaming = state.generation && tree.byId.get(state.generation.messageId)
   const lastMsgSignature = lastMsg ? `${lastMsg.id}:${lastMsg.text.length}:${lastMsg.status}` : ''
+
+  const syncNearBottom = useCallback(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+    const near = distance < 96
+    isNearBottomRef.current = near
+    setShowScrollBottom(!near && tree.activePath.length > 0)
+  }, [tree.activePath.length])
 
   useEffect(() => {
     const currTopicId = activeTopic?.id ?? null
     if (prevTopicIdRef.current !== currTopicId) {
       prevTopicIdRef.current = currTopicId
+      isNearBottomRef.current = true
+      setShowScrollBottom(false)
       if (!pendingLocateIdRef.current) {
         window.requestAnimationFrame(() => scrollToBottom('auto'))
       }
@@ -259,15 +283,17 @@ export default function NeonView({
     if (!pendingLocateIdRef.current && isNearBottomRef.current) {
       scrollToBottom('auto')
     }
-  }, [activeTopic?.id, tree.activePath.length, lastMsgSignature, scrollToBottom])
+  }, [activeTopic?.id, tree.activePath.length, lastMsgSignature, streaming?.text, scrollToBottom])
+
+  // Recompute bottom distance when same-topic content changes while not following,
+  // since shrinking content at scrollTop = 0 does not emit a scroll event.
+  useEffect(() => {
+    if (pendingLocateIdRef.current || isNearBottomRef.current) return
+    syncNearBottom()
+  }, [activeTopic?.id, tree, streaming?.text, syncNearBottom])
 
   function handleStreamScroll() {
-    const scroller = scrollRef.current
-    if (!scroller) return
-    const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
-    const near = distance < 96
-    isNearBottomRef.current = near
-    setShowScrollBottom(!near && tree.activePath.length > 0)
+    syncNearBottom()
   }
 
   function updateDraft(next: string) {
@@ -395,12 +421,15 @@ export default function NeonView({
     try {
       await engine.edit(messageId, text)
     } catch (err) {
-      setLocalError(err instanceof Error ? sanitizeText(err.message, 400) : '编辑重发失败。')
+      setLocalError(err instanceof Error ? sanitizeText(err.message, 400) : '编辑保存失败。')
     }
   }
 
   async function handleRetryMessage(messageId: string, choice?: ModelChoice) {
     if (state.busy) return
+    if (tree.byId.get(messageId)?.role === 'user') {
+      isNearBottomRef.current = true
+    }
     setLocalError(null)
     try {
       await engine.retry(messageId, choice)
@@ -533,14 +562,11 @@ export default function NeonView({
                       handleSelectAssistant(assistant.id)
                     }}
                     {...lp}
-                    title={`${name}（${assistant.mode === 'gemini' ? '涩涩模式' : '普通'}）`}
+                    title={name}
                     aria-label={name}
                   >
                     <span className="sn-rail-indicator" aria-hidden="true" />
                     <span className="sn-rail-avatar">{getAssistantMonogram(name)}</span>
-                    {assistant.mode === 'gemini' && (
-                      <span className="sn-rail-gemini-dot" aria-hidden="true" />
-                    )}
                   </button>
                   <button
                     type="button"
@@ -605,11 +631,6 @@ export default function NeonView({
               <span className="sn-sidebar-assistant-name">
                 {activeAssistant ? activeAssistant.name : '未选择助手'}
               </span>
-              {activeAssistant && (
-                <span className="sn-sidebar-assistant-sub">
-                  {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
-                </span>
-              )}
             </div>
             <div className="sn-sidebar-head-actions">
               <button
@@ -900,61 +921,78 @@ export default function NeonView({
                     ) : (
                       <p className="sn-empty-sub">
                         {effectiveModel.choice?.model}
-                        {effectiveModel.provider ? `（${effectiveModel.provider.name}）` : ''} ·{' '}
-                        {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
+                        {effectiveModel.provider ? `（${effectiveModel.provider.name}）` : ''}
                       </p>
                     )}
                   </div>
                 ) : (
-                  tree.activePath.map((msg, idx) => {
-                    const { siblings, index } = getSiblings(tree, msg.id)
-                    const startedAt =
-                      msg.status === 'pending' && state.generation?.messageId === msg.id
-                        ? state.generation.startedAt
-                        : undefined
-                    return (
-                      <MessageItem
-                        key={msg.id}
-                        theme={theme}
-                        message={msg}
-                        siblings={siblings}
-                        siblingIndex={index}
-                        isLast={idx === tree.activePath.length - 1}
-                        busy={state.busy}
-                        highlighted={highlightedId === msg.id}
-                        providers={providers}
-                        effectiveModelChoice={effectiveModel.choice}
-                        defaultModelChoice={effectiveModel.defaultChoice}
-                        generationStartedAt={startedAt}
-                        onChooseBranch={handleChooseBranch}
-                        onEdit={handleEditMessage}
-                        onRetry={handleRetryMessage}
-                        onForkTopic={handleForkTopic}
-                        onCancel={() => engine.cancel()}
-                        onOpenBranchTree={() => setTreeOpen(true)}
-                        onOpenSettings={settings}
-                        registerRef={registerMessageRef}
-                      />
-                    )
-                  })
+                  tree.activePath.map((active, idx) => (
+                    <MessageGroup
+                      key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id}
+                      active={active}
+                      siblings={getSiblings(tree, active.id).siblings}
+                      ui="neon"
+                      theme={theme}
+                      providers={providers}
+                      busy={state.busy}
+                      onSelectVersion={handleChooseBranch}
+                      onOpenBranchTree={() => setTreeOpen(true)}
+                    >
+                      {(msg, siblings, selected, meta) => (
+                        <MessageItem
+                          key={msg.id}
+                          engine={engine}
+                          selected={selected}
+                          activeId={meta.activeId}
+                          inCompare={meta.compare}
+                          theme={theme}
+                          message={msg}
+                          siblings={siblings}
+                          siblingIndex={siblings.indexOf(msg)}
+                          isLast={idx === tree.activePath.length - 1}
+                          canRetryUser={
+                            msg.role === 'user' &&
+                            selected &&
+                            idx === tree.activePath.length - 1 &&
+                            tree.leafId === msg.id &&
+                            (tree.childrenByParent.get(msg.id)?.length ?? 0) === 0
+                          }
+                          busy={state.busy}
+                          highlighted={highlightedId === msg.id}
+                          providers={providers}
+                          effectiveModelChoice={effectiveModel.choice}
+                          defaultModelChoice={effectiveModel.defaultChoice}
+                          generationStartedAt={state.generation?.messageId === msg.id ? state.generation.startedAt : undefined}
+                          onChooseBranch={handleChooseBranch}
+                          onEdit={handleEditMessage}
+                          onRetry={handleRetryMessage}
+                          onForkTopic={handleForkTopic}
+                          onCancel={() => engine.cancel()}
+                          onOpenBranchTree={() => setTreeOpen(true)}
+                          onOpenSettings={settings}
+                          registerRef={registerMessageRef}
+                        />
+                      )}
+                    </MessageGroup>
+                  ))
                 )}
               </div>
             </div>
 
-            {showScrollBottom && (
-              <button
-                type="button"
-                className="sn-scroll-bottom"
-                onClick={() => scrollToBottom('smooth')}
-                aria-label="回到底部"
-                title="回到底部"
-              >
-                <ArrowDown size={15} strokeWidth={1.9} />
-                <span>回到底部</span>
-              </button>
-            )}
-
             <div className="sn-composer-region">
+              {showScrollBottom && tree.activePath.length > 0 && !narrowLayout && (
+                <button
+                  type="button"
+                  className="sn-scroll-bottom"
+                  onClick={() => scrollToBottom('smooth')}
+                  aria-label="回到底部"
+                  title="回到底部"
+                >
+                  <ArrowDown size={15} strokeWidth={1.9} />
+                  <span>回到底部</span>
+                </button>
+              )}
+
               <div className="sn-composer-mobile-bar">
                 <ModelPicker
                   theme={theme}
@@ -1003,6 +1041,18 @@ export default function NeonView({
                 <div className="sn-composer-foot">
                   <div className="sn-composer-meta">
                     <span className="sn-composer-hint">Enter 发送 · Shift+Enter 换行</span>
+                    {showScrollBottom && tree.activePath.length > 0 && narrowLayout && (
+                      <button
+                        type="button"
+                        className="sn-scroll-bottom-inline"
+                        onClick={() => scrollToBottom('smooth')}
+                        aria-label="回到底部"
+                        title="回到底部"
+                      >
+                        <ArrowDown size={14} strokeWidth={1.9} />
+                        <span>回到底部</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="sn-composer-actions">

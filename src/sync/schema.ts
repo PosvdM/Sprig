@@ -1,5 +1,6 @@
 import type {
   Assistant,
+  CacheUsage,
   Library,
   Message,
   Mode,
@@ -45,6 +46,41 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
+}
+
+/** Largest time a `Date` can hold, in milliseconds. */
+const MAX_DATE_MS = 8.64e15
+
+/** True for a usable `Message.sentAt`: a time in milliseconds that a `Date` can hold. */
+export function isSentAt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_DATE_MS
+}
+
+/**
+ * True for a usable `Message.cacheUsage`: a plain record whose `promptTokens` is a positive safe
+ * integer and whose `cachedTokens` is a safe integer from 0 to `promptTokens`.
+ */
+export function isCacheUsage(value: unknown): value is CacheUsage {
+  if (!isPlainRecord(value)) return false
+  const { promptTokens, cachedTokens } = value
+  return (
+    Number.isSafeInteger(promptTokens) &&
+    Number.isSafeInteger(cachedTokens) &&
+    (promptTokens as number) > 0 &&
+    (cachedTokens as number) >= 0 &&
+    (cachedTokens as number) <= (promptTokens as number)
+  )
+}
+
+/**
+ * The message's cache usage with only its two fields, or undefined. It is kept only on a done
+ * assistant reply; an invalid value or one on any other message is dropped without rejecting the
+ * row, as for `sentAt`, because the field is display metadata only.
+ */
+export function messageCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }): CacheUsage | undefined {
+  const usage = message.cacheUsage
+  if (message.role !== 'assistant' || message.status !== 'done' || !isCacheUsage(usage)) return undefined
+  return { promptTokens: usage.promptTokens, cachedTokens: usage.cachedTokens }
 }
 
 function isFiniteNonNegativeNumber(value: unknown): value is number {
@@ -226,6 +262,24 @@ function sanitizeModelChoice(raw: unknown): ModelChoice | null {
   return { providerId: raw.providerId, model: raw.model }
 }
 
+/**
+ * A topic's `branchChoices` with only the entries whose key and value are non-empty strings, or
+ * undefined when no entry is left. A malformed record or entry is dropped without rejecting the
+ * topic, as for `sentAt`: the record only decides which continuation a branch switch follows, and
+ * without it the newest one is used. Whether the ids exist is checked where the record is used.
+ */
+export function branchChoices(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  const out: Record<string, string> = {}
+  let count = 0
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key || FORBIDDEN_KEYS.has(key) || !isNonEmptyString(value)) continue
+    out[key] = value
+    count++
+  }
+  return count ? out : undefined
+}
+
 export function sanitizeTopic(raw: unknown): Topic | null {
   if (!isPlainRecord(raw)) return null
   const base = parseRowBase(raw)
@@ -248,6 +302,8 @@ export function sanitizeTopic(raw: unknown): Topic | null {
     if (!choice) return null
     out.modelOverride = choice
   }
+  const choices = branchChoices(raw.branchChoices)
+  if (choices) out.branchChoices = choices
   return out
 }
 
@@ -295,12 +351,15 @@ export function sanitizeMessage(raw: unknown): Message | null {
   if (raw.model !== undefined) {
     out.model = raw.model
   }
+  if (isSentAt(raw.sentAt)) out.sentAt = raw.sentAt
   if (raw.providerId !== undefined) {
     out.providerId = raw.providerId
   }
   if (trace !== undefined) {
     out.trace = trace
   }
+  const cacheUsage = messageCacheUsage({ role: out.role, status: out.status, cacheUsage: raw.cacheUsage })
+  if (cacheUsage) out.cacheUsage = cacheUsage
   return out
 }
 

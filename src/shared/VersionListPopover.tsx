@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Check, GitBranch, X } from 'lucide-react'
 import type { Message, Provider } from '../contracts'
 import { providerNameFor } from './modelChoice'
+import { replyError } from './MessageActions'
 import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
@@ -16,6 +17,8 @@ export interface VersionListPopoverProps {
   activeId: string
   providers: Provider[]
   busy?: boolean
+  align?: 'start' | 'end'
+  preferredPlacement?: 'bottom' | 'top'
   onSelectVersion: (messageId: string) => void
   onOpenBranchTree: () => void
   onClose: () => void
@@ -25,7 +28,10 @@ function summarizePreview(message: Message): string {
   const clean = message.text.replace(/\s+/g, ' ').trim()
   if (clean) return clean.length > 96 ? `${clean.slice(0, 96)}…` : clean
   if (message.status === 'pending') return '正在生成回复…'
-  if (message.status === 'error') return message.error ? `出错：${message.error.slice(0, 72)}` : '生成失败'
+  if (message.status === 'error') {
+    const err = replyError(message)
+    return `出错：${err.length > 72 ? `${err.slice(0, 72)}…` : err}`
+  }
   if (message.status === 'cancelled') return '已停止生成'
   return '（无内容）'
 }
@@ -40,6 +46,8 @@ export function VersionListPopover({
   activeId,
   providers,
   busy = false,
+  align = 'start',
+  preferredPlacement = 'top',
   onSelectVersion,
   onOpenBranchTree,
   onClose,
@@ -51,8 +59,8 @@ export function VersionListPopover({
     open,
     anchorEl,
     popoverRef,
-    align: 'start',
-    preferredPlacement: 'top',
+    align,
+    preferredPlacement,
     asSheet,
   })
 
@@ -125,9 +133,6 @@ export function VersionListPopover({
                         {sib.model}
                         {providerName ? ` · ${providerName}` : ''}
                       </span>
-                    )}
-                    {sib.role === 'assistant' && sib.mode === 'gemini' && (
-                      <span className="sp-pop-badge is-gemini">涩涩</span>
                     )}
                     {statusLabel && (
                       <span className={`sp-pop-badge${sib.status === 'error' ? ' is-danger' : ''}`}>

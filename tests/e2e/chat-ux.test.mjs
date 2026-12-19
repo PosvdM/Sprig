@@ -267,7 +267,7 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       await sendAndWait(page, 'opus', '写一句春天的句子')
       assert.equal(mockA.chatRequests().length, 1)
 
-      // 点击消息下方「切换模型回答」选择 beta-pro（仅本次重答，不改变话题默认）
+      // 点击消息下方「切换模型回答」选择 beta-pro（仅本次重答，不改变话题默认，并进入并排对比）
       const assistantMsg = page.locator('article.op-msg.is-assistant').nth(0)
       await assistantMsg.locator('button[aria-label="切换模型回答"]').click()
       const retryPicker = page.getByRole('dialog', { name: '切换模型重新回答' })
@@ -279,11 +279,21 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       assert.equal(mockB.chatRequests().length, 1)
       assert.equal(mockB.chatRequests()[0].body.model, 'beta-pro')
       assert.match(await page.locator('header.op-bar button.op-model').innerText(), /alpha-1/)
-      assert.match(await assistantMsg.locator('.op-meta').innerText(), /服务商乙/)
-      assert.equal((await assistantMsg.locator('.op-ver-num').innerText()).trim(), '2 / 2')
 
-      // 点击版本号打开带预览的同级版本列表并一键切换回版本 1
-      await assistantMsg.locator('.op-ver-num').click()
+      const compareWrap = page.locator('.sp-compare-wrap').first()
+      const compareCards = compareWrap.locator('.sp-compare .sp-version')
+      assert.equal(await compareCards.count(), 2)
+      assert.match(await compareCards.nth(1).locator('.op-meta').innerText(), /服务商乙/)
+      assert.ok(await compareCards.nth(0).evaluate((el) => el.classList.contains('is-context')), '重答后默认保留原回答为上下文')
+      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/2')
+
+      // 点击第二张卡的「设为上下文」切换分支
+      await compareCards.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
+      assert.ok(await compareCards.nth(1).evaluate((el) => el.classList.contains('is-context')))
+      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+
+      // 点击顶部上下文版本号打开带预览的同级版本列表并一键切换回版本 1
+      await compareWrap.locator('.sp-compare-pager-num').click()
       const verDialog = page.getByRole('dialog', { name: /同级版本列表/ })
       await verDialog.waitFor({ state: 'visible' })
       const verText = await verDialog.innerText()
@@ -291,17 +301,19 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       assert.match(verText, /乙模型重答的新版本/)
       await verDialog.getByRole('option', { name: /版本 1/ }).click()
       await verDialog.waitFor({ state: 'hidden' })
-      assert.equal((await assistantMsg.locator('.op-md').innerText()).trim(), '甲模型原版回答内容')
+      assert.ok(await compareCards.nth(0).evaluate((el) => el.classList.contains('is-context')))
+      assert.equal((await page.locator('.sp-version.is-context .op-md').innerText()).trim(), '甲模型原版回答内容')
 
       // Esc 关闭更多菜单验证，再点击「复制至新话题」
-      await assistantMsg.locator('button[aria-label="更多操作"]').click()
+      const activeCard = page.locator('.sp-version.is-context')
+      await activeCard.locator('button[aria-label="更多操作"]').click()
       const moreMenu = page.getByRole('menu', { name: '消息更多操作' })
       await moreMenu.waitFor({ state: 'visible' })
       await page.keyboard.press('Escape')
       await moreMenu.waitFor({ state: 'hidden' })
 
       const topicCountBefore = await page.locator('.op-topic').count()
-      await assistantMsg.locator('button[aria-label="更多操作"]').click()
+      await activeCard.locator('button[aria-label="更多操作"]').click()
       await page.getByRole('menuitem', { name: '复制至新话题' }).click()
       await page.waitForFunction(
         (beforeCount) => document.querySelectorAll('.op-topic').length === beforeCount + 1,
@@ -309,7 +321,7 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       )
       assert.equal((await page.locator('article.op-msg.is-assistant').nth(0).locator('.op-md').innerText()).trim(), '甲模型原版回答内容')
 
-      // 涩涩模式下也验证「切换模型回答」
+      // 涩涩模式下也验证「切换模型回答」与并排对比
       await page.locator('.op-mode').getByRole('radio', { name: '涩涩', exact: true }).click()
       mockA.enqueueGeminiSuccess({ writeText: '涩涩甲正文', expected: 'OK', readId: 'r1', writeId: 'w1' })
       await sendAndWait(page, 'opus', '来一段涩涩描写')
@@ -322,22 +334,25 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       mockB.enqueueGeminiSuccess({ writeText: '涩涩乙重答正文', expected: 'OK', readId: 'r2', writeId: 'w2' })
       await gemPicker.getByRole('option', { name: /beta-pro/ }).click()
       await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
-      assert.equal((await gemMsg.locator('.op-md').innerText()).trim(), '涩涩乙重答正文')
-      assert.equal((await gemMsg.locator('.op-ver-num').innerText()).trim(), '2 / 2')
+      const gemWrap = page.locator('.sp-compare-wrap').last()
+      const gemCompare = gemWrap.locator('.sp-compare .sp-version')
+      assert.equal(await gemCompare.count(), 2)
+      assert.equal((await gemCompare.nth(1).locator('.op-md').innerText()).trim(), '涩涩乙重答正文')
+      await gemCompare.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
+      assert.equal((await gemWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
 
-      // 切换到 Neon 界面，验证 Neon 的版本列表、切换模型回答和复制至新话题
+      // 切换到 Neon 界面，验证 Neon 的对比卡片、版本列表和复制至新话题
       await switchUiAndTheme(page, { currentUi: 'opus', targetUi: 'neon', theme: 'light' })
       await page.locator('.sprig-neon').waitFor({ state: 'visible' })
-      const neonMsg = page.locator('article.sn-msg-assistant').last()
-      await neonMsg.locator('button.sn-pager-count').click()
+      await page.locator('.sp-compare-wrap').last().locator('.sp-compare-pager-num').click()
       const neonVer = page.getByRole('dialog', { name: /同级版本列表/ })
       await neonVer.waitFor({ state: 'visible' })
       await neonVer.getByRole('option', { name: /版本 1/ }).click()
       await neonVer.waitFor({ state: 'hidden' })
-      assert.ok((await neonMsg.innerText()).includes('涩涩甲正文'))
+      assert.ok((await page.locator('.sp-compare').last().locator('.sp-version.is-context').innerText()).includes('涩涩甲正文'))
 
       const neonTopicsBefore = await page.locator('.sn-topic-item').count()
-      await neonMsg.locator('button[aria-label="更多操作"]').click()
+      await page.locator('.sp-compare').last().locator('.sp-version.is-context button[aria-label="更多操作"]').click()
       await page.getByRole('menuitem', { name: '复制至新话题' }).click()
       await page.waitForFunction(
         (beforeCount) => document.querySelectorAll('.sn-topic-item').length === beforeCount + 1,
