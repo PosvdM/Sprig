@@ -92,7 +92,7 @@ function Icon({ label, onClick, children, active, disabled, className }: {
 
 type Confirm = { title: string; body: string; action: string; run: () => void }
 type RetryPickerState = { message: Message; anchorEl: HTMLElement } | null
-type VersionPopoverState = { activeId: string; messageId: string; siblings: Message[]; anchorEl: HTMLElement } | null
+type VersionPopoverState = { activeId: string; messageId: string; siblings: Message[]; anchorEl: HTMLElement; align?: 'start' | 'end' } | null
 type MessageMenuState = { activeId: string; message: Message; siblings: Message[]; anchorEl: HTMLElement } | null
 type AssistantMenuState = { assistant: Assistant; point: { x: number; y: number } } | null
 
@@ -714,6 +714,17 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
           </div>
           <span className="op-grow" />
           {assistant && !mobile && modelMode}
+          {mobile && away && (
+            <button
+              type="button"
+              className="op-bar-tobottom"
+              onClick={toBottom}
+              aria-label="回到最新消息"
+              title="回到最新消息"
+            >
+              <ArrowDown size={15} />
+            </button>
+          )}
           <button type="button" className={'op-branch-btn' + (treeOpen ? ' is-on' : '') + (branching ? ' has-branch' : '')} onClick={() => setTreeOpen(o => !o)}
             aria-label={(treeOpen ? '收起分支树' : '展开分支树') + (leaves > 1 ? `，共 ${leaves} 条分支` : '')} aria-expanded={treeOpen} title={treeOpen ? '收起分支树' : '展开分支树'}>
             <GitBranch size={16} aria-hidden="true" />
@@ -754,23 +765,37 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
               <div className="op-blank"><Sprig size={48} /><p>写下第一句话开始。</p></div>
             ))}
             {path.map(active => (
-              <MessageGroup key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id} active={active} siblings={conv.siblings(active)}>
+              <MessageGroup
+                key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id}
+                active={active}
+                siblings={conv.siblings(active)}
+                ui="opus"
+                theme={theme}
+                providers={liveProviders}
+                busy={state.busy}
+                onSelectVersion={id => engine.chooseBranch(id)}
+                onOpenBranchTree={id => showInTree(id)}
+              >
                 {(m, sibs, selected, meta) => {
                   const idx = sibs.findIndex(s => s.id === m.id)
                   const pending = m.status === 'pending'
                   const hasText = Boolean(m.text.trim())
                   const msgProviderName = providerNameFor(liveProviders, m.providerId)
+                  const modelLabel = m.model || effectiveModel.choice?.model || assistant?.name || '助手'
                   const startedAt = pending && state.generation?.messageId === m.id ? state.generation.startedAt : undefined
-                  const showTools = editing !== m.id && (!pending || sibs.length > 1)
+                  const showInlinePager = !meta.compare && selected && sibs.length > 1
+                  const showTools = editing !== m.id && (!pending || showInlinePager)
 
                   return (
                     <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing === m.id ? ' is-editing' : '')}>
                       {m.role === 'user' && <MessageTime message={m} />}
                       {m.role === 'assistant' && (
                         <div className="op-meta">
-                          <Sprig size={16} />
-                          <span className="op-meta-model">{m.model || effectiveModel.choice?.model || assistant?.name || '助手'}</span>
-                          {msgProviderName && <span className="op-meta-provider">{msgProviderName}</span>}
+                          <span className="op-meta-id">
+                            <Sprig size={16} />
+                            <span className="op-meta-model" title={modelLabel}>{modelLabel}</span>
+                          </span>
+                          {msgProviderName && <span className="op-meta-provider" title={msgProviderName}>{msgProviderName}</span>}
                           <MessageTime message={m} />
                         </div>
                       )}
@@ -839,7 +864,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                               <MoreHorizontal size={14} />
                             </Icon>
                           )}
-                          {selected && sibs.length > 1 && (
+                          {showInlinePager && (
                             <span className="op-ver" role="group" aria-label={`版本 ${idx + 1}/${sibs.length}`}>
                               <button type="button" aria-label="上一版本" title={state.busy ? '正在生成回复，暂不可切换版本' : '上一版本'} disabled={idx <= 0 || state.busy} onClick={() => !state.busy && idx > 0 && engine.chooseBranch(sibs[idx - 1].id)}><ChevronLeft size={14} /></button>
                               <button
@@ -851,7 +876,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                                 aria-label={`第 ${idx + 1} 个版本，共 ${sibs.length} 个，打开版本列表`}
                                 onClick={e => {
                                   const el = e.currentTarget
-                                  setVersionPopover(curr => (curr?.messageId === m.id ? null : { activeId: meta.activeId, messageId: m.id, siblings: sibs, anchorEl: el }))
+                                  setVersionPopover(curr => (curr?.messageId === m.id ? null : { activeId: meta.activeId, messageId: m.id, siblings: sibs, anchorEl: el, align: m.role === 'user' ? 'end' : 'start' }))
                                 }}
                               >
                                 {idx + 1} / {sibs.length}
@@ -870,7 +895,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         </div>
 
         <form className="op-compose" onSubmit={e => { e.preventDefault(); send() }}>
-          {away && (
+          {!mobile && away && (
             <button type="button" className="op-tobottom" onClick={toBottom} aria-label="回到最新消息" title="回到最新消息"><ArrowDown size={15} /></button>
           )}
           <div className={'op-compose-box' + (mobile ? ' is-stacked' : '')}>
@@ -945,6 +970,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         activeId={versionPopover?.activeId ?? ''}
         providers={liveProviders}
         busy={state.busy}
+        align={versionPopover?.align ?? 'start'}
         onSelectVersion={id => {
           if (!state.busy) engine.chooseBranch(id)
         }}

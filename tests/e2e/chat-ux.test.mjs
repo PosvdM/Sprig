@@ -280,19 +280,20 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       assert.equal(mockB.chatRequests()[0].body.model, 'beta-pro')
       assert.match(await page.locator('header.op-bar button.op-model').innerText(), /alpha-1/)
 
-      const compareCards = page.locator('.sp-compare .sp-version')
+      const compareWrap = page.locator('.sp-compare-wrap').first()
+      const compareCards = compareWrap.locator('.sp-compare .sp-version')
       assert.equal(await compareCards.count(), 2)
       assert.match(await compareCards.nth(1).locator('.op-meta').innerText(), /服务商乙/)
       assert.ok(await compareCards.nth(0).evaluate((el) => el.classList.contains('is-context')), '重答后默认保留原回答为上下文')
-      assert.equal((await compareCards.nth(0).locator('.op-ver-num').innerText()).trim(), '1 / 2')
+      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/2')
 
       // 点击第二张卡的「设为上下文」切换分支
       await compareCards.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
       assert.ok(await compareCards.nth(1).evaluate((el) => el.classList.contains('is-context')))
-      assert.equal((await compareCards.nth(1).locator('.op-ver-num').innerText()).trim(), '2 / 2')
+      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
 
-      // 点击版本号打开带预览的同级版本列表并一键切换回版本 1
-      await compareCards.nth(1).locator('.op-ver-num').click()
+      // 点击顶部上下文版本号打开带预览的同级版本列表并一键切换回版本 1
+      await compareWrap.locator('.sp-compare-pager-num').click()
       const verDialog = page.getByRole('dialog', { name: /同级版本列表/ })
       await verDialog.waitFor({ state: 'visible' })
       const verText = await verDialog.innerText()
@@ -333,17 +334,17 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       mockB.enqueueGeminiSuccess({ writeText: '涩涩乙重答正文', expected: 'OK', readId: 'r2', writeId: 'w2' })
       await gemPicker.getByRole('option', { name: /beta-pro/ }).click()
       await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
-      const gemCompare = page.locator('.sp-compare').last().locator('.sp-version')
+      const gemWrap = page.locator('.sp-compare-wrap').last()
+      const gemCompare = gemWrap.locator('.sp-compare .sp-version')
       assert.equal(await gemCompare.count(), 2)
       assert.equal((await gemCompare.nth(1).locator('.op-md').innerText()).trim(), '涩涩乙重答正文')
       await gemCompare.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
-      assert.equal((await gemCompare.nth(1).locator('.op-ver-num').innerText()).trim(), '2 / 2')
+      assert.equal((await gemWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
 
       // 切换到 Neon 界面，验证 Neon 的对比卡片、版本列表和复制至新话题
       await switchUiAndTheme(page, { currentUi: 'opus', targetUi: 'neon', theme: 'light' })
       await page.locator('.sprig-neon').waitFor({ state: 'visible' })
-      const neonActiveCard = page.locator('.sp-compare').last().locator('.sp-version.is-context')
-      await neonActiveCard.locator('button.sn-pager-count').click()
+      await page.locator('.sp-compare-wrap').last().locator('.sp-compare-pager-num').click()
       const neonVer = page.getByRole('dialog', { name: /同级版本列表/ })
       await neonVer.waitFor({ state: 'visible' })
       await neonVer.getByRole('option', { name: /版本 1/ }).click()

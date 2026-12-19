@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Check, ChevronLeft, ChevronRight, ThumbsUp, Trash2 } from 'lucide-react'
-import type { Engine, Message } from '../contracts'
+import type { Engine, Message, Provider } from '../contracts'
 import { subtreeIds } from '../engine/messageTree'
 import { messageCacheUsage } from '../sync/schema'
+import { VersionListPopover } from './VersionListPopover'
 import './messages.css'
 
 const INTERNAL_GEMINI_ERROR = /文档|工具|read_document|write_document|写入正文|正文保存失败|模型最后的回复|超出轮次/
@@ -118,43 +119,40 @@ function scrollCardIntoRail(rail: HTMLDivElement, card: HTMLElement, behavior: S
 export function MessageGroup({
   active,
   siblings,
+  ui,
+  theme,
+  providers,
+  busy,
+  onSelectVersion,
+  onOpenBranchTree,
   children,
 }: {
   active: Message
   siblings: Message[]
+  ui: 'opus' | 'neon'
+  theme: 'light' | 'dark'
+  providers: Provider[]
+  busy: boolean
+  onSelectVersion: (messageId: string) => void
+  onOpenBranchTree: (messageId: string) => void
   children: (message: Message, versions: Message[], selected: boolean, meta: MessageGroupMeta) => ReactNode
 }) {
   const rail = useRef<HTMLDivElement>(null)
+  const pillsRef = useRef<HTMLDivElement>(null)
+  const versionTriggerRef = useRef<HTMLButtonElement>(null)
+  const [versionOpen, setVersionOpen] = useState(false)
   const versions = siblings.filter((m) => m.role === active.role && m.parentId === active.parentId)
   const compare = active.role === 'assistant' && Boolean(active.parentId) && versions.length > 1
+  const activeIndex = Math.max(0, versions.findIndex((v) => v.id === active.id))
   const pending = versions.find((m) => m.status === 'pending')
   const focusId = pending?.id ?? active.id
   const contextKey = `${active.topicId}:${active.parentId ?? ''}`
   const lastContext = useRef<string>(contextKey)
   const lastPending = useRef<string | undefined>(undefined)
 
-  const [navState, setNavState] = useState({ overflow: false, canLeft: false, canRight: false })
-
-  const updateNavState = useCallback(() => {
-    const row = rail.current
-    if (!row) {
-      setNavState((prev) =>
-        prev.overflow || prev.canLeft || prev.canRight
-          ? { overflow: false, canLeft: false, canRight: false }
-          : prev,
-      )
-      return
-    }
-    const maxScroll = Math.max(0, row.scrollWidth - row.clientWidth)
-    const overflow = maxScroll > 4
-    const canLeft = overflow && row.scrollLeft > 4
-    const canRight = overflow && row.scrollLeft < maxScroll - 4
-    setNavState((prev) =>
-      prev.overflow === overflow && prev.canLeft === canLeft && prev.canRight === canRight
-        ? prev
-        : { overflow, canLeft, canRight },
-    )
-  }, [])
+  useEffect(() => {
+    if (!compare) setVersionOpen(false)
+  }, [compare])
 
   useLayoutEffect(() => {
     if (lastContext.current !== contextKey) {
@@ -165,64 +163,94 @@ export function MessageGroup({
     const completed = Boolean(lastPending.current) && !pending
     lastPending.current = pending?.id
     const row = rail.current
-    if (!row) return
-    if (!completed) {
+    if (row && !completed) {
       const card = row.querySelector<HTMLElement>(pending ? '.is-pending' : '.is-context')
       if (card) scrollCardIntoRail(row, card, 'auto')
     }
-    updateNavState()
-  }, [contextKey, focusId, pending?.id, versions.length, compare, updateNavState])
-
-  useEffect(() => {
-    const row = rail.current
-    if (!compare || !row) return
-    updateNavState()
-    const onScroll = () => updateNavState()
-    row.addEventListener('scroll', onScroll, { passive: true })
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateNavState) : null
-    ro?.observe(row)
-    return () => {
-      row.removeEventListener('scroll', onScroll)
-      ro?.disconnect()
+    const pills = pillsRef.current
+    if (pills) {
+      const activePill = pills.querySelector<HTMLElement>('.is-context')
+      if (activePill) scrollCardIntoRail(pills, activePill, 'auto')
     }
-  }, [compare, versions.length, updateNavState])
+  }, [contextKey, focusId, pending?.id, active.id, versions.length, compare])
 
   const scrollToCardIndex = (index: number) => {
     const row = rail.current
     if (!row) return
     const card = row.children.item(index) as HTMLElement | null
     if (!card) return
-    const targetLeft = card.offsetLeft - row.offsetLeft
+    const targetLeft = row.scrollLeft + card.getBoundingClientRect().left - row.getBoundingClientRect().left
     row.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' })
+    const pills = pillsRef.current
+    const pill = pills?.children.item(index) as HTMLElement | null
+    if (pills && pill) scrollCardIntoRail(pills, pill, 'smooth')
   }
 
   const stepRail = (dir: -1 | 1) => {
     const row = rail.current
     if (!row) return
     const firstCard = row.querySelector<HTMLElement>('.sp-version')
-    const step = firstCard ? firstCard.getBoundingClientRect().width + 14 : row.clientWidth * 0.85
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap || '14') || 14
+    const step = firstCard ? firstCard.getBoundingClientRect().width + gap : row.clientWidth * 0.85
     row.scrollBy({ left: dir * step, behavior: 'smooth' })
   }
 
-  if (!compare) {
-    return children(active, versions, true, { activeId: active.id, compare: false, index: Math.max(0, versions.findIndex((v) => v.id === active.id)) })
+  const onRailKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== rail.current) return
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      stepRail(-1)
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      stepRail(1)
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      scrollToCardIndex(0)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      scrollToCardIndex(versions.length - 1)
+    }
   }
+
+  const onRailFocusCapture = (e: ReactFocusEvent<HTMLDivElement>) => {
+    const row = rail.current
+    const target = e.target as HTMLElement | null
+    if (!row || !target || target === row) return
+    if (!target.matches(':focus-visible')) return
+    const card = target.closest<HTMLElement>('.sp-version')
+    if (card) scrollCardIntoRail(row, card, 'auto')
+  }
+
+  if (!compare) {
+    return children(active, versions, true, { activeId: active.id, compare: false, index: activeIndex })
+  }
+
+  const canPrev = activeIndex > 0
+  const canNext = activeIndex < versions.length - 1
 
   return (
     <div className="sp-compare-wrap">
       <div className="sp-compare-head">
-        <span className="sp-compare-label">对比回答（{versions.length}）</span>
-        <div className="sp-compare-pills" role="group" aria-label="定位回答版本">
+        <span className="sp-compare-label">
+          对比<span className="sp-compare-label-extra">回答（{versions.length}）</span>
+        </span>
+        <div ref={pillsRef} className="sp-compare-pills" role="group" aria-label="定位回答版本">
           {versions.map((v, i) => {
             const isCtx = v.id === active.id
             const isPend = v.status === 'pending'
+            const isErr = v.status === 'error'
             const modelHint = v.model ? ` · ${v.model}` : ''
-            const stateHint = isPend ? '（生成中）' : isCtx ? '（当前上下文）' : ''
+            const stateHint = isPend ? '（生成中）' : isErr ? '（出错）' : isCtx ? '（当前上下文）' : ''
             return (
               <button
                 key={v.id}
                 type="button"
-                className={'sp-compare-pill' + (isCtx ? ' is-context' : '') + (isPend ? ' is-pending' : '')}
+                className={
+                  'sp-compare-pill' +
+                  (isCtx ? ' is-context' : '') +
+                  (isPend ? ' is-pending' : '') +
+                  (isErr ? ' is-error' : '')
+                }
                 aria-current={isCtx ? 'true' : undefined}
                 title={`定位到第 ${i + 1} 个回答${modelHint}${stateHint}`}
                 onClick={() => scrollToCardIndex(i)}
@@ -233,32 +261,55 @@ export function MessageGroup({
             )
           })}
         </div>
-        {navState.overflow && (
-          <div className="sp-compare-nav" role="group" aria-label="横向滚动对比回答">
-            <button
-              type="button"
-              className="sp-compare-arrow"
-              disabled={!navState.canLeft}
-              aria-label="查看左侧回答"
-              title="查看左侧回答"
-              onClick={() => stepRail(-1)}
-            >
-              <ChevronLeft size={14} />
-            </button>
-            <button
-              type="button"
-              className="sp-compare-arrow"
-              disabled={!navState.canRight}
-              aria-label="查看右侧回答"
-              title="查看右侧回答"
-              onClick={() => stepRail(1)}
-            >
-              <ChevronRight size={14} />
-            </button>
-          </div>
-        )}
+        <div
+          className="sp-compare-context"
+          role="group"
+          aria-label={`当前上下文版本 ${activeIndex + 1}/${versions.length}`}
+        >
+          <span className="sp-compare-context-label">上下文</span>
+          <button
+            type="button"
+            className="sp-compare-pager-btn"
+            aria-label="上一上下文版本"
+            title={busy ? '正在生成回复，暂不可切换上下文' : '切换上一版本为上下文'}
+            disabled={busy || !canPrev}
+            onClick={() => !busy && canPrev && onSelectVersion(versions[activeIndex - 1].id)}
+          >
+            <ChevronLeft size={14} strokeWidth={1.85} />
+          </button>
+          <button
+            ref={versionTriggerRef}
+            type="button"
+            className="sp-compare-pager-num"
+            title="打开同级版本列表"
+            aria-haspopup="dialog"
+            aria-expanded={versionOpen}
+            aria-label={`当前上下文第 ${activeIndex + 1} 个版本，共 ${versions.length} 个，打开版本列表`}
+            onClick={() => setVersionOpen((v) => !v)}
+          >
+            {activeIndex + 1}/{versions.length}
+          </button>
+          <button
+            type="button"
+            className="sp-compare-pager-btn"
+            aria-label="下一上下文版本"
+            title={busy ? '正在生成回复，暂不可切换上下文' : '切换下一版本为上下文'}
+            disabled={busy || !canNext}
+            onClick={() => !busy && canNext && onSelectVersion(versions[activeIndex + 1].id)}
+          >
+            <ChevronRight size={14} strokeWidth={1.85} />
+          </button>
+        </div>
       </div>
-      <div className={'sp-compare' + (versions.length > 2 ? ' has-more' : '')} ref={rail} role="group" aria-label="对比回答">
+      <div
+        className={'sp-compare' + (versions.length > 2 ? ' has-more' : '')}
+        ref={rail}
+        tabIndex={0}
+        role="region"
+        aria-label="对比回答列表，可用左右方向键横向浏览"
+        onKeyDown={onRailKeyDown}
+        onFocusCapture={onRailFocusCapture}
+      >
         {versions.map((m, index) => (
           <div
             key={m.id}
@@ -269,6 +320,24 @@ export function MessageGroup({
           </div>
         ))}
       </div>
+      <VersionListPopover
+        open={versionOpen}
+        ui={ui}
+        theme={theme}
+        anchorEl={versionTriggerRef.current}
+        triggerRef={versionTriggerRef}
+        siblings={versions}
+        activeId={active.id}
+        providers={providers}
+        busy={busy}
+        align="end"
+        preferredPlacement="bottom"
+        onSelectVersion={(id) => {
+          if (!busy) onSelectVersion(id)
+        }}
+        onOpenBranchTree={() => onOpenBranchTree(active.id)}
+        onClose={() => setVersionOpen(false)}
+      />
     </div>
   )
 }

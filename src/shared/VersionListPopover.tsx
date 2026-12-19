@@ -17,6 +17,8 @@ export interface VersionListPopoverProps {
   activeId: string
   providers: Provider[]
   busy?: boolean
+  align?: 'start' | 'end'
+  preferredPlacement?: 'bottom' | 'top'
   onSelectVersion: (messageId: string) => void
   onOpenBranchTree: () => void
   onClose: () => void
@@ -44,6 +46,8 @@ export function VersionListPopover({
   activeId,
   providers,
   busy = false,
+  align = 'start',
+  preferredPlacement = 'top',
   onSelectVersion,
   onOpenBranchTree,
   onClose,
@@ -55,8 +59,8 @@ export function VersionListPopover({
     open,
     anchorEl,
     popoverRef,
-    align: 'start',
-    preferredPlacement: 'top',
+    align,
+    preferredPlacement,
     asSheet,
   })
 
