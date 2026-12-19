@@ -375,6 +375,45 @@ button.sp-set-context[aria-pressed='true'] {
   font-weight: 600;
 }
 
+/* Retry button and lightweight hint for an unanswered trailing user question. */
+:is(.op-tools, .sn-msg-toolbar) button.sp-retry-question {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--msg-accent) 36%, var(--msg-line));
+  background: var(--msg-surface);
+  padding: 0 9px;
+  min-height: 28px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--msg-accent);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+:is(.op-tools, .sn-msg-toolbar) button.sp-retry-question:hover:not(:disabled) {
+  background: var(--msg-soft);
+  border-color: color-mix(in srgb, var(--msg-accent) 62%, var(--msg-line));
+}
+:is(.op-tools, .sn-msg-toolbar) button.sp-retry-question:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sp-unanswered-hint {
+  margin: 4px 2px 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--msg-muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.sn-user-col > .sp-unanswered-hint {
+  margin-top: -2px;
+}
+
 :is(.op-tools, .sn-msg-toolbar) .sp-delete-message:hover:not(:disabled) {
   color: var(--msg-danger);
 }

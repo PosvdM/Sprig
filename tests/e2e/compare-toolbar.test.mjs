@@ -635,14 +635,102 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
     await mockA?.close()
   })
 
-  it('1. Opus（浅色）：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看与 390px 窄屏验收', async () => {
+  // 1. Opus（浅色）：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看、按钮计算样式与 390px 窄屏验收
+  it('1. Opus（浅色）：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看、按钮计算样式与 390px 窄屏验收', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
       await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { ui: 'opus', theme: 'light' })
+
+      // 核实 Opus 基础按钮降权后，messages.css 中的字号、当前上下文不透明度和删除弹窗按钮样式均生效
+      await page.locator('.sp-compare-wrap').first().scrollIntoViewIfNeeded()
+      const opusStyles = await page.evaluate(() => {
+        const wrap = document.querySelector('.sp-compare-wrap')
+        const pill = wrap?.querySelector('.sp-compare-pill')
+        const activeCtx = wrap?.querySelector('.sp-version.is-context button.sp-set-context')
+        const inactiveCtx = wrap?.querySelector('.sp-version:not(.is-context) button.sp-set-context')
+        const pagerNum = wrap?.querySelector('.sp-compare-pager-num')
+        const disabledPrev = wrap?.querySelector('button[aria-label="上一上下文版本"]:disabled')
+        return {
+          pillFontSize: pill ? getComputedStyle(pill).fontSize : '',
+          activeCtxOpacity: activeCtx ? getComputedStyle(activeCtx).opacity : '',
+          activeCtxFontSize: activeCtx ? getComputedStyle(activeCtx).fontSize : '',
+          activeCtxFontWeight: activeCtx ? getComputedStyle(activeCtx).fontWeight : '',
+          inactiveCtxFontSize: inactiveCtx ? getComputedStyle(inactiveCtx).fontSize : '',
+          inactiveCtxFontWeight: inactiveCtx ? getComputedStyle(inactiveCtx).fontWeight : '',
+          pagerNumFontSize: pagerNum ? getComputedStyle(pagerNum).fontSize : '',
+          pagerNumFontWeight: pagerNum ? getComputedStyle(pagerNum).fontWeight : '',
+          disabledPrevOpacity: disabledPrev ? getComputedStyle(disabledPrev).opacity : '',
+        }
+      })
+      assert.equal(opusStyles.pillFontSize, '11.5px', `Opus 编号按钮字号应为 11.5px，实际：${opusStyles.pillFontSize}`)
+      assert.equal(opusStyles.activeCtxOpacity, '1', `Opus 当前上下文按钮（disabled）opacity 应为 1，实际：${opusStyles.activeCtxOpacity}`)
+      assert.equal(opusStyles.activeCtxFontSize, '12px', `Opus 当前上下文按钮字号应为 12px，实际：${opusStyles.activeCtxFontSize}`)
+      assert.equal(opusStyles.activeCtxFontWeight, '600', `Opus 当前上下文按钮字重应为 600，实际：${opusStyles.activeCtxFontWeight}`)
+      assert.equal(opusStyles.inactiveCtxFontSize, '12px', `Opus 设为上下文按钮字号应为 12px，实际：${opusStyles.inactiveCtxFontSize}`)
+      assert.equal(opusStyles.inactiveCtxFontWeight, '500', `Opus 设为上下文按钮字重应为 500，实际：${opusStyles.inactiveCtxFontWeight}`)
+      assert.equal(opusStyles.pagerNumFontSize, '12px', `Opus 顶部上下文计数按钮字号应为 12px，实际：${opusStyles.pagerNumFontSize}`)
+      assert.equal(opusStyles.pagerNumFontWeight, '600', `Opus 顶部上下文计数按钮字重应为 600，实际：${opusStyles.pagerNumFontWeight}`)
+      assert.equal(opusStyles.disabledPrevOpacity, '0.36', `Opus 顶部禁用箭头 opacity 应为 0.36，实际：${opusStyles.disabledPrevOpacity}`)
+
+      // 打开删除确认弹窗核实按钮字号、字重和主确认按钮文字色未被 .opus button 重置
+      await page.locator('.sp-compare-wrap').first().locator('.sp-version.is-context button[aria-label="删除消息"]').click()
+      const delDialog = page.locator('dialog.sp-delete-dialog[open]')
+      await delDialog.waitFor({ state: 'visible' })
+      const dialogBtnStyles = await delDialog.evaluate((dlg) => {
+        const cancelBtn = dlg.querySelector('button.sp-delete-cancel')
+        const confirmBtn = dlg.querySelector('button.sp-delete-confirm')
+        return {
+          dialogBg: getComputedStyle(dlg).backgroundColor,
+          dialogColor: getComputedStyle(dlg).color,
+          cancelFontSize: cancelBtn ? getComputedStyle(cancelBtn).fontSize : '',
+          cancelFontWeight: cancelBtn ? getComputedStyle(cancelBtn).fontWeight : '',
+          confirmFontSize: confirmBtn ? getComputedStyle(confirmBtn).fontSize : '',
+          confirmFontWeight: confirmBtn ? getComputedStyle(confirmBtn).fontWeight : '',
+          confirmColor: confirmBtn ? getComputedStyle(confirmBtn).color : '',
+          confirmBg: confirmBtn ? getComputedStyle(confirmBtn).backgroundColor : '',
+        }
+      })
+      assert.equal(dialogBtnStyles.cancelFontSize, '13.5px', `Opus 删除弹窗取消按钮字号应为 13.5px，实际：${dialogBtnStyles.cancelFontSize}`)
+      assert.equal(dialogBtnStyles.cancelFontWeight, '500', `Opus 删除弹窗取消按钮字重应为 500，实际：${dialogBtnStyles.cancelFontWeight}`)
+      assert.equal(dialogBtnStyles.confirmFontSize, '13.5px', `Opus 删除弹窗删除按钮字号应为 13.5px，实际：${dialogBtnStyles.confirmFontSize}`)
+      assert.equal(dialogBtnStyles.confirmFontWeight, '500', `Opus 删除弹窗删除按钮字重应为 500，实际：${dialogBtnStyles.confirmFontWeight}`)
+      assert.equal(
+        dialogBtnStyles.confirmColor,
+        dialogBtnStyles.dialogBg,
+        `Opus 删除弹窗删除按钮文字应为反白表面色而非继承正文色：color=${dialogBtnStyles.confirmColor}, dialogBg=${dialogBtnStyles.dialogBg}`,
+      )
+      assert.notEqual(dialogBtnStyles.confirmColor, dialogBtnStyles.dialogColor)
+      assert.notEqual(dialogBtnStyles.confirmBg, 'rgba(0, 0, 0, 0)')
+      await delDialog.getByRole('button', { name: '取消' }).click()
+      await delDialog.waitFor({ state: 'hidden' })
+
       await verifyCompareToolbarInView(page, 'opus', 'opus')
+
+      // 长话题顶部切到新空话题时，Opus 窄屏与桌面端回底按钮均不应残留
+      await page.locator('.op-scroll').evaluate((el) => {
+        el.scrollTop = 0
+      })
+      await page.locator('.op-bar-tobottom').waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('button[aria-label="打开话题列表"]').click()
+      await page.locator('button.op-new').click()
+      await page.locator('.op-blank').waitFor({ state: 'visible', timeout: 5000 })
+      assert.equal(await page.locator('.op-bar-tobottom').count(), 0, 'Opus 窄屏从长话题顶部切空话题后顶栏回底按钮不得残留')
+
+      // 桌面端同样复现检查：切回长话题滚到顶部，再切回空话题
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.locator('.op-topic-main', { hasText: '对比区顶部切换器验收' }).click()
+      await page.locator('.sp-compare-wrap').first().waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.op-scroll').evaluate((el) => {
+        el.scrollTop = 0
+      })
+      await page.locator('.op-tobottom').waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.op-topic-main', { hasText: '新话题' }).click()
+      await page.locator('.op-blank').waitFor({ state: 'visible', timeout: 5000 })
+      assert.equal(await page.locator('.op-tobottom').count(), 0, 'Opus 桌面端从长话题顶部切空话题后回底按钮不得残留')
+
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       await context.close()
@@ -657,6 +745,28 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
       await page.setViewportSize({ width: 1440, height: 900 })
       await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { ui: 'neon', theme: 'dark' })
       await verifyCompareToolbarInView(page, 'neon', 'neon')
+
+      // Neon 从长话题顶部切空话题时，窄屏和桌面端回底按钮均不得残留
+      await page.locator('.sn-stream').evaluate((el) => {
+        el.scrollTop = 0
+      })
+      await page.locator('.sn-scroll-bottom-inline').waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('button[aria-label="切换话题栏"]').click()
+      await page.locator('button.sn-new-topic-btn').click()
+      await page.locator('.sn-empty-stage').waitFor({ state: 'visible', timeout: 5000 })
+      assert.equal(await page.locator('.sn-scroll-bottom-inline').count(), 0, 'Neon 窄屏从长话题顶部切空话题后回底按钮不得残留')
+
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.locator('.sn-topic-select', { hasText: '对比区顶部切换器验收' }).click()
+      await page.locator('.sp-compare-wrap').first().waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.sn-stream').evaluate((el) => {
+        el.scrollTop = 0
+      })
+      await page.locator('.sn-scroll-bottom').waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.sn-topic-select', { hasText: '新话题' }).click()
+      await page.locator('.sn-empty-stage').waitFor({ state: 'visible', timeout: 5000 })
+      assert.equal(await page.locator('.sn-scroll-bottom').count(), 0, 'Neon 桌面端从长话题顶部切空话题后回底按钮不得残留')
+
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       await context.close()
@@ -762,6 +872,193 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
       assert.equal(await neonWrap.locator('button[aria-label="上一上下文版本"]').isDisabled(), false)
       await neonWrap.locator('button[aria-label="上一上下文版本"]').click()
       assert.equal((await neonWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/3')
+
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
+
+  it('4. Neon 桌面与 390px 窄屏：向上滚动约 150px 停止跟随时即显示回底按钮、不遮正文、点击回底后恢复自动跟随', async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { ui: 'neon', theme: 'light' })
+
+      // 给已有的 prov-a 填上内存 API Key，以便发送真实模拟流式回复验证自动跟随
+      await page.locator('button[aria-label="打开设置"]').click()
+      const settingsDialog = page.getByRole('dialog', { name: '设置' })
+      await settingsDialog.waitFor({ state: 'visible' })
+      await settingsDialog.getByRole('tab', { name: '模型服务' }).click()
+      await settingsDialog.getByRole('group', { name: 'API Key' }).locator('input').fill(KEY_A)
+      await settingsDialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await settingsDialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
+      await settingsDialog.locator('button[aria-label="关闭设置"]').click()
+      await settingsDialog.waitFor({ state: 'hidden' })
+
+      const verifyNeon150 = async ({ viewport, btnSel, label, assertNoOverlap }) => {
+        await page.setViewportSize(viewport)
+        await page.waitForTimeout(160)
+
+        // 先滚到底部确认无回底按钮
+        await page.locator('.sn-stream').evaluate((el) => {
+          el.scrollTop = el.scrollHeight
+        })
+        await page.waitForTimeout(120)
+        assert.equal(await page.locator(btnSel).count(), 0, `${label} 位于底部时不应显示回底按钮`)
+
+        // 发起一次两段闸门受控流式回复：先输出一段确保页面在底部，随后向上滚约 150px 核实按钮出现与停止跟随，再点回底核实恢复跟随
+        let releaseMid
+        let releaseEnd
+        const midGate = new Promise((resolve) => {
+          releaseMid = resolve
+        })
+        const endGate = new Promise((resolve) => {
+          releaseEnd = resolve
+        })
+        let firstSent
+        let midSent
+        const firstSentPromise = new Promise((resolve) => {
+          firstSent = resolve
+        })
+        const midSentPromise = new Promise((resolve) => {
+          midSent = resolve
+        })
+
+        mockA.enqueue(async ({ res, body, cors }) => {
+          res.writeHead(200, {
+            ...cors,
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          })
+          const sendChunk = (content) => {
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'chatcmpl-follow',
+                object: 'chat.completion.chunk',
+                model: body.model,
+                choices: [{ index: 0, delta: { content }, finish_reason: null }],
+              })}\n\n`,
+            )
+          }
+          sendChunk(`${label} 流式首段：风过长廊，灯影微动。\n\n`)
+          firstSent()
+          await midGate
+          for (let i = 1; i <= 6; i++) {
+            sendChunk(`${label} 停止跟随验证段落 ${i}：雨后青石板微湿，远山被薄雾轻轻拢住。\n\n`)
+            await new Promise((r) => setTimeout(r, 15))
+          }
+          midSent()
+          await endGate
+          for (let i = 1; i <= 6; i++) {
+            sendChunk(`${label} 恢复跟随验证段落 ${i}：晚风拂过树梢，云层散开露出一线清光。\n\n`)
+            await new Promise((r) => setTimeout(r, 15))
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-follow',
+              object: 'chat.completion.chunk',
+              model: body.model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            })}\n\n`,
+          )
+          res.write('data: [DONE]\n\n')
+          res.end()
+        })
+
+        await page.locator('textarea.sn-composer-input[aria-label="输入消息"]').fill(`测试${label} 150px 回底与恢复跟随`)
+        await page.locator('button.sn-send-btn[aria-label="发送消息"]').click()
+        await firstSentPromise
+        await page.waitForTimeout(120)
+
+        // 流式进行中向上滚动约 150px（处于 96~240px 区间）
+        const scrolled = await page.locator('.sn-stream').evaluate((el) => {
+          const maxTop = el.scrollHeight - el.clientHeight
+          const target = Math.max(0, maxTop - 150)
+          el.scrollTop = target
+          return {
+            scrollTop: el.scrollTop,
+            distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+          }
+        })
+        assert.ok(scrolled.distance >= 120 && scrolled.distance <= 180, `${label} 应距底约 150px，实际：${scrolled.distance}`)
+
+        const btn = page.locator(btnSel)
+        await btn.waitFor({ state: 'visible', timeout: 3000 })
+
+        if (assertNoOverlap) {
+          const layoutCheck = await page.evaluate(() => {
+            const inlineBtn = document.querySelector('.sn-scroll-bottom-inline')
+            const floatingBtn = document.querySelector('.sn-scroll-bottom')
+            const scroller = document.querySelector('.sn-stream')
+            const foot = document.querySelector('.sn-composer-foot')
+            const br = inlineBtn?.getBoundingClientRect()
+            const sr = scroller?.getBoundingClientRect()
+            const fr = foot?.getBoundingClientRect()
+            return {
+              noFloating: !floatingBtn,
+              noOverlap: Boolean(br && sr && br.top >= sr.bottom - 1),
+              insideFoot: Boolean(br && fr && br.left >= fr.left - 1 && br.right <= fr.right + 1 && br.top >= fr.top - 1 && br.bottom <= fr.bottom + 1),
+            }
+          })
+          assert.equal(layoutCheck.noFloating, true, `${label} 窄屏不得渲染悬浮回底按钮`)
+          assert.equal(layoutCheck.noOverlap, true, `${label} 窄屏回底按钮不得遮挡正文区`)
+          assert.equal(layoutCheck.insideFoot, true, `${label} 窄屏回底按钮应位于输入栏底行内`)
+        }
+
+        // 放行中间流式段落：确认此时已停止跟随（scrollTop 未被拉到底部，距底距离变大）
+        releaseMid()
+        await midSentPromise
+        await page.waitForTimeout(160)
+        const midState = await page.locator('.sn-stream').evaluate((el) => ({
+          scrollTop: el.scrollTop,
+          distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }))
+        assert.ok(
+          midState.distance > scrolled.distance + 40,
+          `${label} 向上滚约 150px 后新流式到达应保持停止跟随：before=${scrolled.distance}, after=${midState.distance}`,
+        )
+        assert.equal(await btn.isVisible(), true, `${label} 停止跟随时回底按钮应保持可见`)
+
+        // 点击回底按钮，等待滚回底部、按钮隐藏
+        await btn.click()
+        await page.waitForFunction(
+          () => {
+            const el = document.querySelector('.sn-stream')
+            return Boolean(el && el.scrollHeight - el.scrollTop - el.clientHeight < 12)
+          },
+          undefined,
+          { timeout: 5000 },
+        )
+        await btn.waitFor({ state: 'hidden', timeout: 5000 })
+
+        // 放行末尾流式段落：确认点击回底后已恢复自动跟随到底部
+        releaseEnd()
+        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.waitForTimeout(160)
+
+        const afterFollow = await page.locator('.sn-stream').evaluate((el) => ({
+          distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }))
+        assert.ok(afterFollow.distance < 12, `${label} 点回底后应恢复自动跟随到底部，当前距底：${afterFollow.distance}`)
+        assert.equal(await page.locator(btnSel).count(), 0, `${label} 恢复跟随到底部后回底按钮应保持隐藏`)
+      }
+
+      await verifyNeon150({
+        viewport: { width: 1440, height: 900 },
+        btnSel: '.sn-scroll-bottom',
+        label: 'Neon 桌面端',
+        assertNoOverlap: false,
+      })
+      await verifyNeon150({
+        viewport: { width: 390, height: 844 },
+        btnSel: '.sn-scroll-bottom-inline',
+        label: 'Neon 390px 窄屏',
+        assertNoOverlap: true,
+      })
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

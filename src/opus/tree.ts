@@ -21,6 +21,7 @@ export type Conversation = {
   path: Message[]
   onPath: Set<string>
   siblings: (m: Message) => Message[]
+  children: (id: string) => Message[]
   roots: TreeNode[]
   count: number
 }
@@ -58,6 +59,7 @@ export function conversation(state: Snapshot): Conversation {
     path,
     onPath: seen,
     siblings: m => kids.get(m.parentId && byId.has(m.parentId) ? m.parentId : null) ?? [m],
+    children: id => kids.get(id) ?? [],
     roots: (kids.get(null) ?? []).map(m => nodes.get(m.id)!),
     count: messages.length,
   }

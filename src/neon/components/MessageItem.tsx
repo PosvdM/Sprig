@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import type { Engine, Message, ModelChoice, Provider, Tab } from '../../contracts'
 import { ActionMenuPopover, type ActionMenuItem } from '../../shared/ActionMenuPopover'
-import { ContextButton, DeleteMessage, MessageTime, replyError } from '../../shared/MessageActions'
+import { ContextButton, DeleteMessage, MessageTime, replyError, RetryQuestionButton, UnansweredQuestionHint } from '../../shared/MessageActions'
 import { providerNameFor } from '../../shared/modelChoice'
 import { ModelPickerPopover } from '../../shared/ModelPickerPopover'
 import { PendingState } from '../../shared/PendingState'
@@ -34,6 +34,7 @@ interface MessageItemProps {
   siblings: Message[]
   siblingIndex: number
   isLast: boolean
+  canRetryUser?: boolean
   busy: boolean
   highlighted: boolean
   providers: Provider[]
@@ -60,6 +61,7 @@ export function MessageItem({
   siblings,
   siblingIndex,
   isLast,
+  canRetryUser = false,
   busy,
   highlighted,
   providers,
@@ -169,6 +171,22 @@ export function MessageItem({
   const moreMenuItems = useMemo<ActionMenuItem[]>(() => {
     const items: ActionMenuItem[] = []
     if (message.role === 'user') {
+      if (canRetryUser) {
+        items.push({
+          id: 'retry',
+          label: '重新回答',
+          icon: <RotateCcw size={14} />,
+          disabled: busy,
+          onSelect: () => void onRetry(message.id),
+        })
+        items.push({
+          id: 'switch-retry',
+          label: '切换模型回答',
+          icon: <Sparkles size={14} />,
+          disabled: busy,
+          onSelect: () => setRetryPickerOpen(true),
+        })
+      }
       items.push({
         id: 'edit',
         label: '编辑并分叉',
@@ -239,7 +257,7 @@ export function MessageItem({
       })
     }
     return items
-  }, [message.id, message.role, busy, hasText, hasBranches, siblings.length, onRetry, onForkTopic, onOpenBranchTree])
+  }, [message.id, message.role, canRetryUser, busy, hasText, hasBranches, siblings.length, onRetry, onForkTopic, onOpenBranchTree])
 
   const branchPager =
     !inCompare && selected && hasBranches ? (
@@ -348,6 +366,25 @@ export function MessageItem({
         onClose={() => setVersionOpen(false)}
       />
 
+      <ModelPickerPopover
+        open={retryPickerOpen}
+        ui="neon"
+        theme={theme}
+        mode="retry"
+        anchorEl={retryTriggerRef.current || moreTriggerRef.current}
+        triggerRef={retryTriggerRef.current ? retryTriggerRef : moreTriggerRef}
+        providers={providers}
+        currentChoice={effectiveModelChoice}
+        defaultChoice={defaultModelChoice}
+        messageChoice={messageChoice}
+        disabled={busy}
+        align={message.role === 'user' ? 'end' : 'start'}
+        preferredPlacement="top"
+        onSelect={(choice) => void onRetry(message.id, choice)}
+        onOpenSettings={onOpenSettings}
+        onClose={() => setRetryPickerOpen(false)}
+      />
+
       <ActionMenuPopover
         open={moreOpen}
         ui="neon"
@@ -377,7 +414,7 @@ export function MessageItem({
           {editing ? editBox : <div className="sn-user-bubble">{message.text}</div>}
 
           {!editing && (
-            <div className={`sn-msg-toolbar sn-msg-toolbar-user${hasBranches || moreOpen ? ' is-pinned' : ''}`}>
+            <div className={`sn-msg-toolbar sn-msg-toolbar-user${hasBranches || moreOpen || canRetryUser || retryPickerOpen ? ' is-pinned' : ''}`}>
               {hasText && (
                 <button
                   type="button"
@@ -389,6 +426,9 @@ export function MessageItem({
                   {copied ? <Check size={13} strokeWidth={1.85} /> : <Copy size={13} strokeWidth={1.7} />}
                   <span>{copied ? '已复制' : '复制'}</span>
                 </button>
+              )}
+              {canRetryUser && (
+                <RetryQuestionButton busy={busy} onRetry={() => void onRetry(message.id)} />
               )}
               <button
                 type="button"
@@ -422,6 +462,7 @@ export function MessageItem({
               {branchPager}
             </div>
           )}
+          {!editing && canRetryUser && <UnansweredQuestionHint />}
         </div>
         {sharedPopovers}
       </article>
@@ -580,25 +621,6 @@ export function MessageItem({
           </div>
         )}
       </div>
-
-      <ModelPickerPopover
-        open={retryPickerOpen}
-        ui="neon"
-        theme={theme}
-        mode="retry"
-        anchorEl={retryTriggerRef.current || moreTriggerRef.current}
-        triggerRef={retryTriggerRef}
-        providers={providers}
-        currentChoice={effectiveModelChoice}
-        defaultChoice={defaultModelChoice}
-        messageChoice={messageChoice}
-        disabled={busy}
-        align="start"
-        preferredPlacement="top"
-        onSelect={(choice) => void onRetry(message.id, choice)}
-        onOpenSettings={onOpenSettings}
-        onClose={() => setRetryPickerOpen(false)}
-      />
 
       {sharedPopovers}
     </article>
