@@ -1,7 +1,134 @@
 // Network helpers for OpenAI-compatible endpoints: address checks, streaming parse and safe error text.
+import type { CacheUsage } from '../contracts'
+import { isCacheUsage } from '../sync/schema'
 
 export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } }
-export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean }
+/**
+ * `usage`: the prompt cache use from the last usage object the response reported; null when that
+ * object lacks a usable prompt or cached token count, absent when the response reported none.
+ */
+export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; usage?: CacheUsage | null }
+
+/**
+ * The prompt cache use in an OpenAI-compatible `usage` object, or null. The cached count is
+ * `prompt_tokens_details.cached_tokens`, or `prompt_cache_hit_tokens` when the former is absent.
+ * A missing count is never taken as 0.
+ */
+export function reportedUsage(usage: unknown): CacheUsage | null {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
+  const u = usage as Record<string, any>
+  const details = u.prompt_tokens_details
+  const fromDetails = details && typeof details === 'object' ? details.cached_tokens : undefined
+  const cached = fromDetails ?? u.prompt_cache_hit_tokens
+  const out = { promptTokens: u.prompt_tokens, cachedTokens: cached }
+  return isCacheUsage(out) ? out : null
+}
+
+/** Largest error body, in bytes, that `rejectsUsageOption` reads; a longer one is not examined. */
+export const ERROR_BODY_LIMIT = 16 * 1024
+
+const FIELD = String.raw`(?:stream_options(?:\.include_usage)?|include_usage)`
+const Q = String.raw`[\x60'"]?`
+const REFUSAL = String.raw`(?:unrecognized|unrecognised|unknown|unsupported|unexpected|extra)`
+const NOT_ACCEPTED = String.raw`(?:not\s+(?:supported|allowed|permitted|recognized|recognised|accepted)|unsupported|unrecognized|unrecognised|unknown|extra\s+(?:inputs?|fields?)\s+(?:are\s+)?not\s+permitted)`
+/**
+ * Messages that say the field itself is not accepted, with the refusal right next to the field
+ * name: "Unrecognized request argument supplied: stream_options", "unknown field `stream_options`",
+ * "stream_options is not supported", "stream_options: Extra inputs are not permitted", and a
+ * Pydantic error list turned into text. A message that only contains the name, such as an echo
+ * of the request, does not match.
+ */
+const REJECTION = [
+  new RegExp(String.raw`\b${REFUSAL}\s+(?:request\s+|body\s+)?(?:argument|parameter|param|field|key|property|option|input)s?(?:\s+(?:supplied|provided|found))?\s*[:\uff1a]?\s*${Q}${FIELD}\b`, 'i'),
+  new RegExp(String.raw`(?:^|[^\w.])${Q}${FIELD}${Q}\s*(?:[:\uff1a]\s*)?(?:is\s+|are\s+)?${NOT_ACCEPTED}`, 'i'),
+  new RegExp(String.raw`[(\[,]\s*['"]${FIELD}['"]\s*[)\]]\s*,\s*['"]msg['"]\s*:\s*['"]extra\s+(?:inputs|fields)\s+(?:are\s+)?not\s+permitted`, 'i'),
+]
+const REFUSAL_WORD = new RegExp(String.raw`${REFUSAL}|${NOT_ACCEPTED}`, 'i')
+const FIELD_ONLY = new RegExp(String.raw`^${FIELD}$`)
+const EXTRA_TYPES = new Set(['extra_forbidden', 'value_error.extra'])
+
+const rejects = (text: unknown) => typeof text === 'string' && REJECTION.some((re) => re.test(text))
+
+/**
+ * True when a parsed error body says that `stream_options` is not accepted:
+ * - `error.message`, `error` as text, `message` or `detail` as text matches `REJECTION`;
+ * - `error.param` is the field and `error.message` or `error.code` contains a refusal word;
+ * - a FastAPI validation item has its `loc` ending at the field, and the type `extra_forbidden`
+ *   or `value_error.extra` or a refusal word in `msg`.
+ * Other fields are not read, as some servers echo the whole request there.
+ */
+function bodyRejects(body: any): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  const error = body.error
+  if (error && typeof error === 'object') {
+    if (rejects(error.message)) return true
+    const refused = [error.message, error.code].some((p) => typeof p === 'string' && REFUSAL_WORD.test(p))
+    if (typeof error.param === 'string' && FIELD_ONLY.test(error.param) && refused) return true
+  } else if (rejects(error)) return true
+  if (rejects(body.message)) return true
+  const detail = body.detail
+  if (!Array.isArray(detail)) return rejects(detail)
+  return detail.some((item: any) => {
+    const loc = Array.isArray(item?.loc) ? item.loc : []
+    const last = loc[loc.length - 1]
+    const atField = last === 'stream_options' || (last === 'include_usage' && loc[loc.length - 2] === 'stream_options')
+    return atField && (EXTRA_TYPES.has(item.type) || (typeof item.msg === 'string' && REFUSAL_WORD.test(item.msg)))
+  })
+}
+
+/**
+ * True when a 400 or 422 error body says that `stream_options` is not accepted, so the request
+ * can be sent again without it. Reads at most `ERROR_BODY_LIMIT` bytes: a longer body, a body
+ * that is not valid UTF-8, JSON that cannot be parsed (such as a cut-off body), a read error and
+ * a stop through `signal` all count as false. Text that is not JSON must match `REJECTION`.
+ * The text is never shown.
+ */
+export async function rejectsUsageOption(res: Response, signal?: AbortSignal): Promise<boolean> {
+  if (!res.body || signal?.aborted) return false
+  const reader = res.body.getReader()
+  // Cancelling makes a pending read end as if the body ended, so the abort is checked afterwards.
+  const stop = () => void reader.cancel().catch(() => undefined)
+  signal?.addEventListener('abort', stop)
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      size += chunk.value.byteLength
+      if (size > ERROR_BODY_LIMIT) return false
+      chunks.push(chunk.value)
+    }
+  } catch {
+    return false
+  } finally {
+    signal?.removeEventListener('abort', stop)
+    stop()
+  }
+  if (signal?.aborted) return false
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (const c of chunks) {
+    bytes.set(c, at)
+    at += c.byteLength
+  }
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return false
+  }
+  const start = text.trimStart()[0]
+  const type = res.headers.get('content-type') ?? ''
+  if (start === '{' || start === '[' || /json/i.test(type)) {
+    try {
+      return bodyRejects(JSON.parse(text))
+    } catch {
+      return false
+    }
+  }
+  return rejects(text)
+}
 
 /** Thrown for failures whose message is safe to show to the user. */
 export class SafeError extends Error {}
@@ -90,6 +217,9 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
       throw new SafeError('服务端返回的流数据无法解析')
     }
     if (event?.error) throw new SafeError('服务端在回复过程中报错')
+    // With include_usage the usage arrives in a final chunk whose choices are empty; some
+    // providers repeat a running total in other chunks, so the last one counts.
+    if (event?.usage != null) reply.usage = reportedUsage(event.usage)
     applyChoice(event?.choices?.[0], false)
     onDelta()
   }
@@ -122,6 +252,7 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
       throw new SafeError('连接中断，已保留收到的内容')
     }
     if (body?.error) throw new SafeError('服务端返回错误')
+    if (body?.usage != null) reply.usage = reportedUsage(body.usage)
     applyChoice(body?.choices?.[0], true)
     reply.finished = true
     onDelta()

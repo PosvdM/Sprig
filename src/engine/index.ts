@@ -1,10 +1,11 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
-import type { Assistant, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import type { Assistant, CacheUsage, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
 import { documentPreview } from './documentStream'
 import { subtreeIds } from './messageTree'
 import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize } from './library'
-import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
+import { SafeError, apiRoot, httpError, originOf, readReply, rejectsUsageOption, type Reply, type ToolCall } from './net'
+import { isCacheUsage } from '../sync/schema'
 
 export { defaultPreset, topicModel } from './library'
 
@@ -26,10 +27,14 @@ type DocumentParts = { prefix: string; setting: string }
 // `preset` is only set, and only used, in Gemini mode. `providerId` and `model` are the model the
 // request is sent to; the assistant supplies the system prompt and sampling settings. `inject` is
 // set when this turn's own read_document result carries the document parts in requests, because
-// no earlier turn on the path can carry them.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts }
+// no earlier turn on the path can carry them. `usage` sums the cache use reported by the turn's
+// requests so far, and is null once a request reported none.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null }
 // Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
 type ChoiceSource = 'default' | 'topic' | 'retry'
+
+/** A 400 or 422 response that names the `stream_options` field; nothing was generated. */
+class UsageOptionRejected extends SafeError {}
 
 const sameOrigin = (a: string, b: string) => {
   try {
@@ -426,7 +431,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       return { key, root, baseUrl: provider.baseUrl }
     })
 
-  const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal): Promise<{ res: Response; baseUrl: string }> => {
+  /**
+   * `usageOption`: the body carries `stream_options`; a 400 or 422 response that names it throws
+   * `UsageOptionRejected` instead of the HTTP error.
+   */
+  const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal, usageOption = false): Promise<{ res: Response; baseUrl: string }> => {
     const { key, root, baseUrl } = await credentials(providerId)
     // Stopping while the key was being read must not start the request.
     if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
@@ -443,11 +452,19 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       throw new SafeError('无法连接服务')
     }
     if (!res.ok) {
+      const status = res.status
+      if (usageOption && (status === 400 || status === 422) && (await rejectsUsageOption(res, signal))) throw new UsageOptionRejected(httpError(status).message)
+      // A request stopped while its error was read ends as cancelled and is never sent again.
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
       res.body?.cancel().catch(() => undefined)
-      throw httpError(res.status)
+      throw httpError(status)
     }
     return { res, baseUrl }
   }
+
+  // Services that rejected `stream_options`, by provider, address and model; kept until restart.
+  // Their requests leave the field out and report no cache use.
+  const noUsageOption = new Set<string>()
 
   const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void): Promise<Reply> => {
     const a = turn.assistant
@@ -458,9 +475,22 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const reply: Reply = { content: '', toolCalls: [], finished: false }
-    const { res } = await request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(body) }, signal)
+    const service = `${turn.providerId}\0${find('providers', turn.providerId)!.baseUrl}\0${turn.model}`
+    const post = (usageOption: boolean) =>
+      request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body) }, signal, usageOption)
+    let res: Response
+    try {
+      ;({ res } = await post(!noUsageOption.has(service)))
+    } catch (e) {
+      // Sent once more without the field only when the service rejected it by name before
+      // generating anything; any other failure is reported as it is.
+      if (!(e instanceof UsageOptionRejected)) throw e
+      noUsageOption.add(service)
+      ;({ res } = await post(false))
+    }
     ;(turn as any).reply = reply
     await readReply(res, reply, () => onDelta(reply))
+    turn.usage = turn.usage && reply.usage ? { promptTokens: turn.usage.promptTokens + reply.usage.promptTokens, cachedTokens: turn.usage.cachedTokens + reply.usage.cachedTokens } : null
     return reply
   }
 
@@ -660,6 +690,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       context: context.wire,
       input: userMessage.text,
       ...(parts && !context.injected ? { inject: parts } : {}),
+      usage: { promptTokens: 0, cachedTokens: 0 },
     }
     busy = true
     generation = { messageId: reply.id, startedAt: Date.now() }
@@ -690,7 +721,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       else patchMessage(reply.id, { status: 'error', error: e instanceof SafeError ? e.message : '请求失败' })
     }
     if (ok) {
-      patchMessage(reply.id, { status: 'done' })
+      // The sums of all requests of the turn; a sum past the safe integers is left out.
+      const usage = turn.usage
+      patchMessage(reply.id, { status: 'done', ...(isCacheUsage(usage) ? { cacheUsage: { ...usage } } : {}) })
       finalizing = reply.id
     }
     let stored = true
@@ -824,7 +857,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       }
       // Editing a reply creates a finished sibling. A complete Gemini trace is kept with the new
       // text in write_document; an incomplete one is dropped, so the reply is replayed as plain text.
-      const { trace: original, error: _error, ...rest } = m
+      // The copy was not generated, so it has no cache use.
+      const { trace: original, error: _error, cacheUsage: _usage, ...rest } = m
       let trace: Record<string, unknown>[] | undefined
       if (m.status === 'done' && traceComplete(original)) {
         const pendingWrites = new Set<string>()

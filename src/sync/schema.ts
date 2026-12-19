@@ -1,5 +1,6 @@
 import type {
   Assistant,
+  CacheUsage,
   Library,
   Message,
   Mode,
@@ -53,6 +54,33 @@ const MAX_DATE_MS = 8.64e15
 /** True for a usable `Message.sentAt`: a time in milliseconds that a `Date` can hold. */
 export function isSentAt(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_DATE_MS
+}
+
+/**
+ * True for a usable `Message.cacheUsage`: a plain record whose `promptTokens` is a positive safe
+ * integer and whose `cachedTokens` is a safe integer from 0 to `promptTokens`.
+ */
+export function isCacheUsage(value: unknown): value is CacheUsage {
+  if (!isPlainRecord(value)) return false
+  const { promptTokens, cachedTokens } = value
+  return (
+    Number.isSafeInteger(promptTokens) &&
+    Number.isSafeInteger(cachedTokens) &&
+    (promptTokens as number) > 0 &&
+    (cachedTokens as number) >= 0 &&
+    (cachedTokens as number) <= (promptTokens as number)
+  )
+}
+
+/**
+ * The message's cache usage with only its two fields, or undefined. It is kept only on a done
+ * assistant reply; an invalid value or one on any other message is dropped without rejecting the
+ * row, as for `sentAt`, because the field is display metadata only.
+ */
+export function messageCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }): CacheUsage | undefined {
+  const usage = message.cacheUsage
+  if (message.role !== 'assistant' || message.status !== 'done' || !isCacheUsage(usage)) return undefined
+  return { promptTokens: usage.promptTokens, cachedTokens: usage.cachedTokens }
 }
 
 function isFiniteNonNegativeNumber(value: unknown): value is number {
@@ -310,6 +338,8 @@ export function sanitizeMessage(raw: unknown): Message | null {
   if (trace !== undefined) {
     out.trace = trace
   }
+  const cacheUsage = messageCacheUsage({ role: out.role, status: out.status, cacheUsage: raw.cacheUsage })
+  if (cacheUsage) out.cacheUsage = cacheUsage
   return out
 }
 
