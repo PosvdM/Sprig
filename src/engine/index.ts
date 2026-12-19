@@ -285,30 +285,73 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     }
     return out
   }
-  /** Follows the most recently updated live child within the topic down to a leaf. */
-  const deepest = (tid: string, messageId: string): string => {
+  /** Live children of a message within the topic. */
+  const childrenOf = (tid: string, parentId: string) => live(lib.messages).filter((m) => m.topicId === tid && m.parentId === parentId)
+  /** The child recorded in `branchChoices` for `parentId` when it is still one of `kids`. */
+  const recordedChild = (t: Topic, parentId: string, kids: Message[]) => {
+    const choices = t.branchChoices
+    const childId = choices && Object.prototype.hasOwnProperty.call(choices, parentId) ? choices[parentId] : undefined
+    return typeof childId === 'string' ? kids.find((k) => k.id === childId) : undefined
+  }
+  /**
+   * Follows the selection down to a leaf: below each message, the child recorded in the topic's
+   * `branchChoices`, else the most recently updated live child.
+   */
+  const deepest = (t: Topic, messageId: string): string => {
     let cur = messageId
     const seen = new Set<string>()
     for (;;) {
       seen.add(cur)
-      const kids = live(lib.messages)
-        .filter((m) => m.topicId === tid && m.parentId === cur && !seen.has(m.id))
-        .sort((a, b) => b.updated - a.updated)
+      const kids = childrenOf(t.id, cur).filter((m) => !seen.has(m.id))
       if (!kids.length) return cur
-      cur = kids[0].id
+      cur = (recordedChild(t, cur, kids) ?? kids.sort((a, b) => b.updated - a.updated)[0]).id
     }
   }
   /**
    * The selection after a branch below `parentId` became unusable: the latest continuation of the
-   * best remaining child (finished replies first, then the most recently updated), else the parent
-   * itself. Below null, the children are the topic's roots, including live messages whose parent is
-   * deleted, missing or in another topic, as the views show them.
+   * best remaining child (the recorded one, else finished replies first, then the most recently
+   * updated), else the parent itself. Below null, the children are the topic's roots, including live
+   * messages whose parent is deleted, missing or in another topic, as the views show them.
    */
-  const fallbackLeaf = (tid: string, parentId: string | null): string | null => {
+  const fallbackLeaf = (t: Topic, parentId: string | null): string | null => {
     const kids = live(lib.messages)
-      .filter((m) => m.topicId === tid && (parentId === null ? !messageIn(tid, m.parentId) : m.parentId === parentId))
+      .filter((m) => m.topicId === t.id && (parentId === null ? !messageIn(t.id, m.parentId) : m.parentId === parentId))
       .sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || b.updated - a.updated)
-    return kids.length ? deepest(tid, kids[0].id) : parentId
+    const best = (parentId !== null && recordedChild(t, parentId, kids)) || kids[0]
+    return best ? deepest(t, best.id) : parentId
+  }
+  /** The child that continues the selection below `parentId`: the one on the selected path, else as in `deepest`. */
+  const continuation = (t: Topic, parentId: string): string | undefined => {
+    const onPath = pathTo(t.id, t.leafId).find((m) => m.parentId === parentId)
+    if (onPath) return onPath.id
+    const kids = childrenOf(t.id, parentId)
+    return (recordedChild(t, parentId, kids) ?? kids.sort((a, b) => b.updated - a.updated)[0])?.id
+  }
+  /**
+   * The topic with `leafId` selected and `branchChoices` updated: each message on the new path whose
+   * parent has more than one live child is recorded as that parent's choice, and `pin` (a parent and
+   * child) is recorded when it is such a pair. Other entries are kept while their child is still a
+   * live child of a live parent with more than one live child, so a branch left now is continued the
+   * same way when it is selected again; entries that no longer apply are dropped. `updated` is not
+   * changed.
+   */
+  const select = (t: Topic, leafId: string | null, pin?: [string, string]): Topic => {
+    const fork = (parentId: string, childId: string) => {
+      if (!messageIn(t.id, parentId)) return false
+      const kids = childrenOf(t.id, parentId)
+      return kids.length > 1 && kids.some((k) => k.id === childId)
+    }
+    const next: Record<string, string> = {}
+    for (const [parentId, childId] of Object.entries(t.branchChoices ?? {})) if (fork(parentId, childId)) next[parentId] = childId
+    if (pin && fork(pin[0], pin[1])) next[pin[0]] = pin[1]
+    for (const m of pathTo(t.id, leafId)) if (m.parentId && fork(m.parentId, m.id)) next[m.parentId] = m.id
+    const { branchChoices: _old, ...rest } = t
+    return Object.keys(next).length ? { ...rest, leafId, branchChoices: next } : { ...rest, leafId }
+  }
+  const sameSelection = (a: Topic, b: Topic) => {
+    const x = Object.entries(a.branchChoices ?? {})
+    const y = b.branchChoices ?? {}
+    return a.leafId === b.leafId && x.length === Object.keys(y).length && x.every(([k, v]) => Object.prototype.hasOwnProperty.call(y, k) && y[k] === v)
   }
   /**
    * Points the selection of each live topic at a live message of the topic again. A merge can leave
@@ -333,9 +376,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         }
         cur = parent
       }
-      const leafId = fallbackLeaf(t.id, anchor)
+      const leafId = fallbackLeaf(t, anchor)
       if (leafId === t.leafId) continue
-      upsert('topics', { ...t, leafId, updated: now() })
+      upsert('topics', { ...select(t, leafId), updated: now() })
       changed = true
     }
     return changed
@@ -644,6 +687,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const source: ChoiceSource = choice ? 'retry' : t.modelOverride !== undefined ? 'topic' : 'default'
     const picked: unknown = choice ?? (t.modelOverride !== undefined ? t.modelOverride : { providerId: assistant.providerId, model: assistant.model })
     const target = isModelChoice(picked) ? { providerId: picked.providerId, model: picked.model } : undefined
+    // A comparison keeps the reply that continued the question before this one was added as the
+    // question's recorded choice, so switching branches later does not move to the new reply.
+    const before = keepSelection ? continuation(t, userMessage.id) : undefined
     const reply: Message = {
       id: id(),
       sentAt: Date.now(),
@@ -657,11 +703,12 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       ...(target ? { model: target.model, providerId: target.providerId } : {}),
     }
     const problem = mode === 'gemini' && !preset ? MISSING_PRESET : choiceProblem(picked, source)
+    // No request is sent on a problem; the reply records why, and retry works once the cause is fixed.
+    upsert('messages', problem || !target ? { ...reply, status: 'error', error: problem ?? '请重新选择模型' } : reply)
     // A comparison must not detach the conversation that already follows the original reply.
-    if (!keepSelection) upsert('topics', { ...t, leafId: reply.id, updated: now() })
+    const selected = keepSelection ? select(t, t.leafId, before ? [userMessage.id, before] : undefined) : select(t, reply.id)
+    if (!sameSelection(selected, t)) upsert('topics', { ...selected, updated: now() })
     if (problem || !target) {
-      // No request is sent; the reply records why, and retry works once the cause is fixed.
-      upsert('messages', { ...reply, status: 'error', error: problem ?? '请重新选择模型' })
       emit()
       try {
         await persist()
@@ -670,7 +717,6 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       }
       return
     }
-    upsert('messages', reply)
     // The current document prefix and assistant setting go into one read_document result in the
     // requests only: the first usable one on the path above this question, else this turn's own.
     // Each turn therefore sends the same earlier messages as the turn before it on the same path,
@@ -811,8 +857,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const stamp = now()
       lib.messages = lib.messages.map((row) => (ids.has(row.id) ? { ...row, deleted: true, base: row.updated, updated: stamp } : row))
       // A selection inside the deleted subtree moves to a remaining sibling, else to the parent.
-      const leafId = t.leafId && !ids.has(t.leafId) ? t.leafId : fallbackLeaf(t.id, messageIn(t.id, m.parentId)?.id ?? null)
-      upsert('topics', { ...t, updated: stamp, leafId })
+      const leafId = t.leafId && !ids.has(t.leafId) ? t.leafId : fallbackLeaf(t, messageIn(t.id, m.parentId)?.id ?? null)
+      upsert('topics', { ...select(t, leafId), updated: stamp })
       emit()
       save()
     },
@@ -822,7 +868,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const t = find('topics', m.topicId)
       if (!t) return
       if (busy && activeTopicId === t.id) return fail('正在生成回复，请稍候或先停止')
-      upsert('topics', { ...t, leafId: deepest(t.id, m.id), updated: now() })
+      upsert('topics', { ...select(t, deepest(t, m.id)), updated: now() })
       topicId = t.id
       assistantId = t.assistantId
       emit()
@@ -833,12 +879,15 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       fixSelection()
       const topic = find('topics', topicId)!
       const assistant = find('assistants', topic.assistantId)
-      const leaf = messageIn(topic.id, topic.leafId)?.id ?? null
-      const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: topic.id, parentId: leaf, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
+      const leaf = messageIn(topic.id, topic.leafId)
+      // A question without a reply gets another version beside it instead of a follow-up below it,
+      // so the request never carries the unanswered question and the original stays selectable.
+      const parentId = leaf?.role === 'user' && !childrenOf(topic.id, leaf.id).length ? (messageIn(topic.id, leaf.parentId)?.id ?? null) : (leaf?.id ?? null)
+      const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: topic.id, parentId, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
       // The first message of an untitled topic becomes its title; checked before the message is added.
       const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title
       upsert('messages', user)
-      upsert('topics', { ...topic, title, leafId: user.id, updated: now() })
+      upsert('topics', { ...select(topic, user.id), title, updated: now() })
       await generate(find('topics', topic.id)!, user)
     },
     async edit(messageId, text) {
@@ -875,7 +924,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       }
       const copy: Message = { ...rest, id: id(), sentAt: Date.now(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
       upsert('messages', copy)
-      upsert('topics', { ...topic, leafId: copy.id, updated: now() })
+      upsert('topics', { ...select(topic, copy.id), updated: now() })
       emit()
       try {
         await persist()
@@ -885,16 +934,25 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     },
     async retry(messageId, choice) {
       const m = find('messages', messageId)
-      if (!m || m.role !== 'assistant' || !m.parentId || !guard()) return
+      if (!m) return
+      const pick = (): ModelChoice | undefined | string => (choice != null ? cleanChoice(choice) : undefined)
+      if (m.role === 'user') {
+        // Answers the selected question that has no reply. A question with any live child, or one
+        // that is not the selection, is ignored; a running reply counts as a child, so a repeated
+        // call during generation sends nothing.
+        const topic = find('topics', m.topicId)
+        if (!topic || topic.leafId !== m.id || childrenOf(topic.id, m.id).length || !guard()) return
+        const picked = pick()
+        if (typeof picked === 'string') return fail(picked)
+        await generate(topic, m, picked)
+        return
+      }
+      if (m.role !== 'assistant' || !m.parentId || !guard()) return
       const user = messageIn(m.topicId, m.parentId)
       const topic = find('topics', m.topicId)
       if (!user || user.role !== 'user' || !topic) return
-      let picked: ModelChoice | undefined
-      if (choice != null) {
-        const clean = cleanChoice(choice)
-        if (typeof clean === 'string') return fail(clean)
-        picked = clean
-      }
+      const picked = pick()
+      if (typeof picked === 'string') return fail(picked)
       // The new reply is selected only when nothing usable is replaced: the question ends the
       // selected path, or its selected reply is the failed last turn. Otherwise the selected reply
       // and what follows it stay as the context until chooseBranch selects the new reply.

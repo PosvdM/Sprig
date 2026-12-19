@@ -262,6 +262,24 @@ function sanitizeModelChoice(raw: unknown): ModelChoice | null {
   return { providerId: raw.providerId, model: raw.model }
 }
 
+/**
+ * A topic's `branchChoices` with only the entries whose key and value are non-empty strings, or
+ * undefined when no entry is left. A malformed record or entry is dropped without rejecting the
+ * topic, as for `sentAt`: the record only decides which continuation a branch switch follows, and
+ * without it the newest one is used. Whether the ids exist is checked where the record is used.
+ */
+export function branchChoices(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  const out: Record<string, string> = {}
+  let count = 0
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key || FORBIDDEN_KEYS.has(key) || !isNonEmptyString(value)) continue
+    out[key] = value
+    count++
+  }
+  return count ? out : undefined
+}
+
 export function sanitizeTopic(raw: unknown): Topic | null {
   if (!isPlainRecord(raw)) return null
   const base = parseRowBase(raw)
@@ -284,6 +302,8 @@ export function sanitizeTopic(raw: unknown): Topic | null {
     if (!choice) return null
     out.modelOverride = choice
   }
+  const choices = branchChoices(raw.branchChoices)
+  if (choices) out.branchChoices = choices
   return out
 }
 

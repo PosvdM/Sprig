@@ -290,6 +290,9 @@ describe('retry, edit and fork', () => {
   })
 })
 
+/** The rejection of the Google API and services built on it. */
+const GOOGLE = 'Invalid JSON payload received. Unknown name "stream_options": Cannot find field.'
+
 describe('services that reject stream_options', () => {
   const rejected: [string, () => Response][] = [
     ['an OpenAI-style 400', () => json({ error: { message: 'Unrecognized request argument supplied: stream_options', type: 'invalid_request_error', param: null } }, 400)],
@@ -301,6 +304,11 @@ describe('services that reject stream_options', () => {
     ['a serde error with the expected fields', () => new Response('Failed to deserialize the JSON body: unknown field `stream_options`, expected one of `model`, `messages`', { status: 422 })],
     ['a Pydantic error list as text', () => json({ object: 'error', message: "[{'type': 'extra_forbidden', 'loc': ('body', 'stream_options'), 'msg': 'Extra inputs are not permitted', 'input': {'include_usage': True}}]" }, 400)],
     ['a FastAPI 422 from Pydantic 1', () => json({ detail: [{ loc: ['body', 'stream_options'], msg: 'extra fields not permitted', type: 'value_error.extra' }] }, 422)],
+    ['a Google 400', () => json({ error: { code: 400, message: GOOGLE, status: 'INVALID_ARGUMENT' } }, 400)],
+    ['a Google 422', () => json({ error: { code: 422, message: GOOGLE } }, 422)],
+    ['a Google 400 in a one-item array', () => json([{ error: { code: 400, message: GOOGLE, status: 'INVALID_ARGUMENT' } }], 400)],
+    ['a Google 400 as plain text', () => new Response(GOOGLE, { status: 400 })],
+    ['a Google 400 with a location', () => json({ error: { code: 400, message: `Invalid JSON payload received. Unknown name "stream_options" at 'generation_config': Cannot find field.` } }, 400)],
   ]
   for (const [name, reply] of rejected) {
     it(`sends once more without the field after ${name}, and leaves it out of later requests`, async () => {
@@ -342,6 +350,14 @@ describe('services that reject stream_options', () => {
     ['a 400 with a cut-off JSON body', () => json('{"error":{"message":"Unrecognized request argument supplied: stream_options"', 400)],
     ['a JSON 400 whose body is plain text', () => json('unknown field `stream_options`', 400)],
     ['a 400 longer than the limit', () => json({ error: { message: 'Unrecognized request argument supplied: stream_options' }, pad: 'x'.repeat(ERROR_BODY_LIMIT) }, 400)],
+    ['a Google 400 for another field', () => json({ error: { code: 400, message: 'Invalid JSON payload received. Unknown name "temperature": Cannot find field.' } }, 400)],
+    ['a Google 400 for a field inside stream_options', () => json({ error: { code: 400, message: `Invalid JSON payload received. Unknown name "include_usage" at 'stream_options': Cannot find field.` } }, 400)],
+    ['a Google 400 for another field next to an echo', () => json({ error: { code: 400, message: 'Invalid JSON payload received. Unknown name "foo": Cannot find field. Request: {"stream_options":{"include_usage":true}}' } }, 400)],
+    ['a Google 400 with another reason', () => json({ error: { code: 400, message: 'Invalid JSON payload received. Unknown name "stream_options": Invalid value.' } }, 400)],
+    ['a Google 400 with the message in another field', () => json({ error: { code: 400, message: 'Invalid JSON payload received.', details: [{ description: GOOGLE }] } }, 400)],
+    ['a Google 400 in an array of two', () => json([{ error: { message: GOOGLE } }, { error: { message: GOOGLE } }], 400)],
+    ['a Google 500', () => json({ error: { code: 500, message: GOOGLE } }, 500)],
+    ['a Google 429', () => json({ error: { code: 429, message: GOOGLE } }, 429)],
   ]
   for (const [name, reply] of other) {
     it(`reports ${name} without sending again`, async () => {
@@ -363,13 +379,39 @@ describe('services that reject stream_options', () => {
     expect(replyOf(ctx)).toMatchObject({ status: 'error', text: '半' })
   })
 
-  it('sends at most once more, even when the second request is rejected the same way', async () => {
+  for (const message of ['Unrecognized request argument supplied: stream_options', GOOGLE]) {
+    it(`sends at most once more, even when the second request is rejected the same way (${message})`, async () => {
+      const ctx = await setup()
+      const reject = () => json({ error: { message } }, 400)
+      ctx.replies.push(reject, reject)
+      await ctx.engine.send('Q')
+      expect(ctx.calls).toHaveLength(2)
+      expect(replyOf(ctx)).toMatchObject({ status: 'error', error: '请求失败（HTTP 400）' })
+    })
+  }
+
+  it('does not send again when stopped while a Google rejection is read', async () => {
     const ctx = await setup()
-    const reject = () => json({ error: { message: 'Unrecognized request argument supplied: stream_options' } }, 400)
-    ctx.replies.push(reject, reject)
-    await ctx.engine.send('Q')
-    expect(ctx.calls).toHaveLength(2)
-    expect(replyOf(ctx)).toMatchObject({ status: 'error', error: '请求失败（HTTP 400）' })
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    ctx.replies.push(() => {
+      const body = new ReadableStream<Uint8Array>({
+        async pull(c) {
+          await gate
+          c.enqueue(enc.encode(JSON.stringify({ error: { code: 400, message: GOOGLE } })))
+          c.close()
+        },
+      })
+      return new Response(body, { status: 400 })
+    })
+    const running = ctx.engine.send('Q')
+    await settle()
+    await settle()
+    ctx.engine.cancel()
+    release()
+    await running
+    expect(ctx.calls).toHaveLength(1)
+    expect(replyOf(ctx).status).toBe('cancelled')
   })
 
   it('does not send again when stopped while the rejection is read', async () => {
