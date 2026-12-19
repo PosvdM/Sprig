@@ -1,0 +1,84 @@
+/* Reserve space for the timestamps so hovering never shifts the conversation. */
+.op-thread, .sn-stream-inner {
+  --msg-accent: var(--sn-accent, var(--green-ink));
+  --msg-soft: var(--sn-accent-soft, var(--green-soft));
+  --msg-line: var(--sn-border, var(--line-2));
+  --msg-danger: var(--sn-danger, var(--danger));
+  container-type: inline-size;
+}
+.sp-message-time {
+  font-size: 11.5px;
+  color: var(--sn-ink-3, var(--muted));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 18px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.op-msg.is-user .sp-message-time { margin: 0 5px 4px; }
+:is(.op-thread, .sn-stream-inner):has(article:hover, article :focus-visible) .sp-message-time { opacity: 1; }
+
+.sp-compare {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc(50% - 7px);
+  gap: 14px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  min-width: 0;
+  max-width: 100%;
+  padding-block: 2px 6px;
+}
+.op-thread .sp-compare { margin-bottom: 26px; }
+.sp-version {
+  min-width: 0;
+  padding: 14px 14px 10px;
+  border: 1px solid var(--msg-line);
+  border-radius: 15px;
+  scroll-snap-align: start;
+  overflow-wrap: anywhere;
+}
+.sp-version.is-context { border-color: color-mix(in srgb, var(--msg-accent) 66%, var(--msg-line)); }
+.sp-version > article { margin: 0; display: flex; flex-direction: column; height: 100%; }
+.sp-version .sn-assistant-body { flex: 1; padding-left: 0; }
+.sp-version :is(.op-tools, .sn-msg-toolbar) { opacity: 1; margin-top: auto; padding-top: 10px; }
+.sp-version :is(.op-meta-model, .sn-assistant-model) { min-width: 0; overflow-wrap: anywhere; }
+.sp-version :is(.op-meta-provider, .sn-assistant-provider) { max-width: 100%; height: auto; }
+.sp-version .op-tool-btn span, .sp-version .sn-action-btn span { display: none; }
+.sp-version button.sp-set-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  padding: 0 7px;
+  min-height: 28px;
+  font-size: 12px;
+  color: var(--msg-accent);
+  white-space: nowrap;
+}
+.sp-version .sp-set-context:is([aria-pressed=true], :hover) { opacity: 1; background: var(--msg-soft); }
+.sp-version .sp-set-context[aria-pressed=true] { cursor: default; }
+:is(.op-tools, .sn-msg-toolbar) .sp-delete-message:hover { color: var(--msg-danger); }
+:is(.op-tools, .sn-msg-toolbar) :is(.op-ver, .sn-branch-pager) { margin: 0 0 0 4px; }
+@container (max-width: 760px) {
+  .sp-compare { grid-auto-columns: 94%; gap: 10px; }
+  .sp-version { padding: 12px 10px 8px; }
+}
+.sp-delete-dialog {
+  margin: auto;
+  padding: 22px;
+  width: min(360px, 92vw);
+  border-radius: 18px;
+  border: 1px solid var(--msg-line);
+  background: var(--sn-surface, var(--paper));
+  color: var(--sn-ink, var(--ink));
+  text-align: left;
+}
+.sp-delete-dialog::backdrop { background: rgb(0 0 0 / 42%); }
+.sp-delete-dialog h2 { font-size: 17px; margin: 0; }
+.sp-delete-dialog p { font-size: 14px; line-height: 1.7; margin: 12px 0 22px; }
+.sp-delete-dialog > div { display: flex; justify-content: flex-end; gap: 10px; }
+.sp-delete-dialog button { border-radius: 9px; padding: 8px 16px; font-size: 14px; background: var(--msg-soft); }
+.sp-delete-dialog button:last-child { background: var(--msg-danger); color: var(--sn-surface, var(--paper)); }

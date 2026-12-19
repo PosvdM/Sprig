@@ -24,6 +24,7 @@ import { resolveEffectiveModel } from '../shared/modelChoice'
 import { useLongPress } from '../shared/useLongPress'
 import { BranchTreePanel } from './components/BranchTreePanel'
 import { DeleteTopicDialog, RenameTopicDialog } from './components/Dialogs'
+import { MessageGroup } from '../shared/MessageActions'
 import { MessageItem } from './components/MessageItem'
 import { ModelPicker } from './components/ModelPicker'
 import { BranchTwigIcon, GeminiSparkIcon, SprigMark } from './icons'
@@ -245,6 +246,7 @@ export default function NeonView({
 
   // Follow streaming updates or topic switches gently without hijacking manual scroll.
   const lastMsg = tree.activePath[tree.activePath.length - 1]
+  const streaming = state.generation && tree.byId.get(state.generation.messageId)
   const lastMsgSignature = lastMsg ? `${lastMsg.id}:${lastMsg.text.length}:${lastMsg.status}` : ''
 
   useEffect(() => {
@@ -259,7 +261,7 @@ export default function NeonView({
     if (!pendingLocateIdRef.current && isNearBottomRef.current) {
       scrollToBottom('auto')
     }
-  }, [activeTopic?.id, tree.activePath.length, lastMsgSignature, scrollToBottom])
+  }, [activeTopic?.id, tree.activePath.length, lastMsgSignature, streaming?.text, scrollToBottom])
 
   function handleStreamScroll() {
     const scroller = scrollRef.current
@@ -533,14 +535,11 @@ export default function NeonView({
                       handleSelectAssistant(assistant.id)
                     }}
                     {...lp}
-                    title={`${name}（${assistant.mode === 'gemini' ? '涩涩模式' : '普通'}）`}
+                    title={name}
                     aria-label={name}
                   >
                     <span className="sn-rail-indicator" aria-hidden="true" />
                     <span className="sn-rail-avatar">{getAssistantMonogram(name)}</span>
-                    {assistant.mode === 'gemini' && (
-                      <span className="sn-rail-gemini-dot" aria-hidden="true" />
-                    )}
                   </button>
                   <button
                     type="button"
@@ -605,11 +604,6 @@ export default function NeonView({
               <span className="sn-sidebar-assistant-name">
                 {activeAssistant ? activeAssistant.name : '未选择助手'}
               </span>
-              {activeAssistant && (
-                <span className="sn-sidebar-assistant-sub">
-                  {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
-                </span>
-              )}
             </div>
             <div className="sn-sidebar-head-actions">
               <button
@@ -900,43 +894,41 @@ export default function NeonView({
                     ) : (
                       <p className="sn-empty-sub">
                         {effectiveModel.choice?.model}
-                        {effectiveModel.provider ? `（${effectiveModel.provider.name}）` : ''} ·{' '}
-                        {activeAssistant.mode === 'gemini' ? '涩涩模式' : '普通对话'}
+                        {effectiveModel.provider ? `（${effectiveModel.provider.name}）` : ''}
                       </p>
                     )}
                   </div>
                 ) : (
-                  tree.activePath.map((msg, idx) => {
-                    const { siblings, index } = getSiblings(tree, msg.id)
-                    const startedAt =
-                      msg.status === 'pending' && state.generation?.messageId === msg.id
-                        ? state.generation.startedAt
-                        : undefined
-                    return (
-                      <MessageItem
-                        key={msg.id}
-                        theme={theme}
-                        message={msg}
-                        siblings={siblings}
-                        siblingIndex={index}
-                        isLast={idx === tree.activePath.length - 1}
-                        busy={state.busy}
-                        highlighted={highlightedId === msg.id}
-                        providers={providers}
-                        effectiveModelChoice={effectiveModel.choice}
-                        defaultModelChoice={effectiveModel.defaultChoice}
-                        generationStartedAt={startedAt}
-                        onChooseBranch={handleChooseBranch}
-                        onEdit={handleEditMessage}
-                        onRetry={handleRetryMessage}
-                        onForkTopic={handleForkTopic}
-                        onCancel={() => engine.cancel()}
-                        onOpenBranchTree={() => setTreeOpen(true)}
-                        onOpenSettings={settings}
-                        registerRef={registerMessageRef}
-                      />
-                    )
-                  })
+                  tree.activePath.map((active, idx) => (
+                    <MessageGroup key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id} active={active} siblings={getSiblings(tree, active.id).siblings}>
+                      {(msg, siblings, selected) => (
+                        <MessageItem
+                          key={msg.id}
+                          engine={engine}
+                          selected={selected}
+                          theme={theme}
+                          message={msg}
+                          siblings={siblings}
+                          siblingIndex={siblings.indexOf(msg)}
+                          isLast={idx === tree.activePath.length - 1}
+                          busy={state.busy}
+                          highlighted={highlightedId === msg.id}
+                          providers={providers}
+                          effectiveModelChoice={effectiveModel.choice}
+                          defaultModelChoice={effectiveModel.defaultChoice}
+                          generationStartedAt={state.generation?.messageId === msg.id ? state.generation.startedAt : undefined}
+                          onChooseBranch={handleChooseBranch}
+                          onEdit={handleEditMessage}
+                          onRetry={handleRetryMessage}
+                          onForkTopic={handleForkTopic}
+                          onCancel={() => engine.cancel()}
+                          onOpenBranchTree={() => setTreeOpen(true)}
+                          onOpenSettings={settings}
+                          registerRef={registerMessageRef}
+                        />
+                      )}
+                    </MessageGroup>
+                  ))
                 )}
               </div>
             </div>

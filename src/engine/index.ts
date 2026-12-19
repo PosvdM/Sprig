@@ -1,5 +1,7 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
 import type { Assistant, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import { documentPreview } from './documentStream'
+import { subtreeIds } from './messageTree'
 import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize } from './library'
 import { SafeError, apiRoot, httpError, originOf, readReply, type Reply, type ToolCall } from './net'
@@ -355,22 +357,28 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     return reply
   }
 
-  /** Chat mode: streams the reply into the message. The caller marks it done after storing it. */
-  const runChat = async (turn: Turn, signal: AbortSignal) => {
-    const sys = turn.assistant.system.trim()
-    const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
-    // Received text is saved at most once per STREAM_SAVE_MS, so closing or killing the app keeps
-    // it; the next start marks the still pending reply as interrupted.
+  // Both modes save partial text at the same cadence for recovery after interruption.
+  const streamText = (messageId: string) => {
+    let last = ''
     let savedAt = Date.now()
-    const reply = await complete(turn, messages, false, signal, (r) => {
-      patchMessage(turn.messageId, { text: r.content })
+    return (text: string) => {
+      if (last === text) return
+      last = text
+      patchMessage(messageId, { text })
       emit()
       if (Date.now() - savedAt >= STREAM_SAVE_MS) {
         savedAt = Date.now()
         save()
       }
-    })
-    patchMessage(turn.messageId, { text: reply.content })
+    }
+  }
+
+  const runChat = async (turn: Turn, signal: AbortSignal) => {
+    const sys = turn.assistant.system.trim()
+    const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
+    const publish = streamText(turn.messageId)
+    const reply = await complete(turn, messages, false, signal, (r) => publish(r.content))
+    publish(reply.content)
   }
 
   /**
@@ -405,9 +413,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     let readStep: Wire | undefined
     let readSent = ''
     const sent = () => (readStep ? trace.map((s) => (s === readStep ? { ...s, content: readSent } : s)) : trace)
-    const ask = async () => {
+    const ask = async (onDelta: (r: Reply) => void = () => undefined) => {
       try {
-        return await complete(turn, [...base, ...sent()], true, signal, () => undefined)
+        return await complete(turn, [...base, ...sent()], true, signal, onDelta)
       } catch (e) {
         const partial = (turn as any).reply as Reply | undefined
         if (partial && (partial.content || partial.toolCalls.length)) trace.push(assistantWire(partial))
@@ -438,8 +446,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     keep()
     emit()
 
-    // Step 2: one write_document with a non-empty text.
-    r = await ask()
+    // Preview only the body. A complete, validated call is still required before acknowledging it.
+    const preview = documentPreview()
+    const publish = streamText(turn.messageId)
+    r = await ask(({ toolCalls }) => {
+      const fn = toolCalls[0]?.function
+      if (toolCalls.length === 1 && fn?.name === 'write_document') publish(preview(fn.arguments))
+    })
     ;(turn as any).reply = undefined
     if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有写入正文，直接回复了内容' : '模型没有写入正文', r)
     const write = r.toolCalls[0] as ToolCall
@@ -498,7 +511,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
    * reply records the provider and model it is sent to. The engine stays busy until the final
    * state of the reply is stored; a reply that cannot be stored is marked as an error instead of done.
    */
-  const generate = async (topic: Topic, userMessage: Message, choice?: ModelChoice) => {
+  const generate = async (topic: Topic, userMessage: Message, choice?: ModelChoice, keepSelection = false) => {
     const assistant = find('assistants', topic.assistantId)
     if (!assistant) return fail('助手不存在')
     const mode: Mode = assistant.mode
@@ -509,6 +522,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const target = isModelChoice(picked) ? { providerId: picked.providerId, model: picked.model } : undefined
     const reply: Message = {
       id: id(),
+      sentAt: Date.now(),
       updated: now(),
       topicId: topic.id,
       parentId: userMessage.id,
@@ -519,10 +533,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       ...(target ? { model: target.model, providerId: target.providerId } : {}),
     }
     const problem = mode === 'gemini' && !preset ? MISSING_PRESET : choiceProblem(picked, source)
+    // A comparison must not detach the conversation that already follows the original reply.
+    if (!keepSelection) upsert('topics', { ...t, leafId: reply.id, updated: now() })
     if (problem || !target) {
       // No request is sent; the reply records why, and retry works once the cause is fixed.
       upsert('messages', { ...reply, status: 'error', error: problem ?? '请重新选择模型' })
-      upsert('topics', { ...t, leafId: reply.id, updated: now() })
       emit()
       try {
         await persist()
@@ -532,7 +547,6 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       return
     }
     upsert('messages', reply)
-    upsert('topics', { ...t, leafId: reply.id, updated: now() })
     const turn: Turn = {
       messageId: reply.id,
       topicId: topic.id,
@@ -649,6 +663,28 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       emit()
       save()
     },
+    deleteMessage(messageId, expectedIds) {
+      if (!guard()) return
+      const m = messageIn(topicId, messageId)
+      const t = find('topics', topicId)
+      if (!m || !t) return fail('消息不存在')
+      const ids = subtreeIds(lib.messages, m)
+      if (ids.size !== expectedIds.size || [...ids].some(id => !expectedIds.has(id))) {
+        return fail('对话已更新，请重新确认删除范围')
+      }
+      const stamp = now()
+      lib.messages = lib.messages.map(row => ids.has(row.id) ? { ...row, deleted: true, base: row.updated, updated: stamp } : row)
+      let leafId = t.leafId
+      if (leafId && ids.has(leafId)) {
+        const alternatives = live(lib.messages)
+          .filter(x => x.topicId === t.id && x.parentId === m.parentId && x.role === m.role)
+          .sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || b.updated - a.updated)
+        leafId = alternatives.length ? deepest(t.id, alternatives[0].id) : messageIn(t.id, m.parentId)?.id ?? null
+      }
+      upsert('topics', { ...t, updated: stamp, leafId })
+      emit()
+      save()
+    },
     chooseBranch(messageId) {
       const m = find('messages', messageId)
       if (!m) return
@@ -667,7 +703,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const topic = find('topics', topicId)!
       const assistant = find('assistants', topic.assistantId)
       const leaf = messageIn(topic.id, topic.leafId)?.id ?? null
-      const user: Message = { id: id(), updated: now(), topicId: topic.id, parentId: leaf, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
+      const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: topic.id, parentId: leaf, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
       // The first message of an untitled topic becomes its title; checked before the message is added.
       const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title
       upsert('messages', user)
@@ -683,7 +719,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         if (!text.trim()) return
         const assistant = find('assistants', topic.assistantId)
         const parentId = messageIn(topic.id, m.parentId)?.id ?? null
-        const user: Message = { id: id(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
+        const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
         upsert('messages', user)
         await generate(topic, user)
         return
@@ -705,7 +741,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
           return s
         })
       }
-      const copy: Message = { ...rest, id: id(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
+      const copy: Message = { ...rest, id: id(), sentAt: Date.now(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
       upsert('messages', copy)
       upsert('topics', { ...topic, leafId: copy.id, updated: now() })
       emit()
@@ -727,7 +763,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         if (typeof clean === 'string') return fail(clean)
         picked = clean
       }
-      await generate(topic, user, picked)
+      const selected = pathTo(topic.id, topic.leafId).find((x) => x.parentId === user.id && x.role === 'assistant')
+      await generate(topic, user, picked, selected?.status === 'done' || (!!selected && selected.id !== topic.leafId))
     },
     setTopicModel(choice) {
       fixSelection()
@@ -765,7 +802,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (m.role === 'user') history.pop()
       const copies = history.map((x) => {
         const { base: _base, deleted: _deleted, ...rest } = x
-        const copy: Message = { ...structuredClone(rest), id: id(), updated: now(), topicId: tid, parentId }
+        const copy: Message = { ...structuredClone(rest), id: id(), sentAt: x.sentAt ?? x.updated, updated: now(), topicId: tid, parentId }
         parentId = copy.id
         return copy
       })

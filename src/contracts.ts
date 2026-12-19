@@ -12,7 +12,8 @@ export type ModelChoice = { providerId: string; model: string }
 // `modelOverride`: the model this topic uses instead of its assistant's; absent means the topic follows the assistant.
 export type Topic = Row & { assistantId: string; title: string; leafId: string | null; modelOverride?: ModelChoice }
 // `model` and `providerId` on a reply: the model and provider its request was sent to.
-export type Message = Row & { topicId: string; parentId: string | null; role: 'user' | 'assistant'; text: string; status: 'pending' | 'done' | 'error' | 'cancelled'; mode: Mode; error?: string; model?: string; providerId?: string; trace?: Record<string,unknown>[] }
+// sentAt stays fixed during streaming and sync. Older messages fall back to updated.
+export type Message = Row & { sentAt?: number; topicId: string; parentId: string | null; role: 'user' | 'assistant'; text: string; status: 'pending' | 'done' | 'error' | 'cancelled'; mode: Mode; error?: string; model?: string; providerId?: string; trace?: Record<string,unknown>[] }
 export type Library = { providers: Provider[]; assistants: Assistant[]; presets: Preset[]; topics: Topic[]; messages: Message[] }
 // keyRevision: increases after each API Key write or removal on this device; never stored or synced.
 // generation: while busy, the reply being generated and when it started (`Date.now()`); never stored or synced.
@@ -25,6 +26,7 @@ export interface Engine {
   chooseTopic(id: string): void
   renameTopic(id: string, title: string): void
   deleteTopic(id: string): void
+  deleteMessage(id: string, expectedIds: ReadonlySet<string>): void
   chooseBranch(messageId: string): void
   send(input: string): Promise<void>
   edit(messageId: string, text: string): Promise<void>

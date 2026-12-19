@@ -295,6 +295,7 @@ export function sanitizeMessage(raw: unknown): Message | null {
   if (raw.model !== undefined) {
     out.model = raw.model
   }
+  if (isFiniteNonNegativeNumber(raw.sentAt)) out.sentAt = raw.sentAt
   if (raw.providerId !== undefined) {
     out.providerId = raw.providerId
   }

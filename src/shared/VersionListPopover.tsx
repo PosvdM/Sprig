@@ -126,9 +126,6 @@ export function VersionListPopover({
                         {providerName ? ` · ${providerName}` : ''}
                       </span>
                     )}
-                    {sib.role === 'assistant' && sib.mode === 'gemini' && (
-                      <span className="sp-pop-badge is-gemini">涩涩</span>
-                    )}
                     {statusLabel && (
                       <span className={`sp-pop-badge${sib.status === 'error' ? ' is-danger' : ''}`}>
                         {statusLabel}

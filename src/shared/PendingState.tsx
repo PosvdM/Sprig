@@ -1,7 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import { Square } from 'lucide-react'
-import type { Mode } from '../contracts'
-import { elapsedSeconds, resolvePendingStage } from './pending'
+import { elapsedSeconds } from './pending'
 import './shared.css'
 
 /**
@@ -56,13 +55,8 @@ const ElapsedSeconds = memo(function ElapsedSeconds({ startedAt }: { startedAt: 
 export interface PendingStateProps {
   ui: 'opus' | 'neon'
   theme: 'light' | 'dark'
-  mode: Mode
-  trace?: Record<string, unknown>[]
-  hasText?: boolean
   /** Engine-recorded `Snapshot.generation.startedAt` when matched by message ID. */
   startedAt?: number
-  /** Compact inline style when text has already appeared (e.g. Gemini final confirmation). */
-  inline?: boolean
   /** Optional cancel handler for stopping directly from the waiting indicator. */
   onCancel?: () => void
   className?: string
@@ -71,23 +65,17 @@ export interface PendingStateProps {
 export const PendingState = memo(function PendingState({
   ui,
   theme,
-  mode,
-  trace,
-  hasText = false,
   startedAt,
-  inline = false,
   onCancel,
   className,
 }: PendingStateProps) {
-  const stage = resolvePendingStage(mode, trace, hasText)
   const hasTimer = startedAt !== undefined
 
   return (
     <div
-      className={`sp-pending${inline ? ' is-inline' : ''}${className ? ` ${className}` : ''}`}
+      className={`sp-pending${className ? ` ${className}` : ''}`}
       data-sp-ui={ui}
       data-sp-theme={theme}
-      data-pending-phase={stage.phase}
     >
       <span className="sp-pending-dots" aria-hidden="true">
         <i />
@@ -97,17 +85,11 @@ export const PendingState = memo(function PendingState({
 
       <span className="sp-pending-text">
         <span className="sp-pending-label" role="status" aria-live="polite" aria-atomic="true">
-          {stage.label}
+          正在等待回复
           {!hasTimer ? '…' : ''}
         </span>
         {hasTimer && <ElapsedSeconds startedAt={startedAt} />}
       </span>
-
-      {'step' in stage && (
-        <span className="sp-pending-step" aria-hidden="true">
-          {stage.step}/{stage.total}
-        </span>
-      )}
 
       {onCancel && (
         <button
