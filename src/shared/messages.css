@@ -14,8 +14,17 @@
   container-type: inline-size;
 }
 
-/* Reserve fixed height for timestamps so hovering never shifts the conversation. */
-.sp-message-time {
+/* Reserve fixed height for timestamps and cache hit rates so hovering never shifts the conversation. */
+.sp-message-stamp {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.sp-message-time,
+.sp-message-cache {
   display: inline-block;
   font-size: 11.5px;
   color: var(--msg-muted);
@@ -27,13 +36,17 @@
   transition: opacity 120ms ease;
   user-select: none;
 }
+.sp-message-cache {
+  max-width: 100%;
+  cursor: default;
+}
 .op-msg.is-user .sp-message-time {
   margin: 0 5px 4px;
 }
 .sn-user-col > .sp-message-time {
   margin: 0 4px -2px;
 }
-:is(.op-thread, .sn-stream-inner):has(article:hover, article :focus-visible) .sp-message-time {
+:is(.op-thread, .sn-stream-inner):has(article:hover, article :focus-visible) :is(.sp-message-time, .sp-message-cache) {
   opacity: 1;
 }
 
@@ -210,6 +223,8 @@ button.sp-compare-arrow:disabled {
 .sp-version .op-meta,
 .sp-version .sn-assistant-head {
   flex: none;
+  min-width: 0;
+  max-width: 100%;
   padding-bottom: 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--msg-line) 65%, transparent);
@@ -253,10 +268,18 @@ button.sp-compare-arrow:disabled {
 .sp-version :is(.op-meta-provider, .sn-assistant-provider) {
   max-width: 100%;
   height: auto;
+  overflow-wrap: anywhere;
 }
 .sp-version .op-tool-btn span,
 .sp-version .sn-action-btn span {
   display: none;
+}
+.sp-version :is(.op-tools .op-tool-btn, .sn-msg-toolbar .sn-action-btn) {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
 }
 
 /* Set-as-context button: explicit styles so Opus and Neon both render cleanly without native borders. */
@@ -309,6 +332,24 @@ button.sp-set-context[aria-pressed='true'] {
     max-height: min(64dvh, 520px);
     padding: 12px 11px 9px;
     border-radius: 14px;
+  }
+  .sp-version :is(.op-tools, .sn-msg-toolbar) {
+    gap: 6px 2px;
+    min-height: 26px;
+  }
+  .sp-version :is(.op-tools .op-icon, .op-tools .op-tool-btn, .sn-msg-toolbar .sn-action-btn) {
+    width: 26px;
+    height: 26px;
+  }
+  .sp-version button.sp-set-context {
+    padding: 0 7px;
+    min-height: 26px;
+    font-size: 11.5px;
+    gap: 3px;
+  }
+  .sp-version :is(.op-tools, .sn-msg-toolbar) :is(.op-ver, .sn-branch-pager) {
+    margin-left: 0;
+    height: 26px;
   }
 }
 
