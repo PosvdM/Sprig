@@ -5,12 +5,21 @@ export type Theme = 'light' | 'dark' | 'system'
 export type Row = { id: string; updated: number; deleted?: boolean; base?: number }
 export type Provider = Row & { name: string; baseUrl: string; models: string[] }
 export type Assistant = Row & { name: string; system: string; providerId: string; model: string; mode: Mode; presetId: string; temperature?: number; maxTokens?: number }
-// `documentPrefix`: text placed before the assistant setting and the input in each read_document result; absent means none.
+// `documentPrefix`: text placed before the assistant setting and the input in one read_document result when a request is
+// built: the earliest usable one on the selected path, or this turn's own when the path has none. Absent means none.
 export type Preset = Row & { name: string; system: string; instruction: string; template: string; readDescription: string; writeDescription: string; textDescription: string; expected: string; documentPrefix?: string }
 /** A model of one provider; `model` may be any ID the user typed, not only one in `Provider.models`. */
 export type ModelChoice = { providerId: string; model: string }
 // `modelOverride`: the model this topic uses instead of its assistant's; absent means the topic follows the assistant.
-export type Topic = Row & { assistantId: string; title: string; leafId: string | null; modelOverride?: ModelChoice }
+/**
+ * `branchChoices`: for a message with more than one live child, the child that was selected when
+ * the selection last passed through it, keyed by the message id. `leafId` alone decides the
+ * current selection; the record only decides which continuation `chooseBranch` and the fallback
+ * after a deletion follow below a message. An entry whose child is deleted, missing, in another
+ * topic or no longer a child of the key is ignored, and the newest child is used instead. Absent in
+ * libraries of older versions, which then follow the newest child.
+ */
+export type Topic = Row & { assistantId: string; title: string; leafId: string | null; modelOverride?: ModelChoice; branchChoices?: Record<string, string> }
 // `model` and `providerId` on a reply: the model and provider its request was sent to.
 // sentAt stays fixed during streaming and sync. Older messages fall back to updated.
 /**
@@ -42,8 +51,16 @@ export interface Engine {
    * subtree moves to a remaining sibling's latest continuation, else to the parent.
    */
   deleteMessage(id: string, expectedIds: ReadonlySet<string>): void
-  /** Selects the message and its most recently updated continuation as the topic's context. */
+  /**
+   * Selects the message and its continuation as the topic's context: below each message, the child
+   * recorded in `Topic.branchChoices`, else the most recently updated one.
+   */
   chooseBranch(messageId: string): void
+  /**
+   * Sends a question. When the selection ends at a question without a live reply, the new question
+   * becomes another version of that question (a sibling with the same parent), which stays
+   * available through `chooseBranch`; otherwise it continues the selected path.
+   */
   send(input: string): Promise<void>
   edit(messageId: string, text: string): Promise<void>
   /**
@@ -52,12 +69,18 @@ export interface Engine {
    */
   setTopicModel(choice: ModelChoice | null): void
   /**
-   * Generates a new sibling of the reply. `choice` applies to this request only and changes
-   * neither the topic nor the assistant; an invalid choice is rejected without a request.
-   * The new reply becomes the selection only when the question ends the selected path or its
-   * selected reply is the failed last turn; otherwise the selection stays until `chooseBranch`.
+   * With a reply's id, generates a new sibling of the reply. The new reply becomes the selection
+   * only when the question ends the selected path or its selected reply is the failed last turn;
+   * otherwise the selection stays until `chooseBranch`.
+   *
+   * With a question's id, answers the question once. Accepted only when the question is the
+   * topic's selected message and has no live child; the new reply becomes the selection. Any other
+   * question is ignored without a request.
+   *
+   * `choice` applies to this request only and changes neither the topic nor the assistant; an
+   * invalid choice is rejected without a request. While a reply is being generated nothing is sent.
    */
-  retry(assistantMessageId: string, choice?: ModelChoice): Promise<void>
+  retry(messageId: string, choice?: ModelChoice): Promise<void>
   /** Copies the path and selects the new topic. A final question becomes an unsent draft. */
   forkTopic(messageId: string): { topicId: string; draft?: string } | void
   cancel(): void

@@ -1,7 +1,7 @@
 // Default data, library normalization and the merge used by Engine.applyLibrary.
 import type { Assistant, Library, Message, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
 import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
-import { isSentAt, messageCacheUsage } from '../sync/schema'
+import { branchChoices, isSentAt, messageCacheUsage } from '../sync/schema'
 
 export const DEFAULT_PROVIDER_ID = 'provider-default'
 export const DEFAULT_ASSISTANT_ID = 'assistant-default'
@@ -90,7 +90,8 @@ export function isLibraryShape(value: unknown): boolean {
 /**
  * Keeps only the five library arrays and drops malformed rows. A message keeps `sentAt` only when
  * `isSentAt` accepts it, so the views can always format it or fall back to `updated`, and keeps
- * `cacheUsage` only as `messageCacheUsage` returns it.
+ * `cacheUsage` only as `messageCacheUsage` returns it. A topic keeps `branchChoices` only as
+ * `branchChoices` returns it.
  */
 export function normalize(value: unknown): Library {
   const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
@@ -111,6 +112,15 @@ export function normalize(value: unknown): Library {
           m = usage ? { ...rest, cacheUsage: usage } : rest
         }
         return m
+      })
+    }
+    if (key === 'topics') {
+      kept = kept.map((r) => {
+        const t = r as Topic
+        if (!('branchChoices' in t)) return t
+        const { branchChoices: _raw, ...rest } = t
+        const choices = branchChoices(t.branchChoices)
+        return choices ? { ...rest, branchChoices: choices } : rest
       })
     }
     ;(out as any)[key] = kept

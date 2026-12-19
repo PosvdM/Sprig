@@ -34,11 +34,13 @@ const NOT_ACCEPTED = String.raw`(?:not\s+(?:supported|allowed|permitted|recogniz
 /**
  * Messages that say the field itself is not accepted, with the refusal right next to the field
  * name: "Unrecognized request argument supplied: stream_options", "unknown field `stream_options`",
- * "stream_options is not supported", "stream_options: Extra inputs are not permitted", and a
- * Pydantic error list turned into text. A message that only contains the name, such as an echo
- * of the request, does not match.
+ * "stream_options is not supported", "stream_options: Extra inputs are not permitted", a
+ * Pydantic error list turned into text, and the Google API form `Unknown name "stream_options":
+ * Cannot find field.`, optionally with a location such as `at 'generation_config'`. A message that
+ * only contains the name, such as an echo of the request, does not match.
  */
 const REJECTION = [
+  /\bunknown\s+name\s+"stream_options"(?:\s+at\s+'[\w.\[\]]+')?\s*:\s*cannot\s+find\s+field\b/i,
   new RegExp(String.raw`\b${REFUSAL}\s+(?:request\s+|body\s+)?(?:argument|parameter|param|field|key|property|option|input)s?(?:\s+(?:supplied|provided|found))?\s*[:\uff1a]?\s*${Q}${FIELD}\b`, 'i'),
   new RegExp(String.raw`(?:^|[^\w.])${Q}${FIELD}${Q}\s*(?:[:\uff1a]\s*)?(?:is\s+|are\s+)?${NOT_ACCEPTED}`, 'i'),
   new RegExp(String.raw`[(\[,]\s*['"]${FIELD}['"]\s*[)\]]\s*,\s*['"]msg['"]\s*:\s*['"]extra\s+(?:inputs|fields)\s+(?:are\s+)?not\s+permitted`, 'i'),
@@ -55,9 +57,11 @@ const rejects = (text: unknown) => typeof text === 'string' && REJECTION.some((r
  * - `error.param` is the field and `error.message` or `error.code` contains a refusal word;
  * - a FastAPI validation item has its `loc` ending at the field, and the type `extra_forbidden`
  *   or `value_error.extra` or a refusal word in `msg`.
- * Other fields are not read, as some servers echo the whole request there.
+ * Other fields are not read, as some servers echo the whole request there. An array holding exactly
+ * one such object, as some Google endpoints return, is read as that object.
  */
 function bodyRejects(body: any): boolean {
+  if (Array.isArray(body) && body.length === 1) body = body[0]
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false
   const error = body.error
   if (error && typeof error === 'object') {
