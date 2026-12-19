@@ -462,12 +462,6 @@
   border-color: color-mix(in srgb, var(--sp-pop-accent) 26%, transparent);
 }
 
-.sp-pop-badge.is-gemini {
-  background: var(--sp-pop-gemini-soft);
-  color: var(--sp-pop-gemini);
-  border-color: color-mix(in srgb, var(--sp-pop-gemini) 24%, transparent);
-}
-
 .sp-pop-badge.is-danger {
   background: var(--sp-pop-danger-soft);
   color: var(--sp-pop-danger);
@@ -673,13 +667,6 @@
   color: var(--sp-pop-ink-2);
 }
 
-.sp-pending.is-inline {
-  margin-top: 8px;
-  padding: 6px 11px;
-  border-radius: 11px;
-  font-size: 12px;
-}
-
 .sp-pending-dots {
   display: inline-flex;
   align-items: center;
@@ -733,19 +720,6 @@
   color: var(--sp-pop-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.sp-pending-step {
-  display: inline-flex;
-  align-items: center;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: 6px;
-  background: var(--sp-pop-accent-soft);
-  color: var(--sp-pop-accent-ink);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
 .sp-pending-stop {

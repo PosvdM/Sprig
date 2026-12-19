@@ -66,7 +66,7 @@ export function getActiveTopic(state: Snapshot, assistantId: string | null): Top
 }
 
 function compareMessages(a: Message, b: Message): number {
-  return a.updated - b.updated || a.id.localeCompare(b.id)
+  return (a.sentAt ?? a.updated) - (b.sentAt ?? b.updated) || a.id.localeCompare(b.id)
 }
 
 export function buildTopicTree(

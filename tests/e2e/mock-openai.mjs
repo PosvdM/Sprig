@@ -258,6 +258,81 @@ export async function startMockOpenAI(options = {}) {
     enqueueStreamText([expected], 10)
   }
 
+  /**
+   * 涩涩模式分片流式写入：将 write_document 的 JSON 参数拆成多个分片，并在第一段到达后可通过 release() 放行后续分片，
+   * 用于浏览器端精确断言流式正文增量显示（未完成前可见前半段，且不显示工具步骤或 OK）。
+   */
+  const enqueueGeminiControlledStream = ({
+    chunks,
+    expected = 'OK',
+    readId = 'call_read_stream',
+    writeId = 'call_write_stream',
+  }) => {
+    let releaseFirst
+    let firstSent
+    const firstSentPromise = new Promise((resolve) => {
+      firstSent = resolve
+    })
+    const gate = new Promise((resolve) => {
+      releaseFirst = resolve
+    })
+
+    enqueueToolCall({ id: readId, name: 'read_document', argumentsText: '{}', delayMs: 5 })
+    queue.push(async ({ res, body, cors }) => {
+      res.writeHead(200, {
+        ...cors,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      })
+      const encodedParts = chunks.map((part) => JSON.stringify(part).slice(1, -1))
+      const firstArgs = `{"text":"${encodedParts[0] ?? ''}`
+      writeSse(res, {
+        id: `chatcmpl-tool-${writeId}`,
+        object: 'chat.completion.chunk',
+        model: body.model,
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{ index: 0, id: writeId, type: 'function', function: { name: 'write_document', arguments: firstArgs } }],
+            },
+            finish_reason: null,
+          },
+        ],
+      })
+      firstSent()
+      await gate
+      for (let i = 1; i < encodedParts.length; i++) {
+        if (res.destroyed) return
+        writeSse(res, {
+          id: `chatcmpl-tool-${writeId}`,
+          object: 'chat.completion.chunk',
+          model: body.model,
+          choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: encodedParts[i] } }] }, finish_reason: null }],
+        })
+        await sleep(15)
+      }
+      writeSse(res, {
+        id: `chatcmpl-tool-${writeId}`,
+        object: 'chat.completion.chunk',
+        model: body.model,
+        choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"}' } }] }, finish_reason: null }],
+      })
+      writeSse(res, {
+        id: `chatcmpl-tool-${writeId}`,
+        object: 'chat.completion.chunk',
+        model: body.model,
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+      })
+      writeSse(res, '[DONE]')
+      res.end()
+    })
+    enqueueStreamText([expected], 10)
+    return { firstSentPromise, release: () => releaseFirst() }
+  }
+
   const enqueueGeminiFakeOkAfterRead = (expected = 'OK', readId = 'call_read_fake_1') => {
     enqueueToolCall({ id: readId, name: 'read_document', argumentsText: '{}' })
     enqueueStreamText([expected], 10)
@@ -295,6 +370,7 @@ export async function startMockOpenAI(options = {}) {
     enqueueHungStream,
     enqueueToolCall,
     enqueueGeminiSuccess,
+    enqueueGeminiControlledStream,
     enqueueGeminiFakeOkAfterRead,
     enqueueGeminiFakeOkDirect,
     enqueueGeminiEmptyWrite,
