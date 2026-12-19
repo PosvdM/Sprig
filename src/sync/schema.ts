@@ -47,6 +47,14 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
+/** Largest time a `Date` can hold, in milliseconds. */
+const MAX_DATE_MS = 8.64e15
+
+/** True for a usable `Message.sentAt`: a time in milliseconds that a `Date` can hold. */
+export function isSentAt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_DATE_MS
+}
+
 function isFiniteNonNegativeNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
@@ -295,7 +303,7 @@ export function sanitizeMessage(raw: unknown): Message | null {
   if (raw.model !== undefined) {
     out.model = raw.model
   }
-  if (isFiniteNonNegativeNumber(raw.sentAt)) out.sentAt = raw.sentAt
+  if (isSentAt(raw.sentAt)) out.sentAt = raw.sentAt
   if (raw.providerId !== undefined) {
     out.providerId = raw.providerId
   }

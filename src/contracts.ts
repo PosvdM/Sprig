@@ -26,7 +26,14 @@ export interface Engine {
   chooseTopic(id: string): void
   renameTopic(id: string, title: string): void
   deleteTopic(id: string): void
+  /**
+   * Deletes the message and all its descendants, keeping its siblings. `expectedIds` is the set the
+   * user confirmed (see `subtreeIds` in src/engine/messageTree.ts); when the subtree differs now,
+   * nothing is deleted and `Snapshot.error` asks for a new confirmation. A selection inside the
+   * subtree moves to a remaining sibling's latest continuation, else to the parent.
+   */
   deleteMessage(id: string, expectedIds: ReadonlySet<string>): void
+  /** Selects the message and its most recently updated continuation as the topic's context. */
   chooseBranch(messageId: string): void
   send(input: string): Promise<void>
   edit(messageId: string, text: string): Promise<void>
@@ -38,6 +45,8 @@ export interface Engine {
   /**
    * Generates a new sibling of the reply. `choice` applies to this request only and changes
    * neither the topic nor the assistant; an invalid choice is rejected without a request.
+   * The new reply becomes the selection only when the question ends the selected path or its
+   * selected reply is the failed last turn; otherwise the selection stays until `chooseBranch`.
    */
   retry(assistantMessageId: string, choice?: ModelChoice): Promise<void>
   /** Copies the path and selects the new topic. A final question becomes an unsent draft. */

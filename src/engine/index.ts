@@ -21,9 +21,13 @@ const secretKey = (providerId: string) => `api:${providerId}`
 const originKey = (providerId: string) => `origin:${providerId}`
 
 type Wire = Record<string, unknown>
+// The document prefix and the assistant setting that requests add to one read_document result.
+type DocumentParts = { prefix: string; setting: string }
 // `preset` is only set, and only used, in Gemini mode. `providerId` and `model` are the model the
-// request is sent to; the assistant supplies the system prompt and sampling settings.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string }
+// request is sent to; the assistant supplies the system prompt and sampling settings. `inject` is
+// set when this turn's own read_document result carries the document parts in requests, because
+// no earlier turn on the path can carry them.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts }
 // Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
 type ChoiceSource = 'default' | 'topic' | 'retry'
 
@@ -60,6 +64,49 @@ export function traceComplete(trace: unknown): boolean {
   const last = trace[trace.length - 1] as any
   return !open.size && writes === 1 && last.role === 'assistant' && !(Array.isArray(last.tool_calls) && last.tool_calls.length)
 }
+
+/**
+ * The rendered input of a stored read_document result, or undefined. Stored results hold the
+ * input alone as `{"request": …}`; anything else is not used to carry the document parts.
+ */
+export function storedRequest(content: unknown): string | undefined {
+  if (typeof content !== 'string') return undefined
+  try {
+    const value = JSON.parse(content)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+    const keys = Object.keys(value)
+    return keys.length === 1 && keys[0] === 'request' && typeof value.request === 'string' ? value.request : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Index of the first read_document result in a trace whose content `storedRequest` accepts, or -1.
+ * A tool result answers a call of the assistant step just before it, so a provider that reuses
+ * call ids across steps or turns (such as `call_0` for every call) still maps each result to its
+ * own call.
+ */
+export function readResultIndex(trace: readonly Wire[]): number {
+  let calls = new Map<unknown, unknown>()
+  for (let i = 0; i < trace.length; i++) {
+    const step = trace[i] as any
+    if (step?.role === 'assistant') {
+      calls = new Map((Array.isArray(step.tool_calls) ? step.tool_calls : []).map((c: any) => [c?.id, c?.function?.name]))
+    } else if (step?.role === 'tool' && calls.get(step.tool_call_id) === 'read_document') {
+      return storedRequest(step.content) === undefined ? -1 : i
+    }
+  }
+  return -1
+}
+
+/**
+ * A read_document result: the preset's document prefix, the assistant's system prompt and the
+ * input with the preset template applied, in this order. Blank parts are left out; the first two
+ * are sent as written, without template substitution.
+ */
+export const readResult = (request: string, prefix = '', setting = '') =>
+  JSON.stringify({ ...(prefix ? { document_prefix: prefix } : {}), ...(setting ? { assistant_setting: setting } : {}), request })
 
 /**
  * The stored library, or an empty one when none has been stored yet (`get` returns null). A
@@ -246,6 +293,49 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       cur = kids[0].id
     }
   }
+  /**
+   * The selection after a branch below `parentId` became unusable: the latest continuation of the
+   * best remaining child (finished replies first, then the most recently updated), else the parent
+   * itself. Below null, the children are the topic's roots, including live messages whose parent is
+   * deleted, missing or in another topic, as the views show them.
+   */
+  const fallbackLeaf = (tid: string, parentId: string | null): string | null => {
+    const kids = live(lib.messages)
+      .filter((m) => m.topicId === tid && (parentId === null ? !messageIn(tid, m.parentId) : m.parentId === parentId))
+      .sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || b.updated - a.updated)
+    return kids.length ? deepest(tid, kids[0].id) : parentId
+  }
+  /**
+   * Points the selection of each live topic at a live message of the topic again. A merge can leave
+   * it on a message another device deleted or moved, or empty while the topic has messages. The
+   * selection moves to the nearest live ancestor in the topic, found through the stored rows
+   * including tombstones, and then as in `fallbackLeaf`. Returns whether a topic changed.
+   */
+  const repairLeaves = (): boolean => {
+    const rows = new Map(lib.messages.map((m) => [m.id, m]))
+    let changed = false
+    for (const t of live(lib.topics)) {
+      if (t.leafId === null ? !hasMessages(t.id) : messageIn(t.id, t.leafId)) continue
+      let anchor: string | null = null
+      const seen = new Set<string>()
+      let cur = t.leafId ? rows.get(t.leafId) : undefined
+      while (cur && cur.topicId === t.id && cur.parentId && !seen.has(cur.id)) {
+        seen.add(cur.id)
+        const parent = rows.get(cur.parentId)
+        if (parent && !parent.deleted && parent.topicId === t.id) {
+          anchor = parent.id
+          break
+        }
+        cur = parent
+      }
+      const leafId = fallbackLeaf(t.id, anchor)
+      if (leafId === t.leafId) continue
+      upsert('topics', { ...t, leafId, updated: now() })
+      changed = true
+    }
+    return changed
+  }
+  repairLeaves()
 
   /**
    * The preset of a Gemini-mode assistant, or undefined when it is missing or deleted: another
@@ -259,19 +349,34 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     return undefined
   }
 
-  /** Request context for the current path; failed turns are skipped. */
-  const contextFor = (history: Message[], mode: Mode): Wire[] => {
+  /**
+   * Request context for the given path; turns without a finished reply are skipped. With `parts`,
+   * the first finished Gemini turn whose trace is complete and has a stored read_document result
+   * carries them in that result, and `injected` is true. The stored traces are not changed.
+   */
+  const contextFor = (history: Message[], mode: Mode, parts?: DocumentParts): { wire: Wire[]; injected: boolean } => {
     const out: Wire[] = []
+    let injected = false
     for (let i = 0; i < history.length; i++) {
       const m = history[i]
       if (m.role !== 'user') continue
       const reply = history[i + 1]
       if (!reply || reply.role !== 'assistant' || reply.status !== 'done') continue
-      if (mode === 'gemini' && reply.mode === 'gemini' && traceComplete(reply.trace)) out.push(...(reply.trace as Wire[]))
-      else out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
       i++
+      if (!(mode === 'gemini' && reply.mode === 'gemini' && traceComplete(reply.trace))) {
+        out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
+        continue
+      }
+      const trace = reply.trace as Wire[]
+      const at = parts && !injected ? readResultIndex(trace) : -1
+      if (at < 0) {
+        out.push(...trace)
+        continue
+      }
+      injected = true
+      out.push(...trace.map((s, j) => (j === at ? { ...s, content: readResult(storedRequest(s.content)!, parts!.prefix, parts!.setting) } : s)))
     }
-    return out
+    return { wire: out, injected }
   }
 
   const geminiTools = (p: Preset) => [
@@ -323,6 +428,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
 
   const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal): Promise<{ res: Response; baseUrl: string }> => {
     const { key, root, baseUrl } = await credentials(providerId)
+    // Stopping while the key was being read must not start the request.
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
     let res: Response
     try {
       res = await platform.fetch(root + path, {
@@ -381,16 +488,6 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     publish(reply.content)
   }
 
-  /**
-   * The read_document result, in this order: the preset's document prefix, the assistant's system
-   * prompt, and the input with the preset template applied. Blank parts are left out; the first
-   * two are sent as written, without template substitution, and only in requests. Gemini-mode
-   * content may be in them, so they are given to the model as part of the document and never in
-   * the system message or the turn instruction.
-   */
-  const readResult = (request: string, prefix = '', setting = '') =>
-    JSON.stringify({ ...(prefix ? { document_prefix: prefix } : {}), ...(setting ? { assistant_setting: setting } : {}), request })
-
   const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
 
   /**
@@ -403,12 +500,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const trace: Wire[] = [{ role: 'user', content: p.instruction }]
     const keep = () => patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })) })
     const base: Wire[] = [{ role: 'system', content: p.system }, ...turn.context]
-    // The document prefix and the assistant's system prompt reach the model only inside this turn's
-    // read_document result (see readResult). The trace stores the rendered input alone, so saved
-    // and replayed history never contains them.
-    const prefix = (typeof p.documentPrefix === 'string' ? p.documentPrefix : '').trim()
-    const setting = turn.assistant.system.trim()
-    // The read_document result step of this turn, matched by identity: a provider may reuse the
+    // The trace stores the rendered input alone. When no earlier turn carries the document parts
+    // (see generate), only the requests of this turn add them to its read_document result. The
+    // read_document result step of this turn is matched by identity: a provider may reuse the
     // read call's id for the write call, and the write receipt must stay as stored.
     let readStep: Wire | undefined
     let readSent = ''
@@ -439,9 +533,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const doc = p.template.split('{{input}}').join(turn.input)
     const readTool: Wire = { role: 'tool', tool_call_id: read.id, content: readResult(doc) }
     trace.push(assistantWire(r), readTool)
-    if (prefix || setting) {
+    if (turn.inject) {
       readStep = readTool
-      readSent = readResult(doc, prefix, setting)
+      readSent = readResult(doc, turn.inject.prefix, turn.inject.setting)
     }
     keep()
     emit()
@@ -547,6 +641,15 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       return
     }
     upsert('messages', reply)
+    // The current document prefix and assistant setting go into one read_document result in the
+    // requests only: the first usable one on the path above this question, else this turn's own.
+    // Each turn therefore sends the same earlier messages as the turn before it on the same path,
+    // as long as the parts are unchanged, which lets a provider reuse its prompt cache; whether it
+    // does depends on the provider. Saved and synced traces never contain the parts.
+    const prefix = preset && typeof preset.documentPrefix === 'string' ? preset.documentPrefix.trim() : ''
+    const setting = assistant.system.trim()
+    const parts = mode === 'gemini' && (prefix || setting) ? { prefix, setting } : undefined
+    const context = contextFor(pathTo(topic.id, userMessage.parentId), mode, parts)
     const turn: Turn = {
       messageId: reply.id,
       topicId: topic.id,
@@ -554,8 +657,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       providerId: target.providerId,
       model: target.model,
       ...(preset ? { preset: { ...preset } } : {}),
-      context: contextFor(pathTo(topic.id, userMessage.parentId), mode),
+      context: context.wire,
       input: userMessage.text,
+      ...(parts && !context.injected ? { inject: parts } : {}),
     }
     busy = true
     generation = { messageId: reply.id, startedAt: Date.now() }
@@ -664,23 +768,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       save()
     },
     deleteMessage(messageId, expectedIds) {
-      if (!guard()) return
-      const m = messageIn(topicId, messageId)
-      const t = find('topics', topicId)
+      const m = find('messages', messageId)
+      const t = m && find('topics', m.topicId)
       if (!m || !t) return fail('消息不存在')
+      if (busy && activeTopicId === t.id) return fail('这个话题正在生成回复，请先停止')
+      // The caller confirmed a count; any change to the subtree since then needs a new confirmation.
       const ids = subtreeIds(lib.messages, m)
-      if (ids.size !== expectedIds.size || [...ids].some(id => !expectedIds.has(id))) {
-        return fail('对话已更新，请重新确认删除范围')
-      }
+      if (ids.size !== expectedIds.size || [...ids].some((x) => !expectedIds.has(x))) return fail('对话已更新，请重新确认删除范围')
       const stamp = now()
-      lib.messages = lib.messages.map(row => ids.has(row.id) ? { ...row, deleted: true, base: row.updated, updated: stamp } : row)
-      let leafId = t.leafId
-      if (leafId && ids.has(leafId)) {
-        const alternatives = live(lib.messages)
-          .filter(x => x.topicId === t.id && x.parentId === m.parentId && x.role === m.role)
-          .sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || b.updated - a.updated)
-        leafId = alternatives.length ? deepest(t.id, alternatives[0].id) : messageIn(t.id, m.parentId)?.id ?? null
-      }
+      lib.messages = lib.messages.map((row) => (ids.has(row.id) ? { ...row, deleted: true, base: row.updated, updated: stamp } : row))
+      // A selection inside the deleted subtree moves to a remaining sibling, else to the parent.
+      const leafId = t.leafId && !ids.has(t.leafId) ? t.leafId : fallbackLeaf(t.id, messageIn(t.id, m.parentId)?.id ?? null)
       upsert('topics', { ...t, updated: stamp, leafId })
       emit()
       save()
@@ -763,8 +861,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         if (typeof clean === 'string') return fail(clean)
         picked = clean
       }
-      const selected = pathTo(topic.id, topic.leafId).find((x) => x.parentId === user.id && x.role === 'assistant')
-      await generate(topic, user, picked, selected?.status === 'done' || (!!selected && selected.id !== topic.leafId))
+      // The new reply is selected only when nothing usable is replaced: the question ends the
+      // selected path, or its selected reply is the failed last turn. Otherwise the selected reply
+      // and what follows it stay as the context until chooseBranch selects the new reply.
+      const path = pathTo(topic.id, topic.leafId)
+      const selected = path.find((x) => x.parentId === user.id && x.role === 'assistant')
+      const replace = path.some((x) => x.id === user.id) ? !selected || (selected.status !== 'done' && selected.id === topic.leafId) : !path.length
+      await generate(topic, user, picked, !replace)
     },
     setTopicModel(choice) {
       fixSelection()
@@ -906,6 +1009,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       // The incoming library is merged with the local one, so rows changed locally during sync are kept.
       lib = mergeLibrary(lib, normalize(incoming))
       advanceClock()
+      repairLeaves()
       fixSelection()
       emit()
       await persist()

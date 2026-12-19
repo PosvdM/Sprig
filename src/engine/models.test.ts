@@ -85,6 +85,8 @@ const path = (ctx: Ctx): Message[] => {
 }
 const auth = (c: Call) => (c.init.headers as Record<string, string>).Authorization
 const assistantOf = (ctx: Ctx) => ctx.engine.getSnapshot().assistants.find((a) => a.id === ctx.assistantId)!
+/** The reply added last under the question, which a retry creates without selecting it. */
+const latestReply = (ctx: Ctx, userId: string): Message => ctx.engine.getSnapshot().messages.filter((m) => m.parentId === userId && !m.deleted).at(-1)!
 const okTurn = (ctx: Ctx, body: string, n: number) =>
   ctx.replies.push(() => tool('read_document', {}, `r${n}`), () => tool('write_document', { text: body }, `w${n}`), () => text('OK'))
 
@@ -227,7 +229,9 @@ describe('retry with a model', () => {
     expect(ctx.calls[1].url).toBe('https://b.example.net/v1/chat/completions')
     expect(ctx.calls[1].body.model).toBe('mb')
     expect(auth(ctx.calls[1])).toBe(`Bearer ${KEY_B}`)
-    const second = path(ctx)[1]
+    // The finished original stays selected until the new reply is chosen.
+    expect(path(ctx)[1].id).toBe(first.id)
+    const second = latestReply(ctx, user.id)
     expect(second.id).not.toBe(first.id)
     expect(second).toMatchObject({ parentId: user.id, model: 'mb', providerId: B, text: 'B 的回复' })
     expect(ctx.engine.getSnapshot().messages.find((m) => m.id === first.id)).toMatchObject({ text: '原回复', model: 'm1', providerId: ctx.providerId })
@@ -307,7 +311,7 @@ describe('Gemini mode assistant setting', () => {
     expect(ctx.store.get('library')!.split('图书管理员')).toHaveLength(2) // only the assistant row
   })
 
-  it('replays earlier turns without a setting and gives the next turn the current one', async () => {
+  it('puts the current setting into the replayed first turn and leaves the new turn with its document alone', async () => {
     const ctx = await setup()
     toGemini(ctx, '旧设定：园丁')
     okTurn(ctx, '一', 1)
@@ -316,11 +320,13 @@ describe('Gemini mode assistant setting', () => {
     okTurn(ctx, '二', 2)
     await ctx.engine.send('b')
     const later = ctx.calls.slice(3)
-    for (const call of later) expect(JSON.stringify(call.body)).not.toContain('旧设定')
-    expect(JSON.stringify(later[0].body)).not.toContain('新设定')
-    // The replayed first turn carries its document alone.
-    expect(later[0].body.messages.find((m: any) => m.role === 'tool' && m.tool_call_id === 'r1').content).toBe(JSON.stringify({ request: 'a' }))
-    for (const call of later.slice(1)) expect(JSON.parse(currentRead(call, 'r2').content)).toEqual({ assistant_setting: '新设定：灯塔看守人', request: 'b' })
+    for (const call of later) {
+      expect(JSON.stringify(call.body)).not.toContain('旧设定')
+      expect(JSON.parse(currentRead(call, 'r1').content)).toEqual({ assistant_setting: '新设定：灯塔看守人', request: 'a' })
+      expect(JSON.stringify(call.body).split('灯塔看守人')).toHaveLength(2)
+    }
+    for (const call of later.slice(1)) expect(currentRead(call, 'r2').content).toBe(JSON.stringify({ request: 'b' }))
+    expect(JSON.stringify(path(ctx).map((m) => m.trace))).not.toContain('设定')
   })
 
   it('applies the template, keeps user text equal to the setting, and works on retry with another model', async () => {
@@ -334,12 +340,13 @@ describe('Gemini mode assistant setting', () => {
     expect(first.trace!.find((s) => s.role === 'tool')!.content).toBe(JSON.stringify({ request: `要求：${SETTING}` }))
     okTurn(ctx, '二', 2)
     await ctx.engine.retry(first.id, { providerId: B, model: 'mb' })
+    expect(path(ctx)[1].id).toBe(first.id)
     const retried = ctx.calls.slice(3)
     expect(retried.map((c) => c.body.model)).toEqual(['mb', 'mb', 'mb'])
     expect(retried.every((c) => c.url.startsWith('https://b.example.net/') && auth(c) === `Bearer ${KEY_B}`)).toBe(true)
     expect(retried[0].body.messages.map((m: any) => m.role)).toEqual(['system', 'user'])
     for (const call of retried.slice(1)) expect(JSON.parse(currentRead(call, 'r2').content)).toEqual({ assistant_setting: SETTING, request: `要求：${SETTING}` })
-    const second = path(ctx)[1]
+    const second = latestReply(ctx, first.parentId!)
     expect(second).toMatchObject({ status: 'done', model: 'mb', providerId: B })
     expect(second.trace!.find((s) => s.role === 'tool')!.content).toBe(JSON.stringify({ request: `要求：${SETTING}` }))
     // A topic model keeps the setting as well.
@@ -347,7 +354,9 @@ describe('Gemini mode assistant setting', () => {
     okTurn(ctx, '三', 3)
     await ctx.engine.send('c')
     expect(ctx.calls.slice(6).map((c) => c.body.model)).toEqual(['mb2', 'mb2', 'mb2'])
-    expect(JSON.parse(currentRead(ctx.calls[8], 'r3').content)).toEqual({ assistant_setting: SETTING, request: '要求：c' })
+    // The selected first turn carries the setting; the new turn sends its document alone.
+    for (const call of ctx.calls.slice(6)) expect(JSON.parse(currentRead(call, 'r1').content)).toEqual({ assistant_setting: SETTING, request: `要求：${SETTING}` })
+    expect(currentRead(ctx.calls[8], 'r3').content).toBe(JSON.stringify({ request: '要求：c' }))
   })
 
   it('adds the setting only to the read result when the provider reuses the read call id for the write call', async () => {
@@ -377,32 +386,39 @@ describe('Gemini mode assistant setting', () => {
     const ctx = await setup()
     const PREFIX = '以下为共用前置说明，含 {{input}} 字样。'
     ctx.engine.savePreset({ ...ctx.engine.getSnapshot().presets[0], template: '要求：{{input}}', documentPrefix: `  ${PREFIX}\n` })
+    /** Sends one turn; returns the read results of r1 and of this turn in its step 2 and 3 requests. */
     const sentReads = async (system: string, input: string, n: number) => {
       toGemini(ctx, system)
       const from = ctx.calls.length
       okTurn(ctx, '正文', n)
       await ctx.engine.send(input)
       const calls = ctx.calls.slice(from)
-      expect(JSON.stringify(calls[0].body)).not.toContain('共用前置')
       for (const call of calls) {
         expect(call.body.messages[0]).toEqual({ role: 'system', content: defaultPreset().system })
         expect(call.body.messages.filter((m: any) => m.role === 'user').map((m: any) => m.content)).not.toContain(PREFIX)
+        expect(JSON.stringify(call.body).split('共用前置').length).toBeLessThanOrEqual(2)
       }
       expect(path(ctx).at(-1)!.trace!.find((s) => s.role === 'tool')!.content).toBe(JSON.stringify({ request: `要求：${input}` }))
-      return calls.slice(1).map((c) => currentRead(c, `r${n}`).content as string)
+      return { first: calls.map((c) => currentRead(c, 'r1')?.content), own: calls.slice(1).map((c) => currentRead(c, `r${n}`).content as string) }
     }
-    const both = await sentReads(SETTING, 'a', 1)
-    expect(both[0]).toBe(both[1])
-    expect(both[0]).toBe(JSON.stringify({ document_prefix: PREFIX, assistant_setting: SETTING, request: '要求：a' }))
-    expect(await sentReads('', 'b', 2)).toEqual(Array(2).fill(JSON.stringify({ document_prefix: PREFIX, request: '要求：b' })))
-    expect(JSON.stringify(ctx.calls.at(-1)!.body).split('共用前置')).toHaveLength(2) // the replayed turns carry no prefix
-    // A retry sends the current prefix again.
+    const one = await sentReads(SETTING, 'a', 1)
+    expect(JSON.stringify(ctx.calls[0].body)).not.toContain('共用前置')
+    expect(one.own).toEqual(Array(2).fill(JSON.stringify({ document_prefix: PREFIX, assistant_setting: SETTING, request: '要求：a' })))
+    // Later turns carry the current parts in the first turn's result and send their own document alone.
+    const two = await sentReads('', 'b', 2)
+    expect(two.first).toEqual(Array(3).fill(JSON.stringify({ document_prefix: PREFIX, request: '要求：a' })))
+    expect(two.own).toEqual(Array(2).fill(JSON.stringify({ request: '要求：b' })))
+    // A retry of the second turn does the same.
+    const before = ctx.calls.length
     okTurn(ctx, '重写', 3)
     await ctx.engine.retry(path(ctx).at(-1)!.id)
-    expect(currentRead(ctx.calls.at(-1)!, 'r3').content).toBe(JSON.stringify({ document_prefix: PREFIX, request: '要求：b' }))
+    for (const call of ctx.calls.slice(before)) expect(currentRead(call, 'r1').content).toBe(JSON.stringify({ document_prefix: PREFIX, request: '要求：a' }))
+    expect(currentRead(ctx.calls.at(-1)!, 'r3').content).toBe(JSON.stringify({ request: '要求：b' }))
     // A blank prefix is left out.
     ctx.engine.savePreset({ ...ctx.engine.getSnapshot().presets[0], documentPrefix: '   ' })
-    expect(await sentReads(SETTING, 'c', 4)).toEqual(Array(2).fill(JSON.stringify({ assistant_setting: SETTING, request: '要求：c' })))
+    const four = await sentReads(SETTING, 'c', 4)
+    expect(four.first).toEqual(Array(3).fill(JSON.stringify({ assistant_setting: SETTING, request: '要求：a' })))
+    expect(four.own).toEqual(Array(2).fill(JSON.stringify({ request: '要求：c' })))
     await settle()
     expect(ctx.store.get('library')!.split('共用前置')).toHaveLength(1)
   })
@@ -459,6 +475,7 @@ describe('forkTopic', () => {
     await ctx.engine.send('q2')
     const r2 = path(ctx)[3]
     await ctx.engine.retry(r2.id)
+    ctx.engine.chooseBranch(latestReply(ctx, r2.parentId!).id)
     await ctx.engine.send('q3')
     const source = topicOf(ctx)
     const target = path(ctx)[3] // r2b on the selected branch
@@ -632,11 +649,14 @@ describe('generation', () => {
     await settle()
     await settle()
     const id = ctx.engine.getSnapshot().generation!.messageId
-    expect(id).toBe(path(ctx)[1].id)
+    const selected = path(ctx)[1]
+    expect(id).not.toBe(selected.id)
+    expect(latestReply(ctx, selected.parentId!)).toMatchObject({ id, status: 'pending' })
     ctx.engine.cancel()
     await retry
     expect(ctx.engine.getSnapshot().generation).toBeUndefined()
-    expect(path(ctx)[1]).toMatchObject({ id, status: 'cancelled' })
+    expect(latestReply(ctx, selected.parentId!)).toMatchObject({ id, status: 'cancelled' })
+    expect(path(ctx)[1].id).toBe(selected.id)
   })
 
   it('is not set when no request can be sent', async () => {

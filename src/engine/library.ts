@@ -1,6 +1,7 @@
 // Default data, library normalization and the merge used by Engine.applyLibrary.
-import type { Assistant, Library, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
+import type { Assistant, Library, Message, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
 import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
+import { isSentAt } from '../sync/schema'
 
 export const DEFAULT_PROVIDER_ID = 'provider-default'
 export const DEFAULT_ASSISTANT_ID = 'assistant-default'
@@ -86,13 +87,24 @@ export function isLibraryShape(value: unknown): boolean {
   return present.length > 0 && present.every((key) => Array.isArray(source[key]))
 }
 
-/** Keeps only the five library arrays and drops malformed rows. */
+/**
+ * Keeps only the five library arrays and drops malformed rows. A message keeps `sentAt` only when
+ * `isSentAt` accepts it, so the views can always format it or fall back to `updated`.
+ */
 export function normalize(value: unknown): Library {
   const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
   const out = {} as Library
   for (const key of KEYS) {
     const rows = Array.isArray(source[key]) ? (source[key] as unknown[]) : []
-    ;(out as any)[key] = rows.filter((r): r is Row => !!r && typeof (r as Row).id === 'string' && typeof (r as Row).updated === 'number')
+    let kept = rows.filter((r): r is Row => !!r && typeof (r as Row).id === 'string' && typeof (r as Row).updated === 'number')
+    if (key === 'messages') {
+      kept = kept.map((r) => {
+        if (!('sentAt' in r) || isSentAt((r as Message).sentAt)) return r
+        const { sentAt: _invalid, ...rest } = r as Message
+        return rest
+      })
+    }
+    ;(out as any)[key] = kept
   }
   return canonicalizeBuiltins(out)
 }
