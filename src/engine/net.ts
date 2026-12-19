@@ -24,49 +24,110 @@ export function reportedUsage(usage: unknown): CacheUsage | null {
   return isCacheUsage(out) ? out : null
 }
 
-/** Largest part of an error body read by `rejectsUsageOption`. */
-const ERROR_BODY_LIMIT = 16 * 1024
-const USAGE_OPTION = /stream_options|include_usage/i
+/** Largest error body, in bytes, that `rejectsUsageOption` reads; a longer one is not examined. */
+export const ERROR_BODY_LIMIT = 16 * 1024
+
+const FIELD = String.raw`(?:stream_options(?:\.include_usage)?|include_usage)`
+const Q = String.raw`[\x60'"]?`
+const REFUSAL = String.raw`(?:unrecognized|unrecognised|unknown|unsupported|unexpected|extra)`
+const NOT_ACCEPTED = String.raw`(?:not\s+(?:supported|allowed|permitted|recognized|recognised|accepted)|unsupported|unrecognized|unrecognised|unknown|extra\s+(?:inputs?|fields?)\s+(?:are\s+)?not\s+permitted)`
+/**
+ * Messages that say the field itself is not accepted, with the refusal right next to the field
+ * name: "Unrecognized request argument supplied: stream_options", "unknown field `stream_options`",
+ * "stream_options is not supported", "stream_options: Extra inputs are not permitted", and a
+ * Pydantic error list turned into text. A message that only contains the name, such as an echo
+ * of the request, does not match.
+ */
+const REJECTION = [
+  new RegExp(String.raw`\b${REFUSAL}\s+(?:request\s+|body\s+)?(?:argument|parameter|param|field|key|property|option|input)s?(?:\s+(?:supplied|provided|found))?\s*[:\uff1a]?\s*${Q}${FIELD}\b`, 'i'),
+  new RegExp(String.raw`(?:^|[^\w.])${Q}${FIELD}${Q}\s*(?:[:\uff1a]\s*)?(?:is\s+|are\s+)?${NOT_ACCEPTED}`, 'i'),
+  new RegExp(String.raw`[(\[,]\s*['"]${FIELD}['"]\s*[)\]]\s*,\s*['"]msg['"]\s*:\s*['"]extra\s+(?:inputs|fields)\s+(?:are\s+)?not\s+permitted`, 'i'),
+]
+const REFUSAL_WORD = new RegExp(String.raw`${REFUSAL}|${NOT_ACCEPTED}`, 'i')
+const FIELD_ONLY = new RegExp(String.raw`^${FIELD}$`)
+const EXTRA_TYPES = new Set(['extra_forbidden', 'value_error.extra'])
+
+const rejects = (text: unknown) => typeof text === 'string' && REJECTION.some((re) => re.test(text))
 
 /**
- * True when an error response names `stream_options` or `include_usage`: the JSON fields
- * `error.message`, `error.param`, `error.code`, `message`, or `detail` as a string or as FastAPI
- * validation items (`loc`, `msg`), else the plain text body. Other JSON fields are not read, as
- * some servers echo the whole request there. Reads at most 16 KiB; the text is never shown.
+ * True when a parsed error body says that `stream_options` is not accepted:
+ * - `error.message`, `error` as text, `message` or `detail` as text matches `REJECTION`;
+ * - `error.param` is the field and `error.message` or `error.code` contains a refusal word;
+ * - a FastAPI validation item has its `loc` ending at the field, and the type `extra_forbidden`
+ *   or `value_error.extra` or a refusal word in `msg`.
+ * Other fields are not read, as some servers echo the whole request there.
  */
-export async function rejectsUsageOption(res: Response): Promise<boolean> {
-  if (!res.body) return false
+function bodyRejects(body: any): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  const error = body.error
+  if (error && typeof error === 'object') {
+    if (rejects(error.message)) return true
+    const refused = [error.message, error.code].some((p) => typeof p === 'string' && REFUSAL_WORD.test(p))
+    if (typeof error.param === 'string' && FIELD_ONLY.test(error.param) && refused) return true
+  } else if (rejects(error)) return true
+  if (rejects(body.message)) return true
+  const detail = body.detail
+  if (!Array.isArray(detail)) return rejects(detail)
+  return detail.some((item: any) => {
+    const loc = Array.isArray(item?.loc) ? item.loc : []
+    const last = loc[loc.length - 1]
+    const atField = last === 'stream_options' || (last === 'include_usage' && loc[loc.length - 2] === 'stream_options')
+    return atField && (EXTRA_TYPES.has(item.type) || (typeof item.msg === 'string' && REFUSAL_WORD.test(item.msg)))
+  })
+}
+
+/**
+ * True when a 400 or 422 error body says that `stream_options` is not accepted, so the request
+ * can be sent again without it. Reads at most `ERROR_BODY_LIMIT` bytes: a longer body, a body
+ * that is not valid UTF-8, JSON that cannot be parsed (such as a cut-off body), a read error and
+ * a stop through `signal` all count as false. Text that is not JSON must match `REJECTION`.
+ * The text is never shown.
+ */
+export async function rejectsUsageOption(res: Response, signal?: AbortSignal): Promise<boolean> {
+  if (!res.body || signal?.aborted) return false
   const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let text = ''
+  // Cancelling makes a pending read end as if the body ended, so the abort is checked afterwards.
+  const stop = () => void reader.cancel().catch(() => undefined)
+  signal?.addEventListener('abort', stop)
+  const chunks: Uint8Array[] = []
+  let size = 0
   try {
-    while (text.length < ERROR_BODY_LIMIT) {
+    for (;;) {
       const chunk = await reader.read()
       if (chunk.done) break
-      text += decoder.decode(chunk.value, { stream: true })
+      size += chunk.value.byteLength
+      if (size > ERROR_BODY_LIMIT) return false
+      chunks.push(chunk.value)
     }
   } catch {
     return false
   } finally {
-    reader.cancel().catch(() => undefined)
+    signal?.removeEventListener('abort', stop)
+    stop()
   }
-  let body: any
+  if (signal?.aborted) return false
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (const c of chunks) {
+    bytes.set(c, at)
+    at += c.byteLength
+  }
+  let text: string
   try {
-    body = JSON.parse(text)
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
-    return USAGE_OPTION.test(text)
+    return false
   }
-  const parts: unknown[] = []
-  if (body && typeof body === 'object') {
-    const error = body.error
-    if (error && typeof error === 'object') parts.push(error.message, error.param, error.code)
-    else parts.push(error)
-    parts.push(body.message)
-    const detail = body.detail
-    if (Array.isArray(detail)) for (const item of detail) parts.push(...(Array.isArray(item?.loc) ? item.loc : []), item?.msg)
-    else parts.push(detail)
+  const start = text.trimStart()[0]
+  const type = res.headers.get('content-type') ?? ''
+  if (start === '{' || start === '[' || /json/i.test(type)) {
+    try {
+      return bodyRejects(JSON.parse(text))
+    } catch {
+      return false
+    }
   }
-  return parts.some((p) => typeof p === 'string' && USAGE_OPTION.test(p))
+  return rejects(text)
 }
 
 /** Thrown for failures whose message is safe to show to the user. */

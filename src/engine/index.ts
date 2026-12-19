@@ -453,7 +453,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     }
     if (!res.ok) {
       const status = res.status
-      if (usageOption && (status === 400 || status === 422) && (await rejectsUsageOption(res))) throw new UsageOptionRejected(httpError(status).message)
+      if (usageOption && (status === 400 || status === 422) && (await rejectsUsageOption(res, signal))) throw new UsageOptionRejected(httpError(status).message)
+      // A request stopped while its error was read ends as cancelled and is never sent again.
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
       res.body?.cancel().catch(() => undefined)
       throw httpError(status)
     }

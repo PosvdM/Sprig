@@ -5,7 +5,7 @@ import type { Library, Message, Platform } from '../contracts'
 import { mergeLibraries } from '../sync/merge'
 import { parseRemoteLibraryDocument, sanitizeLibraryLenient, serializeLibraryDocument } from '../sync/schema'
 import { createEngine } from './index'
-import { reportedUsage } from './net'
+import { ERROR_BODY_LIMIT, reportedUsage, rejectsUsageOption } from './net'
 
 type Call = { url: string; init: RequestInit; body: any }
 type Responder = (call: Call) => Response | Promise<Response>
@@ -296,6 +296,11 @@ describe('services that reject stream_options', () => {
     ['a 400 naming the param', () => json({ error: { message: 'Unknown parameter', param: 'stream_options.include_usage' } }, 400)],
     ['a FastAPI 422', () => json({ detail: [{ type: 'extra_forbidden', loc: ['body', 'stream_options'], msg: 'Extra inputs are not permitted', input: { include_usage: true } }] }, 422)],
     ['a plain text 400', () => new Response('unknown field `stream_options`', { status: 400 })],
+    ['a 400 saying the field is not supported', () => json({ error: { message: 'stream_options is not supported by this model' } }, 400)],
+    ['an unsupported_parameter code', () => json({ error: { message: 'Parameter is not supported', code: 'unsupported_parameter', param: 'stream_options' } }, 400)],
+    ['a serde error with the expected fields', () => new Response('Failed to deserialize the JSON body: unknown field `stream_options`, expected one of `model`, `messages`', { status: 422 })],
+    ['a Pydantic error list as text', () => json({ object: 'error', message: "[{'type': 'extra_forbidden', 'loc': ('body', 'stream_options'), 'msg': 'Extra inputs are not permitted', 'input': {'include_usage': True}}]" }, 400)],
+    ['a FastAPI 422 from Pydantic 1', () => json({ detail: [{ loc: ['body', 'stream_options'], msg: 'extra fields not permitted', type: 'value_error.extra' }] }, 422)],
   ]
   for (const [name, reply] of rejected) {
     it(`sends once more without the field after ${name}, and leaves it out of later requests`, async () => {
@@ -327,6 +332,16 @@ describe('services that reject stream_options', () => {
     ['a 500 naming the field', () => json({ error: { message: 'stream_options failed' } }, 500)],
     ['a 429', () => json({ error: { message: 'stream_options' } }, 429)],
     ['a 400 without a body', () => new Response(null, { status: 400 })],
+    ['a 400 echoing the request in its message', () => json({ error: { message: 'Invalid request: {"model":"m1","stream":true,"stream_options":{"include_usage":true}}' } }, 400)],
+    ['a plain text 400 echoing the request', () => new Response('Bad Request: {"model":"m1","stream":true,"stream_options":{"include_usage":true}}', { status: 400 })],
+    ['a 400 rejecting another argument next to an echo', () => json({ error: { message: 'Unrecognized request argument supplied: foo; request had stream_options and include_usage' } }, 400)],
+    ['a 400 for another param', () => json({ error: { message: 'Unknown parameter: temperature', param: 'temperature', note: 'stream_options' } }, 400)],
+    ['a 400 about the field value', () => json({ error: { message: 'Invalid value for stream_options.include_usage: expected a boolean', param: 'stream_options.include_usage' } }, 400)],
+    ['a 400 on the use of the field', () => json({ error: { message: 'stream_options is only allowed when stream is true' } }, 400)],
+    ['a 422 about the field value', () => json({ detail: [{ type: 'bool_parsing', loc: ['body', 'stream_options', 'include_usage'], msg: 'Input should be a valid boolean' }] }, 422)],
+    ['a 400 with a cut-off JSON body', () => json('{"error":{"message":"Unrecognized request argument supplied: stream_options"', 400)],
+    ['a JSON 400 whose body is plain text', () => json('unknown field `stream_options`', 400)],
+    ['a 400 longer than the limit', () => json({ error: { message: 'Unrecognized request argument supplied: stream_options' }, pad: 'x'.repeat(ERROR_BODY_LIMIT) }, 400)],
   ]
   for (const [name, reply] of other) {
     it(`reports ${name} without sending again`, async () => {
@@ -381,6 +396,26 @@ describe('services that reject stream_options', () => {
     expect(replyOf(ctx).status).toBe('cancelled')
   })
 
+  it('stops reading an error body that never ends when the request is stopped, without sending again', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(enc.encode('{"error":{"message":"Unrecognized request argument supplied: stream_options"}}'))
+        },
+        pull: () => new Promise<void>(() => undefined),
+      })
+      return new Response(body, { status: 400, headers: { 'Content-Type': 'application/json' } })
+    })
+    const running = ctx.engine.send('Q')
+    await settle()
+    await settle()
+    ctx.engine.cancel()
+    await running
+    expect(ctx.calls).toHaveLength(1)
+    expect(replyOf(ctx).status).toBe('cancelled')
+  })
+
   it('also falls back inside a Gemini turn and records no usage for it', async () => {
     const ctx = await setup()
     gemini(ctx)
@@ -391,6 +426,80 @@ describe('services that reject stream_options', () => {
     expect(ctx.calls.slice(1).every((c) => !('stream_options' in c.body))).toBe(true)
     expect(replyOf(ctx)).toMatchObject({ status: 'done', text: '正文' })
     expect('cacheUsage' in replyOf(ctx)).toBe(false)
+  })
+})
+
+describe('reading a rejection of stream_options', () => {
+  const explicit = JSON.stringify({ error: { message: 'Unrecognized request argument supplied: stream_options' } })
+  /** A body sent in the given chunks that records how many of them were read. */
+  const chunked = (parts: Uint8Array[]) => {
+    let pulls = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (pulls < parts.length) c.enqueue(parts[pulls++])
+        else c.close()
+      },
+    })
+    return { res: new Response(body, { status: 400 }), pulls: () => pulls }
+  }
+  /** The explicit message padded with spaces to exactly `bytes` bytes. */
+  const padded = (bytes: number) => explicit + ' '.repeat(bytes - enc.encode(explicit).byteLength)
+
+  it('accepts a body of exactly the limit and refuses one byte more', async () => {
+    expect(await rejectsUsageOption(new Response(padded(ERROR_BODY_LIMIT), { status: 400 }))).toBe(true)
+    expect(await rejectsUsageOption(new Response(padded(ERROR_BODY_LIMIT + 1), { status: 400 }))).toBe(false)
+  })
+
+  it('counts bytes, not characters', async () => {
+    // About 6000 characters but 18000 bytes.
+    const body = JSON.stringify({ error: { message: 'Unrecognized request argument supplied: stream_options' }, note: '缓'.repeat(6000) })
+    expect(body.length).toBeLessThan(ERROR_BODY_LIMIT)
+    expect(await rejectsUsageOption(new Response(body, { status: 400 }))).toBe(false)
+  })
+
+  it('stops reading at the first chunk past the limit', async () => {
+    const big = chunked([enc.encode(explicit), new Uint8Array(ERROR_BODY_LIMIT), new Uint8Array(8), new Uint8Array(8)])
+    expect(await rejectsUsageOption(big.res)).toBe(false)
+    expect(big.pulls()).toBe(2)
+    const many = chunked(Array.from({ length: 40 }, () => new Uint8Array(1024).fill(32)))
+    expect(await rejectsUsageOption(many.res)).toBe(false)
+    expect(many.pulls()).toBe(17)
+  })
+
+  it('reads a body split across chunks and multibyte boundaries', async () => {
+    const bytes = enc.encode(JSON.stringify({ error: { message: '不支持：Unrecognized request argument supplied: stream_options' } }))
+    const parts = Array.from({ length: Math.ceil(bytes.length / 5) }, (_, i) => bytes.slice(i * 5, i * 5 + 5))
+    expect(await rejectsUsageOption(chunked(parts).res)).toBe(true)
+  })
+
+  it('refuses a body that is not valid UTF-8, a read error and a missing body', async () => {
+    const invalid = chunked([enc.encode('unknown field `stream_options` '), new Uint8Array([0xff, 0xfe])])
+    expect(await rejectsUsageOption(invalid.res)).toBe(false)
+    const broken = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode('unknown field `stream_options`'))
+        c.error(new Error('reset'))
+      },
+    })
+    expect(await rejectsUsageOption(new Response(broken, { status: 400 }))).toBe(false)
+    expect(await rejectsUsageOption(new Response(null, { status: 400 }))).toBe(false)
+  })
+
+  it('refuses once the signal is aborted, before or during the read', async () => {
+    const before = new AbortController()
+    before.abort()
+    expect(await rejectsUsageOption(new Response(explicit, { status: 400 }), before.signal)).toBe(false)
+    const during = new AbortController()
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode(explicit))
+      },
+      pull: () => new Promise<void>(() => undefined),
+    })
+    const reading = rejectsUsageOption(new Response(body, { status: 400 }), during.signal)
+    await settle()
+    during.abort()
+    expect(await reading).toBe(false)
   })
 })
 
