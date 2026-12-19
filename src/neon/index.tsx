@@ -397,7 +397,7 @@ export default function NeonView({
     try {
       await engine.edit(messageId, text)
     } catch (err) {
-      setLocalError(err instanceof Error ? sanitizeText(err.message, 400) : '编辑重发失败。')
+      setLocalError(err instanceof Error ? sanitizeText(err.message, 400) : '编辑保存失败。')
     }
   }
 
@@ -901,11 +901,12 @@ export default function NeonView({
                 ) : (
                   tree.activePath.map((active, idx) => (
                     <MessageGroup key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id} active={active} siblings={getSiblings(tree, active.id).siblings}>
-                      {(msg, siblings, selected) => (
+                      {(msg, siblings, selected, meta) => (
                         <MessageItem
                           key={msg.id}
                           engine={engine}
                           selected={selected}
+                          activeId={meta.activeId}
                           theme={theme}
                           message={msg}
                           siblings={siblings}

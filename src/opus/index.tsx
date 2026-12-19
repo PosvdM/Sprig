@@ -92,8 +92,8 @@ function Icon({ label, onClick, children, active, disabled, className }: {
 
 type Confirm = { title: string; body: string; action: string; run: () => void }
 type RetryPickerState = { message: Message; anchorEl: HTMLElement } | null
-type VersionPopoverState = { messageId: string; siblings: Message[]; anchorEl: HTMLElement } | null
-type MessageMenuState = { message: Message; siblings: Message[]; anchorEl: HTMLElement } | null
+type VersionPopoverState = { activeId: string; messageId: string; siblings: Message[]; anchorEl: HTMLElement } | null
+type MessageMenuState = { activeId: string; message: Message; siblings: Message[]; anchorEl: HTMLElement } | null
 type AssistantMenuState = { assistant: Assistant; point: { x: number; y: number } } | null
 
 /** 只在纵向滚动分支树，保持左侧连线可见；scrollIntoView 会同时横向滚动。 */
@@ -472,7 +472,6 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
               >
                 <span className="op-asst-dot" aria-hidden="true">{a.name.slice(0, 1) || '·'}</span>
                 <span className="op-asst-name">{name}</span>
-
               </button>
               <span className="op-asst-tools">
                 <Icon
@@ -611,7 +610,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
   const messageMenuItems = useMemo<ActionMenuItem[]>(() => {
     if (!messageMenu) return []
-    const { message: m, siblings: sibs, anchorEl } = messageMenu
+    const { activeId, message: m, siblings: sibs, anchorEl } = messageMenu
     const items: ActionMenuItem[] = []
     if (m.role === 'user') {
       items.push({
@@ -674,7 +673,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         id: 'versions',
         label: `查看全部版本（${sibs.length}）`,
         icon: <Layers size={14} />,
-        onSelect: () => setVersionPopover({ messageId: m.id, siblings: sibs, anchorEl }),
+        onSelect: () => setVersionPopover({ activeId, messageId: m.id, siblings: sibs, anchorEl }),
       })
     }
     return items
@@ -756,7 +755,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
             ))}
             {path.map(active => (
               <MessageGroup key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id} active={active} siblings={conv.siblings(active)}>
-                {(m, sibs, selected) => {
+                {(m, sibs, selected, meta) => {
                   const idx = sibs.findIndex(s => s.id === m.id)
                   const pending = m.status === 'pending'
                   const hasText = Boolean(m.text.trim())
@@ -765,7 +764,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                   const showTools = editing !== m.id && (!pending || sibs.length > 1)
 
                   return (
-                    <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '')}>
+                    <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing === m.id ? ' is-editing' : '')}>
                       {m.role === 'user' && <MessageTime message={m} />}
                       {m.role === 'assistant' && (
                         <div className="op-meta">
@@ -776,7 +775,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                         </div>
                       )}
                       {editing === m.id ? (
-                        <EditBox isReply={m.role === 'assistant'} initial={m.text} onCancel={() => setEditing(null)} onSave={text => { setEditing(null); stick.current = true; act(engine.edit(m.id, text)) }} disabled={state.busy} />
+                        <EditBox isReply={m.role === 'assistant'} initial={m.text} onCancel={() => setEditing(null)} onSave={text => { setEditing(null); if (m.role === 'user') stick.current = true; act(engine.edit(m.id, text)) }} disabled={state.busy} />
                       ) : m.role === 'user' ? (
                         <div className="op-user-text">{m.text}</div>
                       ) : (
@@ -834,7 +833,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                               active={messageMenu?.message.id === m.id}
                               onClick={e => {
                                 const el = e.currentTarget
-                                setMessageMenu(curr => (curr?.message.id === m.id ? null : { message: m, siblings: sibs, anchorEl: el }))
+                                setMessageMenu(curr => (curr?.message.id === m.id ? null : { activeId: meta.activeId, message: m, siblings: sibs, anchorEl: el }))
                               }}
                             >
                               <MoreHorizontal size={14} />
@@ -852,7 +851,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                                 aria-label={`第 ${idx + 1} 个版本，共 ${sibs.length} 个，打开版本列表`}
                                 onClick={e => {
                                   const el = e.currentTarget
-                                  setVersionPopover(curr => (curr?.messageId === m.id ? null : { messageId: m.id, siblings: sibs, anchorEl: el }))
+                                  setVersionPopover(curr => (curr?.messageId === m.id ? null : { activeId: meta.activeId, messageId: m.id, siblings: sibs, anchorEl: el }))
                                 }}
                               >
                                 {idx + 1} / {sibs.length}
@@ -943,7 +942,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         theme={theme}
         anchorEl={versionPopover?.anchorEl ?? null}
         siblings={versionPopover?.siblings ?? []}
-        activeId={versionPopover?.messageId ?? ''}
+        activeId={versionPopover?.activeId ?? ''}
         providers={liveProviders}
         busy={state.busy}
         onSelectVersion={id => {
@@ -1021,7 +1020,7 @@ function EditBox({ initial, onSave, onCancel, disabled, isReply }: { isReply: bo
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isImeEnter(e) && ok) { e.preventDefault(); onSave(text.trim()) }
         }} />
       <div className="op-edit-act">
-        <span className="op-muted op-small">保存后生成新的分支</span>
+        <span className="op-muted op-small">{isReply ? '保存为同级新版本，不重新请求' : '保存后生成新的分支并发送'}</span>
         <span className="op-grow" />
         <button type="button" className="op-btn is-quiet" onClick={onCancel}>取消</button>
         <button type="button" className="op-btn" disabled={!ok} onClick={() => onSave(text.trim())}>{isReply ? '保存为新版本' : '保存并发送'}</button>
