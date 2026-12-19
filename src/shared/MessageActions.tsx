@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { Check, ChevronLeft, ChevronRight, ThumbsUp, Trash2 } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, RotateCcw, ThumbsUp, Trash2 } from 'lucide-react'
 import type { Engine, Message, Provider } from '../contracts'
 import { subtreeIds } from '../engine/messageTree'
 import { messageCacheUsage } from '../sync/schema'
@@ -339,6 +339,32 @@ export function MessageGroup({
         onClose={() => setVersionOpen(false)}
       />
     </div>
+  )
+}
+
+export const UNANSWERED_QUESTION_HINT = '发送新提问会另建一个版本，保留这条提问。'
+
+export function RetryQuestionButton({ busy, onRetry }: { busy: boolean; onRetry: () => void }) {
+  return (
+    <button
+      type="button"
+      className="sp-retry-question"
+      disabled={busy}
+      title={busy ? '正在生成回复，请稍候或先停止' : '针对这条提问重新生成回答'}
+      aria-label="重新回答"
+      onClick={onRetry}
+    >
+      <RotateCcw size={13} strokeWidth={1.85} aria-hidden="true" />
+      <span>重新回答</span>
+    </button>
+  )
+}
+
+export function UnansweredQuestionHint() {
+  return (
+    <p className="sp-unanswered-hint" role="note">
+      {UNANSWERED_QUESTION_HINT}
+    </p>
   )
 }
 

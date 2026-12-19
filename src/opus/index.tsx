@@ -15,7 +15,15 @@ import { ModelPickerPopover } from '../shared/ModelPickerPopover'
 import { PendingState } from '../shared/PendingState'
 import { useLongPress } from '../shared/useLongPress'
 import { VersionListPopover } from '../shared/VersionListPopover'
-import { ContextButton, DeleteMessage, MessageGroup, MessageTime, replyError } from '../shared/MessageActions'
+import {
+  ContextButton,
+  DeleteMessage,
+  MessageGroup,
+  MessageTime,
+  replyError,
+  RetryQuestionButton,
+  UnansweredQuestionHint,
+} from '../shared/MessageActions'
 import { conversation, layout, leafCount, preview, redactText } from './tree'
 import type { Branch, BranchRow } from './tree'
 import sprigAppIcon from '../assets/sprig-app.svg'
@@ -93,7 +101,7 @@ function Icon({ label, onClick, children, active, disabled, className }: {
 type Confirm = { title: string; body: string; action: string; run: () => void }
 type RetryPickerState = { message: Message; anchorEl: HTMLElement } | null
 type VersionPopoverState = { activeId: string; messageId: string; siblings: Message[]; anchorEl: HTMLElement; align?: 'start' | 'end' } | null
-type MessageMenuState = { activeId: string; message: Message; siblings: Message[]; anchorEl: HTMLElement } | null
+type MessageMenuState = { activeId: string; message: Message; siblings: Message[]; anchorEl: HTMLElement; canRetryUser?: boolean } | null
 type AssistantMenuState = { assistant: Assistant; point: { x: number; y: number } } | null
 
 /** 只在纵向滚动分支树，保持左侧连线可见；scrollIntoView 会同时横向滚动。 */
@@ -236,9 +244,20 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
   const streaming = state.generation && state.messages.find(m => m.id === state.generation?.messageId)
   useLayoutEffect(() => {
     const el = scroller.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (stick.current) {
+      el.scrollTop = el.scrollHeight
+      setAway(false)
+    } else {
+      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 400)
+    }
   }, [path.length, last?.text, last?.id, streaming?.text])
-  useEffect(() => { stick.current = true; const el = scroller.current; if (el) el.scrollTop = el.scrollHeight }, [state.topicId])
+  useEffect(() => {
+    stick.current = true
+    setAway(false)
+    const el = scroller.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [state.topicId])
 
   const onScroll = () => {
     const el = scroller.current
@@ -310,6 +329,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
   const handleRetry = (m: Message, choice?: ModelChoice) => {
     if (state.busy) return
+    if (m.role === 'user') stick.current = true
     act(engine.retry(m.id, choice))
   }
 
@@ -610,9 +630,25 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
 
   const messageMenuItems = useMemo<ActionMenuItem[]>(() => {
     if (!messageMenu) return []
-    const { activeId, message: m, siblings: sibs, anchorEl } = messageMenu
+    const { activeId, message: m, siblings: sibs, anchorEl, canRetryUser } = messageMenu
     const items: ActionMenuItem[] = []
     if (m.role === 'user') {
+      if (canRetryUser) {
+        items.push({
+          id: 'retry',
+          label: '重新回答',
+          icon: <RotateCcw size={14} />,
+          disabled: state.busy,
+          onSelect: () => handleRetry(m),
+        })
+        items.push({
+          id: 'switch-retry',
+          label: '切换模型回答',
+          icon: <Sparkles size={14} />,
+          disabled: state.busy,
+          onSelect: () => setRetryPicker({ message: m, anchorEl }),
+        })
+      }
       items.push({
         id: 'edit',
         label: '编辑并分叉',
@@ -714,7 +750,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
           </div>
           <span className="op-grow" />
           {assistant && !mobile && modelMode}
-          {mobile && away && (
+          {mobile && away && path.length > 0 && (
             <button
               type="button"
               className="op-bar-tobottom"
@@ -764,7 +800,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
             ) : (
               <div className="op-blank"><Sprig size={48} /><p>写下第一句话开始。</p></div>
             ))}
-            {path.map(active => (
+            {path.map((active, pathIdx) => (
               <MessageGroup
                 key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id}
                 active={active}
@@ -785,6 +821,12 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                   const startedAt = pending && state.generation?.messageId === m.id ? state.generation.startedAt : undefined
                   const showInlinePager = !meta.compare && selected && sibs.length > 1
                   const showTools = editing !== m.id && (!pending || showInlinePager)
+                  const canRetryUser =
+                    m.role === 'user' &&
+                    selected &&
+                    pathIdx === path.length - 1 &&
+                    leafId === m.id &&
+                    conv.children(m.id).length === 0
 
                   return (
                     <article key={m.id} id={'op-m-' + m.id} className={'op-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing === m.id ? ' is-editing' : '')}>
@@ -826,6 +868,9 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                               {copied === m.id ? <Check size={14} /> : <Copy size={14} />}
                             </Icon>
                           )}
+                          {!pending && canRetryUser && (
+                            <RetryQuestionButton busy={state.busy} onRetry={() => handleRetry(m)} />
+                          )}
                           {!pending && m.role === 'assistant' && (
                             <>
                               <Icon label="重试" onClick={() => handleRetry(m)} disabled={state.busy}><RotateCcw size={14} /></Icon>
@@ -858,7 +903,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                               active={messageMenu?.message.id === m.id}
                               onClick={e => {
                                 const el = e.currentTarget
-                                setMessageMenu(curr => (curr?.message.id === m.id ? null : { activeId: meta.activeId, message: m, siblings: sibs, anchorEl: el }))
+                                setMessageMenu(curr => (curr?.message.id === m.id ? null : { activeId: meta.activeId, message: m, siblings: sibs, anchorEl: el, canRetryUser }))
                               }}
                             >
                               <MoreHorizontal size={14} />
@@ -886,6 +931,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
                           )}
                         </div>
                       )}
+                      {editing !== m.id && canRetryUser && <UnansweredQuestionHint />}
                     </article>
                   )
                 }}
@@ -895,7 +941,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         </div>
 
         <form className="op-compose" onSubmit={e => { e.preventDefault(); send() }}>
-          {!mobile && away && (
+          {!mobile && away && path.length > 0 && (
             <button type="button" className="op-tobottom" onClick={toBottom} aria-label="回到最新消息" title="回到最新消息"><ArrowDown size={15} /></button>
           )}
           <div className={'op-compose-box' + (mobile ? ' is-stacked' : '')}>
@@ -952,7 +998,7 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         defaultChoice={effectiveModel.defaultChoice}
         messageChoice={retryMessageChoice}
         disabled={state.busy}
-        align="start"
+        align={retryPicker?.message.role === 'user' ? 'end' : 'start'}
         preferredPlacement="top"
         onSelect={choice => {
           if (retryPicker) handleRetry(retryPicker.message, choice)

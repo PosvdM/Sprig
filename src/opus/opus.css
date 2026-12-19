@@ -54,9 +54,9 @@
   color-scheme: dark;
 }
 .opus *, .opus *::before, .opus *::after { box-sizing: border-box; }
-.opus button, .opus input, .opus select, .opus textarea { font: inherit; color: inherit; }
-:where(.opus) button { cursor: pointer; background: none; border: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-.opus button:disabled { cursor: default; opacity: .4; }
+.opus input, .opus select, .opus textarea { font: inherit; color: inherit; }
+:where(.opus) button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+:where(.opus) button:disabled { cursor: default; opacity: .4; }
 .opus :focus-visible { outline: 2px solid color-mix(in srgb, var(--green) 55%, transparent); outline-offset: 1px; border-radius: 6px; }
 .op-grow { flex: 1; }
 .op-muted { color: var(--muted); }
@@ -185,8 +185,8 @@
 .op-msg-err { margin: 6px 0 0; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
 
 .op-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; margin-top: 6px; min-height: 30px; opacity: .0; transition: opacity .15s; }
-.op-msg.is-user .op-tools { justify-content: flex-end; }
-.op-msg:hover .op-tools, .op-msg:focus-within .op-tools, .op-msg:last-child .op-tools, .op-tools:has(.op-ver) { opacity: 1; }
+.op-msg.is-user .op-tools { justify-content: flex-end; max-width: 100%; }
+.op-msg:hover .op-tools, .op-msg:focus-within .op-tools, .op-msg:last-child .op-tools, .op-tools:has(.op-ver), .op-tools:has(.sp-retry-question) { opacity: 1; }
 .op-tools .op-icon { width: 28px; height: 28px; border-radius: 9px; }
 .op-tool-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px; border-radius: 9px; font-size: 12px; color: var(--muted); transition: background .12s, color .12s; }
 .op-tool-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }

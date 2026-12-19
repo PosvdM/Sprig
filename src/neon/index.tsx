@@ -264,6 +264,8 @@ export default function NeonView({
     const currTopicId = activeTopic?.id ?? null
     if (prevTopicIdRef.current !== currTopicId) {
       prevTopicIdRef.current = currTopicId
+      isNearBottomRef.current = true
+      setShowScrollBottom(false)
       if (!pendingLocateIdRef.current) {
         window.requestAnimationFrame(() => scrollToBottom('auto'))
       }
@@ -280,7 +282,7 @@ export default function NeonView({
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
     const near = distance < 96
     isNearBottomRef.current = near
-    setShowScrollBottom(distance > 240 && tree.activePath.length > 0)
+    setShowScrollBottom(!near && tree.activePath.length > 0)
   }
 
   function updateDraft(next: string) {
@@ -414,6 +416,9 @@ export default function NeonView({
 
   async function handleRetryMessage(messageId: string, choice?: ModelChoice) {
     if (state.busy) return
+    if (tree.byId.get(messageId)?.role === 'user') {
+      isNearBottomRef.current = true
+    }
     setLocalError(null)
     try {
       await engine.retry(messageId, choice)
@@ -934,6 +939,13 @@ export default function NeonView({
                           siblings={siblings}
                           siblingIndex={siblings.indexOf(msg)}
                           isLast={idx === tree.activePath.length - 1}
+                          canRetryUser={
+                            msg.role === 'user' &&
+                            selected &&
+                            idx === tree.activePath.length - 1 &&
+                            tree.leafId === msg.id &&
+                            (tree.childrenByParent.get(msg.id)?.length ?? 0) === 0
+                          }
                           busy={state.busy}
                           highlighted={highlightedId === msg.id}
                           providers={providers}
@@ -957,7 +969,7 @@ export default function NeonView({
             </div>
 
             <div className="sn-composer-region">
-              {showScrollBottom && !narrowLayout && (
+              {showScrollBottom && tree.activePath.length > 0 && !narrowLayout && (
                 <button
                   type="button"
                   className="sn-scroll-bottom"
@@ -1018,7 +1030,7 @@ export default function NeonView({
                 <div className="sn-composer-foot">
                   <div className="sn-composer-meta">
                     <span className="sn-composer-hint">Enter 发送 · Shift+Enter 换行</span>
-                    {showScrollBottom && narrowLayout && (
+                    {showScrollBottom && tree.activePath.length > 0 && narrowLayout && (
                       <button
                         type="button"
                         className="sn-scroll-bottom-inline"

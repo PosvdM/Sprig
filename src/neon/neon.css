@@ -1366,8 +1366,13 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+  max-width: 100%;
   opacity: 0;
   transition: opacity 140ms ease;
+}
+
+.sn-msg-toolbar-user {
+  justify-content: flex-end;
 }
 
 .sn-msg:hover .sn-msg-toolbar,

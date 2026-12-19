@@ -2,7 +2,15 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Message } from '../contracts'
-import { formatCacheUsage, formatMessageTime, MessageTime, replyError } from './MessageActions'
+import {
+  formatCacheUsage,
+  formatMessageTime,
+  MessageTime,
+  replyError,
+  RetryQuestionButton,
+  UNANSWERED_QUESTION_HINT,
+  UnansweredQuestionHint,
+} from './MessageActions'
 
 describe('formatMessageTime', () => {
   it('formats sentAt as MM/DD HH:mm', () => {
@@ -209,5 +217,24 @@ describe('replyError', () => {
     expect(replyError({ mode: 'gemini', error: 'HTTP 502' })).toBe('HTTP 502')
     expect(replyError({ mode: 'chat', error: '请求失败' })).toBe('请求失败')
     expect(replyError({ mode: 'chat' })).toBe('回复生成失败，请重试。')
+  })
+})
+
+describe('unanswered trailing question controls', () => {
+  it('renders retry button with disabled state while busy', () => {
+    const idleHtml = renderToStaticMarkup(createElement(RetryQuestionButton, { busy: false, onRetry: () => {} }))
+    expect(idleHtml).toContain('sp-retry-question')
+    expect(idleHtml).toContain('重新回答')
+    expect(idleHtml).not.toContain('disabled=""')
+
+    const busyHtml = renderToStaticMarkup(createElement(RetryQuestionButton, { busy: true, onRetry: () => {} }))
+    expect(busyHtml).toContain('disabled=""')
+    expect(busyHtml).toContain('正在生成回复')
+  })
+
+  it('renders lightweight hint for unanswered trailing question', () => {
+    const html = renderToStaticMarkup(createElement(UnansweredQuestionHint))
+    expect(html).toContain('sp-unanswered-hint')
+    expect(html).toContain(UNANSWERED_QUESTION_HINT)
   })
 })
