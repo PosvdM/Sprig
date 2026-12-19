@@ -2,31 +2,15 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Check, ChevronLeft, ChevronRight, ThumbsUp, Trash2 } from 'lucide-react'
 import type { Engine, Message } from '../contracts'
 import { subtreeIds } from '../engine/messageTree'
+import { messageCacheUsage } from '../sync/schema'
 import './messages.css'
 
 const INTERNAL_GEMINI_ERROR = /文档|工具|read_document|write_document|写入正文|正文保存失败|模型最后的回复|超出轮次/
-
-export type CacheUsage = { promptTokens: number; cachedTokens: number }
-export type MessageWithCacheUsage = Message & { cacheUsage?: CacheUsage }
 
 export type FormattedCacheRate = {
   text: string
   title: string
   state: 'value' | 'none'
-}
-
-function isValidCacheUsage(usage: unknown): usage is CacheUsage {
-  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return false
-  const { promptTokens, cachedTokens } = usage as Record<string, unknown>
-  return (
-    typeof promptTokens === 'number' &&
-    typeof cachedTokens === 'number' &&
-    Number.isSafeInteger(promptTokens) &&
-    Number.isSafeInteger(cachedTokens) &&
-    promptTokens > 0 &&
-    cachedTokens >= 0 &&
-    cachedTokens <= promptTokens
-  )
 }
 
 function formatCachePercent(cachedTokens: number, promptTokens: number): string {
@@ -38,12 +22,15 @@ function formatCachePercent(cachedTokens: number, promptTokens: number): string 
   return tenths % 10 === 0 ? `${tenths / 10}%` : `${(tenths / 10).toFixed(1)}%`
 }
 
-export function formatCacheUsage(
-  message: Pick<Message, 'role' | 'status'> & { cacheUsage?: CacheUsage },
-): FormattedCacheRate | null {
+/**
+ * The cache hit rate shown beside an assistant reply's time, or null for a user message. Only a
+ * done reply with a valid `cacheUsage` gets a number; any other reply shows a dash.
+ */
+export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }): FormattedCacheRate | null {
   if (message.role !== 'assistant') return null
-  if (message.status === 'done' && isValidCacheUsage(message.cacheUsage)) {
-    const { cachedTokens, promptTokens } = message.cacheUsage
+  const usage = messageCacheUsage(message)
+  if (usage) {
+    const { cachedTokens, promptTokens } = usage
     return {
       text: `缓存 ${formatCachePercent(cachedTokens, promptTokens)}`,
       title: `缓存命中 ${cachedTokens.toLocaleString('en-US')} / ${promptTokens.toLocaleString('en-US')} tokens`,
@@ -79,7 +66,7 @@ export function formatMessageTime(message: Pick<Message, 'sentAt' | 'updated'>):
   }
 }
 
-export function MessageTime({ message }: { message: MessageWithCacheUsage }) {
+export function MessageTime({ message }: { message: Message }) {
   const formatted = formatMessageTime(message)
   const cache = formatCacheUsage(message)
   if (!formatted && !cache) return null

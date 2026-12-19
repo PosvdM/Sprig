@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Message } from '../contracts'
-import { formatCacheUsage, formatMessageTime, MessageTime, replyError, type MessageWithCacheUsage } from './MessageActions'
+import { formatCacheUsage, formatMessageTime, MessageTime, replyError } from './MessageActions'
 
 describe('formatMessageTime', () => {
   it('formats sentAt as MM/DD HH:mm', () => {
@@ -93,7 +93,7 @@ describe('formatCacheUsage', () => {
       const out = formatCacheUsage({
         role: 'assistant',
         status: 'done',
-        cacheUsage: cacheUsage as MessageWithCacheUsage['cacheUsage'],
+        cacheUsage,
       })
       expect(out?.text).toBe('缓存 —')
       expect(out?.state).toBe('none')

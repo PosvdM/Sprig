@@ -460,6 +460,71 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
   await maybeShot(page, `${shotPrefix}-narrow-390`)
 }
 
+const USAGE_LEAK = /cacheUsage|promptTokens|cachedTokens|缓存命中|缓存 /
+
+/** 在设置中添加回环服务商与助手，返回后设置弹窗已关闭。 */
+async function setupLoopback(page, baseUrl, { mode = 'chat', assistantName = '回环助手' } = {}) {
+  await page.locator('button[aria-label="设置"]').click()
+  const dialog = page.getByRole('dialog', { name: '设置' })
+  await dialog.waitFor({ state: 'visible' })
+  await dialog.getByRole('tab', { name: '模型服务' }).click()
+  await dialog.getByRole('button', { name: /添加服务商/ }).click()
+  await dialog.getByRole('group', { name: '名称' }).locator('input').fill('本地回环')
+  await dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(baseUrl)
+  await dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(KEY_A)
+  const modelField = dialog.getByRole('group', { name: '模型' })
+  await modelField.locator('input[placeholder*="手动填写模型名"]').fill('alpha-1')
+  await modelField.getByRole('button', { name: '添加' }).click()
+  await dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+  await dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
+
+  await dialog.getByRole('tab', { name: '助手' }).click()
+  await dialog.getByRole('button', { name: /添加助手/ }).click()
+  await dialog.getByRole('group', { name: '名称' }).locator('input').fill(assistantName)
+  await dialog.getByRole('radio', { name: mode === 'gemini' ? '涩涩模式' : '普通对话' }).click()
+  await dialog.getByRole('group', { name: '默认服务商' }).locator('select').selectOption({ label: '本地回环' })
+  await dialog.getByRole('group', { name: '默认模型' }).locator('input').fill('alpha-1')
+  await dialog.locator('footer.sp-actions button', { hasText: '保存并使用' }).click()
+  await dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
+  await dialog.locator('button[aria-label="关闭设置"]').click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+
+async function waitOpusIdle(page) {
+  await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
+  await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
+}
+
+async function sendOpus(page, text) {
+  await page.locator('form.op-compose textarea[aria-label="消息"]').fill(text)
+  await page.locator('button.op-send[aria-label="发送"]').click()
+  await waitOpusIdle(page)
+}
+
+/** 读取一条 Opus 助手消息的正文、缓存文字与 title。 */
+async function readCache(locator) {
+  const cache = locator.locator('.sp-message-cache')
+  return {
+    text: (await cache.innerText()).trim(),
+    title: (await cache.getAttribute('title')) ?? '',
+  }
+}
+
+/** 第一组并排对比卡片中每张卡片的正文与缓存显示，按正文排序以免依赖卡片顺序。 */
+async function compareCaches(page) {
+  return page
+    .locator('.sp-compare')
+    .first()
+    .locator('.sp-version')
+    .evaluateAll((cards) =>
+      cards.map((c) => ({
+        body: c.querySelector('.op-md')?.textContent?.trim() ?? '',
+        text: c.querySelector('.sp-message-cache')?.textContent?.trim() ?? '',
+        title: c.querySelector('.sp-message-cache')?.getAttribute('title') ?? '',
+      })),
+    )
+}
+
 describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2E', { concurrency: 1 }, () => {
   let vite
   let mockA
@@ -506,7 +571,7 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
     }
   })
 
-  it('3. 本地 mock 带 SSE usage 尾帧响应可被现有页面稳定消费，且手工编辑新版本显示「缓存 —」', async () => {
+  it('3. 普通对话：SSE usage 尾帧、非流式 JSON 备用字段、拒绝 stream_options 后兼容重发与手工编辑', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
@@ -514,53 +579,176 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1280, height: 860 })
       await page.goto(vite.url, { waitUntil: 'networkidle' })
+      await setupLoopback(page, mockA.baseUrl)
 
-      // 通过设置配置服务商与助手并发送带 usage 尾帧的流式请求
-      await page.locator('button[aria-label="设置"]').click()
-      const dialog = page.getByRole('dialog', { name: '设置' })
-      await dialog.waitFor({ state: 'visible' })
-      await dialog.getByRole('tab', { name: '模型服务' }).click()
-      await dialog.getByRole('button', { name: /添加服务商/ }).click()
-      await dialog.getByRole('group', { name: '名称' }).locator('input').fill('本地回环')
-      await dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(mockA.baseUrl)
-      await dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(KEY_A)
-      const modelField = dialog.getByRole('group', { name: '模型' })
-      await modelField.locator('input[placeholder*="手动填写模型名"]').fill('alpha-1')
-      await modelField.getByRole('button', { name: '添加' }).click()
-      await dialog.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
-      await dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
-
-      await dialog.getByRole('tab', { name: '助手' }).click()
-      await dialog.getByRole('button', { name: /添加助手/ }).click()
-      await dialog.getByRole('group', { name: '名称' }).locator('input').fill('回环助手')
-      await dialog.getByRole('group', { name: '默认服务商' }).locator('select').selectOption({ label: '本地回环' })
-      await dialog.getByRole('group', { name: '默认模型' }).locator('input').fill('alpha-1')
-      await dialog.locator('footer.sp-actions button', { hasText: '保存并使用' }).click()
-      await dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
-      await dialog.locator('button[aria-label="关闭设置"]').click()
-      await dialog.waitFor({ state: 'hidden' })
-
+      // 3a. SSE：只有请求带 stream_options.include_usage 时 mock 才发 usage 尾帧
       mockA.enqueueStreamText(['带 usage 尾帧的回环回复。'], 10, {
         usage: { promptTokens: 1000, cachedTokens: 800 },
+        requireIncludeUsage: true,
       })
-      await page.locator('form.op-compose textarea[aria-label="消息"]').fill('验证回环流式 usage 帧')
-      await page.locator('button.op-send[aria-label="发送"]').click()
-      await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
-      await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
+      await sendOpus(page, '验证回环流式 usage 帧')
+      const first = mockA.chatRequests().at(-1)
+      assert.equal(first.body.stream, true)
+      assert.deepEqual(first.body.stream_options, { include_usage: true }, '流式请求应带 stream_options.include_usage')
 
       const reply = page.locator('article.op-msg.is-assistant').last()
       assert.ok((await reply.innerText()).includes('带 usage 尾帧的回环回复。'))
-      const cacheText = (await reply.locator('.sp-message-cache').innerText()).trim()
-      // 引擎集成前为「缓存 —」，引擎集成后为「缓存 80%」
-      assert.match(cacheText, /^缓存 (—|80%)$/, `流式回复缓存显示应合法，实际：${cacheText}`)
+      assert.deepEqual(await readCache(reply), { text: '缓存 80%', title: '缓存命中 800 / 1,000 tokens' })
 
-      // 手工编辑该回复为新版本 -> 新版本无 cacheUsage，必然显示「缓存 —」
+      // 3b. 手工编辑为新版本：新回复没有缓存统计，原版本保持不变
       await reply.locator('button[aria-label="编辑"]').click()
       await reply.locator('.op-edit textarea').fill('手工编辑后的新版本回复')
       await reply.locator('.op-edit button', { hasText: '保存为新版本' }).click()
       await page.locator('.sp-compare .sp-version').nth(1).waitFor({ state: 'visible' })
-      const editedCache = (await page.locator('.sp-compare .sp-version').nth(1).locator('.sp-message-cache').innerText()).trim()
-      assert.equal(editedCache, '缓存 —', '手工编辑产生的新回复必须显示「缓存 —」')
+      const afterEdit = await compareCaches(page)
+      assert.deepEqual(
+        afterEdit.map(({ body, text }) => [body, text]).sort(),
+        [
+          ['带 usage 尾帧的回环回复。', '缓存 80%'],
+          ['手工编辑后的新版本回复', '缓存 —'],
+        ],
+        '手工编辑产生的新回复必须显示「缓存 —」，原回复保持 80%',
+      )
+      const edited = afterEdit.find((c) => c.body === '手工编辑后的新版本回复')
+      assert.equal(edited.title, '暂无可靠的缓存命中统计')
+
+      // 3c. 非流式 JSON 响应，只报告 prompt_cache_hit_tokens
+      mockA.enqueueJsonText('非流式 JSON 回复。', { usage: { prompt_tokens: 400, prompt_cache_hit_tokens: 100 } })
+      await sendOpus(page, '验证非流式 JSON 与备用命中字段')
+      const jsonReply = page.locator('article.op-msg.is-assistant').last()
+      assert.ok((await jsonReply.innerText()).includes('非流式 JSON 回复。'))
+      assert.deepEqual(await readCache(jsonReply), { text: '缓存 25%', title: '缓存命中 100 / 400 tokens' })
+
+      // 3d. 服务以 400 明确拒绝 stream_options：去掉该字段重发一次，回复正常显示且没有缓存统计
+      const countBeforeReject = mockA.chatRequests().length
+      const rejecting = { usage: { promptTokens: 900, cachedTokens: 900 }, requireIncludeUsage: true, rejectStreamOptions: true }
+      mockA.enqueueStreamText(['旧服务兼容重发后的回复。'], 10, rejecting)
+      mockA.enqueueStreamText(['旧服务兼容重发后的回复。'], 10, rejecting)
+      await sendOpus(page, '验证旧服务拒绝 stream_options')
+      const rejectRequests = mockA.chatRequests().slice(countBeforeReject)
+      assert.equal(rejectRequests.length, 2, '明确拒绝 stream_options 时只重发一次')
+      assert.deepEqual(rejectRequests[0].body.stream_options, { include_usage: true })
+      assert.equal('stream_options' in rejectRequests[1].body, false, '兼容重发的请求不得带 stream_options')
+      const { stream_options: _omitted, ...firstWithout } = rejectRequests[0].body
+      assert.deepEqual(rejectRequests[1].body, firstWithout, '兼容重发只去掉 stream_options')
+      const rejectReply = page.locator('article.op-msg.is-assistant').last()
+      assert.ok((await rejectReply.innerText()).includes('旧服务兼容重发后的回复。'))
+      assert.deepEqual(await readCache(rejectReply), { text: '缓存 —', title: '暂无可靠的缓存命中统计' })
+      assert.equal(await rejectReply.locator('.op-msg-err').count(), 0, '兼容重发成功后不得显示错误')
+
+      // 同一服务此后的请求直接省略该字段，不再先被拒绝
+      mockA.enqueueStreamText(['省略字段后的回复。'], 10)
+      await sendOpus(page, '再问一次')
+      assert.equal(mockA.chatRequests().length, countBeforeReject + 3)
+      assert.equal('stream_options' in mockA.chatRequests().at(-1).body, false)
+
+      // 缓存统计只是本地元数据，不得出现在任何发给模型的请求中
+      for (const r of mockA.chatRequests()) {
+        assert.ok(!USAGE_LEAK.test(JSON.stringify(r.body.messages)), `请求上下文不得包含缓存统计：${JSON.stringify(r.body.messages)}`)
+      }
+
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
+
+  it('4. 涩涩模式：三请求按 token 总数加权、缺一次 usage 显示「缓存 —」、重答独立记录、重载后保留', async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto(vite.url, { waitUntil: 'networkidle' })
+      await setupLoopback(page, mockA.baseUrl, { mode: 'gemini', assistantName: '回环涩涩助手' })
+
+      // 4a. 三次请求输入量 1000 / 2000 / 7000，命中 900 / 1000 / 100：
+      // 加权为 2000 / 10000 = 20%，三个百分比的平均值约为 47.1%
+      mockA.enqueueGeminiSuccess({
+        writeText: '加权统计的正文版本。',
+        readId: 'w_read_1',
+        writeId: 'w_write_1',
+        usages: [
+          { promptTokens: 1000, cachedTokens: 900 },
+          { promptTokens: 2000, cachedTokens: 1000 },
+          { promptTokens: 7000, cachedTokens: 100 },
+        ],
+        requireIncludeUsage: true,
+      })
+      await sendOpus(page, '写一段需要加权统计的正文')
+      const geminiRequests = mockA.chatRequests()
+      assert.equal(geminiRequests.length, 3, '涩涩模式一轮应发出 3 次请求')
+      for (const r of geminiRequests) assert.deepEqual(r.body.stream_options, { include_usage: true })
+      const weighted = page.locator('article.op-msg.is-assistant').last()
+      assert.ok((await weighted.innerText()).includes('加权统计的正文版本。'))
+      assert.deepEqual(await readCache(weighted), { text: '缓存 20%', title: '缓存命中 2,000 / 10,000 tokens' })
+
+      // 4b. 重答：第三次请求没有 usage，整条回复不推测
+      mockA.enqueueGeminiSuccess({
+        writeText: '缺少一次统计的正文版本。',
+        readId: 'm_read_1',
+        writeId: 'm_write_1',
+        usages: [{ promptTokens: 1500, cachedTokens: 1500 }, { promptTokens: 2500, cachedTokens: 0 }, null],
+        requireIncludeUsage: true,
+      })
+      await weighted.locator('button[aria-label="重试"]').click()
+      await waitOpusIdle(page)
+
+      // 4c. 再次重答：3001 / 8000 = 37.5125%，显示一位小数
+      mockA.enqueueGeminiSuccess({
+        writeText: '小数统计的正文版本。',
+        readId: 'd_read_1',
+        writeId: 'd_write_1',
+        usages: [
+          { promptTokens: 3000, cachedTokens: 1000 },
+          { promptTokens: 3000, cachedTokens: 2000 },
+          { promptTokens: 2000, cachedTokens: 1 },
+        ],
+        requireIncludeUsage: true,
+      })
+      await page.locator('.sp-compare .sp-version').first().locator('button[aria-label="重试"]').click()
+      await waitOpusIdle(page)
+      assert.equal(mockA.chatRequests().length, 9)
+
+      const expected = [
+        { body: '加权统计的正文版本。', text: '缓存 20%', title: '缓存命中 2,000 / 10,000 tokens' },
+        { body: '小数统计的正文版本。', text: '缓存 37.5%', title: '缓存命中 3,001 / 8,000 tokens' },
+        { body: '缺少一次统计的正文版本。', text: '缓存 —', title: '暂无可靠的缓存命中统计' },
+      ].sort((a, b) => a.body.localeCompare(b.body))
+      const byBody = (cards) => [...cards].sort((a, b) => a.body.localeCompare(b.body))
+      assert.deepEqual(byBody(await compareCaches(page)), expected, '三次独立生成的版本各自记录缓存统计')
+
+      // 切换上下文不改变各卡片的统计
+      const cards = page.locator('.sp-compare').first().locator('.sp-version')
+      for (let i = 0; i < 3; i++) {
+        const card = cards.nth(i)
+        if (await card.evaluate((el) => el.classList.contains('is-context'))) continue
+        await card.locator('button.sp-set-context', { hasText: '设为上下文' }).click()
+        await cards.nth(i).and(page.locator('.sp-version.is-context')).waitFor()
+        assert.deepEqual(byBody(await compareCaches(page)), expected, `把卡片 #${i + 1} 设为上下文后统计应保持不变`)
+      }
+
+      for (const r of mockA.chatRequests()) {
+        assert.ok(!USAGE_LEAK.test(JSON.stringify(r.body.messages)), '涩涩模式请求不得包含缓存统计')
+      }
+
+      // 4d. 重载页面后从本地存储恢复，统计与重载前一致
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.locator('.sp-compare .sp-version').nth(2).waitFor({ state: 'visible' })
+      assert.deepEqual(byBody(await compareCaches(page)), expected, '重载后缓存统计应保持不变')
+      const stored = await page.evaluate(() => {
+        const lib = JSON.parse(localStorage.getItem('sprig:library') || '{}')
+        return (lib.messages || [])
+          .filter((m) => m.role === 'assistant' && !m.deleted)
+          .map((m) => m.cacheUsage ?? null)
+          .sort((a, b) => (a?.promptTokens ?? 0) - (b?.promptTokens ?? 0))
+      })
+      assert.deepEqual(stored, [
+        null,
+        { promptTokens: 8000, cachedTokens: 3001 },
+        { promptTokens: 10000, cachedTokens: 2000 },
+      ])
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

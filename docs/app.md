@@ -45,7 +45,7 @@
 
 ## 话题分支与生成状态
 
-- `engine.forkTopic(messageId)` 复制当前路径并切换到同一助手下的新话题。选中回复时复制到该回复为止。选中提问时只复制此前的对话，把提问放入新话题的输入框，用户可修改后发送。草稿只在当前界面保留，未发送前不会写入聊天记录。新话题标题为「分支 · 」加原标题（原标题已有该前缀时不再叠加），并沿用原话题的 `modelOverride`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成或正在写入最终状态的回复时拒绝分支。
+- `engine.forkTopic(messageId)` 复制当前路径并切换到同一助手下的新话题。选中回复时复制到该回复为止。选中提问时只复制此前的对话，把提问放入新话题的输入框，用户可修改后发送。草稿只在当前界面保留，未发送前不会写入聊天记录。新话题标题为「分支 · 」加原标题（原标题已有该前缀时不再叠加），并沿用原话题的 `modelOverride`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`、`cacheUsage`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成或正在写入最终状态的回复时拒绝分支。
 - `Snapshot.generation`（`{ messageId, startedAt }`）在每次生成开始时记录助手回复的 ID 和 `Date.now()`，与 `busy` 同时设置和清除，供界面显示已等待的秒数。它只存在于内存快照，不入库、不同步。未发请求就记为错误的回复（如缺少模型或预设）不设置该字段。
 
 ## 消息编辑、删除与版本对比
@@ -55,6 +55,16 @@
 - **并排对比**：同一提问有多个回复时，`MessageGroup`（`src/shared/MessageActions.tsx`）把它们放在可横向滚动的对比卡片中，顶部的编号按钮和左右箭头用于定位。当前上下文的卡片显示「当前上下文」，其他卡片显示「设为上下文」。版本切换器放在操作栏最后。
 - **删除**：确认框用 `subtreeIds`（`src/engine/messageTree.ts`）计算该消息和全部后代的条数，确认后把这一集合传给 `engine.deleteMessage(id, expectedIds)`。引擎重新计算集合，不一致时不删除并提示重新确认；一致时为整棵子树写入墓碑，同级消息保留。选中分支在被删子树内时，移到剩余同级中已完成且最近更新的一条的最新后续，没有同级时移到父消息。话题正在生成回复时拒绝删除。同步合并后，`repairLeaves` 把指向已删除或已迁走消息的 `leafId` 按同样的规则重新指向话题内的消息。
 - **发送时间**：`Message.sentAt` 记录提问发送、回复开始生成或回复新版本保存的时间，流式输出和同步不改变它；没有该字段的旧记录用 `updated`。界面按这个时间排列同级版本。鼠标悬停在任一消息上时，整段对话的所有消息以 `MM/DD HH:mm` 显示时间，提问的时间在气泡上方，回复的时间在模型名旁；时间元素始终占位，显示时不改变布局。同步文档中 `sentAt` 必须是 `Date` 可表示的毫秒数（`isSentAt`），否则丢弃该字段。
+
+## 提示缓存命中率
+
+`Message.cacheUsage`（`{ promptTokens, cachedTokens }`，定义在 `src/contracts.ts`）记录一条回复所有请求的输入 token 总数和其中命中提示缓存的 token 总数。普通对话每条回复发 1 次请求，涩涩模式发 3 次，命中率为两个总数相除，不对各次请求的百分比取平均。
+
+- **数据来源**：只取服务商实际报告的 `usage`（`reportedUsage`，`src/engine/net.ts`）。输入数取 `prompt_tokens`，命中数取 `prompt_tokens_details.cached_tokens`，没有该字段时取 `prompt_cache_hit_tokens`。流式响应读最后一个带 `usage` 的分片（通常是 `choices` 为空的尾帧），非流式 JSON 读响应体的 `usage`，每次请求只计一次。缺少的数不按 0 计算。
+- **记录条件**：引擎把每次请求的数累加到 `Turn.usage`。任一次请求没有报告完整可用的 `usage` 时，整条回复不记录；回复状态为 `done` 时才写入 `cacheUsage`。字段要求 `promptTokens` 为正的安全整数、`cachedTokens` 为 0 到 `promptTokens` 的安全整数（`isCacheUsage`，`src/sync/schema.ts`），累加后超出安全整数时同样不记录。
+- **`stream_options`**：每次请求都带 `stream_options: { include_usage: true }`，让流式响应返回 `usage` 尾帧。服务以 400 或 422 回复、且错误内容明确说明不接受该字段时（`rejectsUsageOption`，只读前 16 KB），这时还没有开始生成，引擎去掉该字段重发一次。同一服务商、地址和模型此后的请求不再带该字段，直到应用重启。其他错误、已开始生成后的失败和读取错误时被停止的请求都不重发。
+- **与上下文的关系**：`cacheUsage` 只是本地保存和同步的消息元数据，不进入发给模型的上下文和工具记录。编辑回复生成的新版本不是请求生成的，不带该字段；每次重答独立记录；`forkTopic` 复制的消息原样保留。
+- **显示**：`MessageTime`（`src/shared/MessageActions.tsx`）在回复的时间旁显示「缓存 80%」，非整数保留一位小数。只有真实的零和全部命中显示 `0%`、`100%`，接近两端的值显示 `<0.1%`、`>99.9%`。悬停提示给出命中数和输入总数，如「缓存命中 800 / 1,000 tokens」。没有可靠数字的回复（旧回复、编辑的新版本、生成中、失败或停止）显示「缓存 —」。提问只显示时间。命中率与时间一起隐藏和显现，始终占位，不改变布局。
 
 ## 界面偏好
 
@@ -95,7 +105,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 
 同步模块（`src/sync/merge.ts` 的 `mergeLibraries`）与引擎（`src/engine/library.ts` 的 `mergeLibrary`）共用 `src/sync/recovery.ts` 的 `mergeRowMaps`，按行 ID 合并 `Library` 的五张表（`providers`、`assistants`、`presets`、`topics`、`messages`）：
 
-- **单行胜出规则**：`pickRowWinner` 优先选择 `updated` 较大的版本；时间相同时墓碑优先，其次非 `pending` 消息优先，再其次比较去掉 `legacyDroppedFields`（话题的 `modelOverride`、消息的 `providerId`、预设的 `documentPrefix`）后的规范 JSON，较大者优先；仍相同时保留带有这些字段的版本，最后比较完整规范 JSON。每一步都只按单行自身的值比较，结果与参数顺序无关且满足传递性。上传前 `prepareUploadLibrary` 会剔除本地 `pending` 消息并临时将指向 `pending` 消息的话题 `leafId` 回退到已落定祖先；合并后 `restoreLocalActiveState` 在话题未被更新的远端删除覆盖的前提下恢复本地 `pending` 状态。
+- **单行胜出规则**：`pickRowWinner` 优先选择 `updated` 较大的版本；时间相同时墓碑优先，其次非 `pending` 消息优先，再其次比较去掉 `legacyDroppedFields`（话题的 `modelOverride`，消息的 `providerId`、`sentAt`、`cacheUsage`，预设的 `documentPrefix`）后的规范 JSON，较大者优先；仍相同时保留带有这些字段的版本，最后比较完整规范 JSON。每一步都只按单行自身的值比较，结果与参数顺序无关且满足传递性。上传前 `prepareUploadLibrary` 会剔除本地 `pending` 消息并临时将指向 `pending` 消息的话题 `leafId` 回退到已落定祖先；合并后 `restoreLocalActiveState` 在话题未被更新的远端删除覆盖的前提下恢复本地 `pending` 状态。
 - **`Row.base` 与配置删除冲突副本**：删除服务商、助手、预设或话题时，墓碑在 `base` 字段记录删除设备当时看到的版本 `updated`（同步文档仅保留墓碑上 `0 <= base <= updated` 的值）。合并服务商、助手或预设时，若删除方胜出但另一方有未被删除涵盖的修改（内容不同，且墓碑缺少 `base` 或修改版 `updated > tomb.base`），生成派生 ID（追加 `~r`，已有被删副本且未涵盖时继续追加，最多 16 层）并带「（冲突）」后缀的副本。副本使用新 ID，不会自动带走原服务商的 API Key，也不会改写其他行的引用。
 - **话题删除、离线续写与恢复叶节点**：
   - 删除话题会为删除设备可见的全部消息写入墓碑。合并时，已删除话题下仍存活的非 `pending` 消息迁入恢复话题（ID 为 `<topicId>~r`，已删除则顺延），标题加「（已恢复）」；仅当父消息同属该次恢复且在任一输入中确实位于原话题时才保留 `parentId`，已删除的祖先不重新接回。
@@ -107,6 +117,7 @@ URL 参数 `?ui=opus` 或 `?ui=neon` 只覆盖当前页面的界面，不写入�
 - **合并局限**：
   - 两台设备离线同时修改同一条服务商、助手、预设或话题元数据（包括 `modelOverride`）时，不做字段级合并，按 `pickRowWinner` 保留较新的一份。
   - 不认识 `Message.sentAt` 的旧版本同步时会去掉该字段且不改变 `updated`，合并时保留带该字段的原行；旧版本设备修改过的消息会失去发送时间，回退为 `updated`。
+  - `Message.cacheUsage` 不合法或出现在提问、未完成的回复上时，同步模块和本机读取只丢弃该字段，保留消息。不认识该字段的旧版本同步时会去掉它且不改变 `updated`，合并时保留带该字段的原行；旧版本设备修改过的回复会失去缓存统计，显示「缓存 —」。
   - `Topic.modelOverride` 和 `Message.providerId` 由同步模块校验：覆盖值必须是只含字符串 `providerId`、`model` 的对象（多余字段丢弃），`providerId` 必须是字符串，远端文档中有格式错误时整次同步停止。本机宽松读取时，如仅模型覆盖损坏，保留话题和消息，以空的服务商和模型标记覆盖失效，用户重新选模或恢复默认后才能发送。不认识这两个字段的旧版本在同步时会去掉它们且不改变 `updated`；这样的行与原行只差这两个字段，合并时保留原行。本机清除话题模型时总会写入更大的 `updated`，不会被旧值撤回。旧版本设备对同一行做了新的修改（如重命名话题、切换分支，或合并恢复时迁移消息）后，新版本更新且不含这两个字段，话题会回到跟随助手默认模型。
   - `Preset.documentPrefix` 必须是字符串，否则整行无效；没有该字段的旧预设照常读取，视为空。旧版本去掉该字段的同时间版本按上述规则不会覆盖原预设，旧版本设备对预设做了更新的修改后，前置提示词会丢失。
   - 已经在旧版本中被拆散、且双方输入都不再保留父消息原话题归属证据的旧记录，不会自动重新拼接。
@@ -168,7 +179,8 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 - `src/engine/guards.test.ts`、`src/engine/engine.test.ts`、`src/engine/fixes.test.ts`：异常库启动保护、服务地址校验、预设缺失与引擎核心流程
 - `src/engine/models.test.ts`：话题模型与带模型重答的实际请求、涩涩模式文档前置提示词与助手设定、话题分支、生成状态，以及相关字段的重启和同步
 - `src/engine/conversation.test.ts`：编辑、删除、重答时的选中分支、发送时间、正文流式预览，以及文档前缀在多轮请求中的位置
-- `src/shared/messageActions.test.ts`、`src/shared/pending.test.ts`：发送时间格式、错误文案和等待状态
+- `src/engine/cacheUsage.test.ts`：`usage` 的读取和累加、`stream_options` 被拒绝后的重发条件、重答编辑分支时的缓存统计，以及该字段的重启、同步和旧数据读取
+- `src/shared/messageActions.test.ts`、`src/shared/pending.test.ts`：发送时间和缓存命中率的格式、错误文案和等待状态
 
 ```sh
 npx vitest run src/app
