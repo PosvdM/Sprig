@@ -342,6 +342,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       cur = next.id
     }
   }
+  /** Of `kids` below `parentId`: the recorded one, else finished ones first, then the most recently updated. */
+  const bestChild = (t: Topic, parentId: string | null, kids: readonly Message[]) => {
+    const sorted = [...kids].sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || b.updated - a.updated)
+    return (parentId !== null && recordedChild(t, parentId, sorted)) || sorted[0]
+  }
   /**
    * The selection after a branch below `parentId` became unusable: the latest continuation of the
    * best remaining child (the recorded one, else finished replies first, then the most recently
@@ -349,10 +354,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
    * messages whose parent is deleted, missing or in another topic, as the views show them.
    */
   const fallbackLeaf = (t: Topic, ix: TopicIndex, parentId: string | null): string | null => {
-    const kids = (parentId === null ? [...ix.byId.values()].filter((m) => !m.parentId || !ix.byId.has(m.parentId)) : [...childrenOf(ix, parentId)]).sort(
-      (a, b) => Number(b.status === 'done') - Number(a.status === 'done') || b.updated - a.updated,
-    )
-    const best = (parentId !== null && recordedChild(t, parentId, kids)) || kids[0]
+    const kids = parentId === null ? [...ix.byId.values()].filter((m) => !m.parentId || !ix.byId.has(m.parentId)) : childrenOf(ix, parentId)
+    const best = bestChild(t, parentId, kids)
     return best ? deepest(t, ix, best.id) : parentId
   }
   /** The child that continues the selection below `parentId`: the one on the selected path, else as in `deepest`. */
@@ -389,16 +392,44 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     return a.leafId === b.leafId && x.length === Object.keys(y).length && x.every(([k, v]) => Object.prototype.hasOwnProperty.call(y, k) && y[k] === v)
   }
   /**
+   * The selection for a topic whose selected question has live replies, or undefined. A merge can
+   * leave it there: one device deletes the only reply and selects the question, another adds a reply
+   * to it, and the newer topic row wins. A question stays selected only while it has no reply, so
+   * the selection moves to the best reply as in `bestChild` and its continuation. A question with a
+   * reply still being generated is left alone.
+   */
+  const answeredLeaf = (t: Topic): { ix: TopicIndex; leafId: string } | undefined => {
+    const ix = indexTopic(t.id)
+    const leaf = t.leafId ? ix.byId.get(t.leafId) : undefined
+    if (leaf?.role !== 'user') return undefined
+    const kids = childrenOf(ix, leaf.id)
+    if (kids.some((m) => m.status === 'pending' || m.id === finalizing)) return undefined
+    const best = bestChild(t, leaf.id, kids.filter((m) => m.role === 'assistant'))
+    return best ? { ix, leafId: deepest(t, ix, best.id) } : undefined
+  }
+  /**
    * Points the selection of each live topic at a live message of the topic again. A merge can leave
    * it on a message another device deleted or moved, or empty while the topic has messages. The
    * selection moves to the nearest live ancestor in the topic, found through the stored rows
-   * including tombstones, and then as in `fallbackLeaf`. Returns whether a topic changed.
+   * including tombstones, and then as in `fallbackLeaf`. A selected question with live replies is
+   * handled as in `answeredLeaf`. Returns whether a topic changed.
    */
   const repairLeaves = (): boolean => {
     const rows = new Map(lib.messages.map((m) => [m.id, m]))
+    // Only a question that some live message names as its parent is indexed for `answeredLeaf`.
+    const parents = new Set(live(lib.messages).map((m) => m.parentId))
     let changed = false
     for (const t of live(lib.topics)) {
-      if (t.leafId === null ? !hasMessages(t.id) : messageIn(t.id, t.leafId)) continue
+      const leaf = t.leafId === null ? undefined : messageIn(t.id, t.leafId)
+      if (leaf) {
+        if (leaf.role !== 'user' || !parents.has(leaf.id)) continue
+        const answered = answeredLeaf(t)
+        if (!answered || answered.leafId === t.leafId) continue
+        upsert('topics', { ...select(t, answered.ix, answered.leafId), updated: now() })
+        changed = true
+        continue
+      }
+      if (t.leafId === null && !hasMessages(t.id)) continue
       let anchor: string | null = null
       const seen = new Set<string>()
       let cur = t.leafId ? rows.get(t.leafId) : undefined

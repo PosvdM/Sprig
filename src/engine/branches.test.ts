@@ -1,6 +1,8 @@
 // Branch selection records (Topic.branchChoices) and answering or replacing a question without a reply.
 import { describe, expect, it } from 'vitest'
-import type { Library, Message, Platform, Topic } from '../contracts'
+import type { Dav, Library, Message, Platform, Topic } from '../contracts'
+import { pickLibrary } from '../app/library'
+import { syncDav } from '../sync'
 import { mergeLibraries } from '../sync/merge'
 import { parseRemoteLibraryDocument, serializeLibraryDocument } from '../sync/schema'
 import { pickRowWinner } from '../sync/recovery'
@@ -458,5 +460,190 @@ describe('a question without a reply', () => {
     await ctx.engine.send('Q2')
     expect(path(ctx)).toEqual(['Q1', '', 'Q2', 'A2'])
     expect(wire(ctx.calls[1])).toEqual(['Q2'])
+  })
+})
+
+describe('an answered question left selected by a merge', () => {
+  const dav: Dav = { url: 'https://dav.example.com/sprig/', username: 'u', password: 'p' }
+  /** An in-memory WebDAV folder shared by the devices; `puts` counts uploads. */
+  function davFolder() {
+    const files = new Map<string, { body: string; etag: string }>()
+    let version = 0
+    const folder = {
+      puts: 0,
+      fetch: (async (input: any, init: RequestInit = {}) => {
+        const file = files.get(String(input))
+        const headers = (init.headers ?? {}) as Record<string, string>
+        if (init.method === 'GET') return file ? new Response(file.body, { status: 200, headers: { ETag: file.etag } }) : new Response(null, { status: 404 })
+        if (init.method !== 'PUT') return new Response(null, { status: 405 })
+        if (headers['If-None-Match'] === '*' ? file : headers['If-Match'] !== file?.etag) return new Response(null, { status: 412 })
+        const etag = `"${++version}"`
+        files.set(String(input), { body: String(init.body), etag })
+        folder.puts++
+        return new Response(null, { status: 201, headers: { ETag: etag } })
+      }) as typeof fetch,
+    }
+    return folder
+  }
+  type Folder = ReturnType<typeof davFolder>
+  /** One sync of a device as the app runs it: syncDav, then applyLibrary with the result. */
+  const syncOn = async (ctx: Ctx, folder: Folder) => {
+    const merged = await syncDav({ ...ctx.platform, fetch: folder.fetch }, dav, pickLibrary(snap(ctx)))
+    await ctx.engine.applyLibrary(pickLibrary(merged))
+  }
+  const later = () => new Promise((r) => setTimeout(r, 5))
+
+  /**
+   * Devices A and B share Q1→A1. B, offline, answers Q1 again (B1); A then deletes A1, its only
+   * answer there, so A's topic row is newer and selects Q1. A syncs, then B.
+   */
+  async function diverged() {
+    const folder = davFolder()
+    const b = await setup()
+    await say(b, 'Q1', 'A1')
+    await syncOn(b, folder)
+    const ma = mock(new Map(b.store), new Map(b.secrets))
+    const a = { ...ma, engine: await createEngine(ma.platform) }
+    b.replies.push(() => text('B1'))
+    await b.engine.retry(byText(b, 'A1').id)
+    await later()
+    deleteOne(a, byText(a, 'A1').id)
+    expect(path(a)).toEqual(['Q1'])
+    expect(topic(a).updated).toBeGreaterThan(topic(b).updated)
+    await syncOn(a, folder)
+    await syncOn(b, folder)
+    return { folder, a, b }
+  }
+
+  it('selects the reply that is still live on both devices, and the next turn carries it', async () => {
+    const { folder, a, b } = await diverged()
+    expect(path(b)).toEqual(['Q1', 'B1'])
+    await syncOn(a, folder)
+    expect(path(a)).toEqual(['Q1', 'B1'])
+    // The devices settle on one row and then stop uploading.
+    for (let i = 0; i < 2; i++) {
+      await syncOn(b, folder)
+      await syncOn(a, folder)
+    }
+    const puts = folder.puts
+    const settled = topic(a)
+    await syncOn(b, folder)
+    await syncOn(a, folder)
+    expect(folder.puts).toBe(puts)
+    expect(topic(a)).toEqual(settled)
+    expect(topic(b)).toEqual(settled)
+    // The selection survives a restart, and the next question follows B1 in the request.
+    const restarted = { ...b, engine: await createEngine(b.platform) }
+    expect(topic(restarted)).toEqual(settled)
+    restarted.replies.push(() => text('A2'))
+    await restarted.engine.send('Q2')
+    expect(wire(restarted.calls.at(-1)!)).toEqual(['Q1', 'B1', 'Q2'])
+    expect(path(restarted)).toEqual(['Q1', 'B1', 'Q2', 'A2'])
+  })
+
+  it('is repaired when a stored library selects such a question at startup', async () => {
+    const ctx = await setup()
+    await say(ctx, 'Q1', 'A1')
+    ctx.replies.push(() => text('B1'))
+    await ctx.engine.retry(byText(ctx, 'A1').id)
+    const a1 = byText(ctx, 'A1').id
+    const q1 = byText(ctx, 'Q1').id
+    const stored = JSON.parse(ctx.store.get('library')!) as Library
+    stored.messages = stored.messages.map((m) => (m.id === a1 ? { ...m, deleted: true, updated: m.updated + 1 } : m))
+    stored.topics = stored.topics.map(({ branchChoices: _gone, ...t }) => (t.id === snap(ctx).topicId ? { ...t, leafId: q1 } : t))
+    const m = mock(new Map([...ctx.store, ['library', JSON.stringify(stored)]]), ctx.secrets)
+    const loaded = { ...ctx, ...m, engine: await createEngine(m.platform) }
+    expect(path(loaded)).toEqual(['Q1', 'B1'])
+    // As with the other startup repairs, the row is stored with the next write.
+    const again = { ...loaded, engine: await createEngine(m.platform) }
+    expect(path(again)).toEqual(['Q1', 'B1'])
+    again.replies.push(() => text('A2'))
+    await again.engine.send('Q2')
+    expect(wire(again.calls.at(-1)!)).toEqual(['Q1', 'B1', 'Q2'])
+    const stored2 = topic(again)
+    expect(topic({ ...again, engine: await createEngine(m.platform) })).toEqual(stored2)
+  })
+
+  const row = (id: string, parentId: string | null, updated: number, role: Message['role'] = 'assistant', extra: Partial<Message> = {}): Message => ({
+    id,
+    updated,
+    topicId: 'main',
+    parentId,
+    role,
+    text: id,
+    status: 'done',
+    mode: 'chat',
+    ...extra,
+  })
+  const load = async (main: Topic, messages: Message[], topics: Topic[] = []) => {
+    const lib: Library = { providers: [], assistants: [], presets: [], topics: [main, ...topics], messages }
+    const m = mock(new Map([['library', JSON.stringify(lib)], ['ui', JSON.stringify({ assistantId: 'assistant-default', topicId: 'main' })]]))
+    const engine = await createEngine(m.platform)
+    return { lib, engine, main: () => engine.getSnapshot().topics.find((t) => t.id === 'main')! }
+  }
+  const mainTopic = (leafId: string | null, branchChoices?: Record<string, string>): Topic => ({
+    id: 'main',
+    updated: 100,
+    assistantId: 'assistant-default',
+    title: 'main',
+    leafId,
+    ...(branchChoices ? { branchChoices } : {}),
+  })
+
+  it('follows the recorded reply, else the newest finished one, and then its continuation', async () => {
+    const replies = [row('q1', null, 1, 'user'), row('a1', 'q1', 2, 'assistant', { deleted: true }), row('c1', 'q1', 3), row('b1', 'q1', 5), row('e1', 'q1', 9, 'assistant', { status: 'error' })]
+    const follow = [row('q2', 'c1', 4, 'user'), row('a2', 'q2', 6)]
+    expect((await load(mainTopic('q1', { q1: 'c1' }), [...replies, ...follow])).main()).toMatchObject({ leafId: 'a2', branchChoices: { q1: 'c1' } })
+    expect((await load(mainTopic('q1'), [...replies, ...follow])).main()).toMatchObject({ leafId: 'b1', branchChoices: { q1: 'b1' } })
+    expect((await load(mainTopic('q1', { q1: 'missing' }), replies)).main().leafId).toBe('b1')
+    // A failed reply is selected when it is the only one.
+    expect((await load(mainTopic('q1'), [row('q1', null, 1, 'user'), row('e1', 'q1', 9, 'assistant', { status: 'error' })])).main().leafId).toBe('e1')
+  })
+
+  it('leaves other selections alone, at startup and after a merge', async () => {
+    const other: Topic = { ...mainTopic('x1'), id: 'other', title: 'other' }
+    const cases: [string, Topic, Message[], Topic[]?][] = [
+      ['a question without a live reply', mainTopic('q1'), [row('q1', null, 1, 'user'), row('a1', 'q1', 2, 'assistant', { deleted: true })]],
+      ['a reply in another topic', mainTopic('q1'), [row('q1', null, 1, 'user'), { ...row('x1', 'q1', 2), topicId: 'other' }], [other]],
+      ['a question followed by a question only', mainTopic('q1'), [row('q1', null, 1, 'user'), row('q2', 'q1', 2, 'user')]],
+      ['a loop through the reply', mainTopic('q1'), [row('q1', 'b1', 1, 'user'), row('b1', 'q1', 2)]],
+      ['an empty topic', mainTopic(null), []],
+      ['a selected reply', mainTopic('a1'), [row('q1', null, 1, 'user'), row('a1', 'q1', 2), row('b1', 'q1', 3)]],
+    ]
+    for (const [name, main, messages, topics] of cases) {
+      const loaded = await load(main, messages, topics)
+      expect(loaded.main(), name).toEqual(main)
+      await loaded.engine.applyLibrary(loaded.lib)
+      expect(loaded.main(), name).toEqual(main)
+    }
+  })
+
+  it('leaves a question whose reply is not finished', async () => {
+    // A merge is refused while this device generates the reply.
+    const ctx = await setup()
+    await say(ctx, 'Q1', 'A1')
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    ctx.replies.push(async () => {
+      await gate
+      return text('A2')
+    })
+    const running = ctx.engine.send('Q2')
+    await settle()
+    const q2 = byText(ctx, 'Q2').id
+    const incoming = pickLibrary(structuredClone(snap(ctx)))
+    incoming.topics = incoming.topics.map((t) => (t.id === snap(ctx).topicId ? { ...t, leafId: q2, updated: Date.now() + 10_000 } : t))
+    await expect(ctx.engine.applyLibrary(incoming)).rejects.toThrow('正在生成回复')
+    expect(topic(ctx).leafId).not.toBe(q2)
+    release()
+    await running
+    expect(path(ctx)).toEqual(['Q1', 'A1', 'Q2', 'A2'])
+    // A pending reply among the merged rows is not selected in place of its question.
+    const loaded = await load(mainTopic('q1'), [row('q1', null, 1, 'user')])
+    const pending = structuredClone(loaded.lib)
+    pending.messages.push(row('p1', 'q1', Date.now() + 10_000, 'assistant', { status: 'pending' }))
+    await loaded.engine.applyLibrary(pending)
+    expect(loaded.engine.getSnapshot().messages.find((m) => m.id === 'p1')?.status).toBe('pending')
+    expect(loaded.main()).toEqual(mainTopic('q1'))
   })
 })
