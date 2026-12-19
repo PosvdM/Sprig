@@ -13,6 +13,7 @@
 | `tests/e2e/chat-ux.test.mjs` | 在两套界面中检查话题选模、单次重答、分支操作、助手编辑、等待状态与横竖屏布局。 |
 | `tests/e2e/chat-views.test.mjs` | 在两套界面中检查悬停显示发送时间、编辑回复、并排对比与「设为上下文」、删除确认，以及涩涩模式的正文流式显示。 |
 | `tests/e2e/cache-views.test.mjs` | 在两套界面中检查回复时间旁的缓存命中率（数值、边界、「缓存 —」）、与时间一起悬停显现、并排卡片各自显示和 390px 窄屏不溢出；经本地模拟服务检查 SSE 尾帧、非流式 JSON 与 `prompt_cache_hit_tokens`、`stream_options` 被拒后的兼容重发、涩涩模式三次请求按 token 总数加权、缺一次 `usage` 时显示「缓存 —」、重答独立记录与重载后保留。 |
+| `tests/e2e/compare-toolbar.test.mjs` | 在两套界面中检查对比区顶部的「上下文 ‹ 1/3 ›」：位于顶部右端并在横滑时可见、编号只定位不改上下文、箭头和版本列表切换上下文、方向键浏览卡片、出错版本可查看、生成中禁用切换；以及卡片内和单条回复不显示切换器、提问切换器仍在操作栏末尾、390px 窄屏的顶栏、超长模型名、操作栏和回到底部按钮。 |
 | `tests/e2e/document-prefix.test.mjs` | 检查前置提示词的保存、重载、复制和恢复默认，以及涩涩模式三轮 9 次请求中前置提示词的位置和消息前缀。 |
 | `tests/e2e/mock-openai.mjs` | 本地回环 OpenAI 兼容服务（`GET /v1/models`、流式 SSE 与非流式 JSON `POST /v1/chat/completions`、可选的 `usage` 尾帧和拒绝 `stream_options` 的 400 响应、请求记录与中止检测） |
 | `tests/e2e/vite-server.mjs` | 在回环地址 `127.0.0.1` 启动与关闭项目 Vite 开发服务器（默认端口 `1532`，支持传入临时端口或 `SPRIG_E2E_PORT`） |
@@ -54,7 +55,7 @@ node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2
 | 变量名 | 说明 | 默认值 |
 | --- | --- | --- |
 | `SPRIG_E2E_BROWSER` | 指定 Chromium/Chrome 可执行文件路径（优先级最高） | 未设置时依次检查 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`、`CHROME_PATH`、`playwright-core` 默认路径、Playwright 本地缓存目录与系统浏览器 |
-| `SPRIG_SHOT_DIR` | `chat-ux.test.mjs`、`chat-views.test.mjs` 和 `cache-views.test.mjs` 保存验收截图的目录，建议使用被忽略的 `artifacts/` 下的目录 | 未设置时不截图 |
+| `SPRIG_SHOT_DIR` | `chat-ux.test.mjs`、`chat-views.test.mjs`、`cache-views.test.mjs` 和 `compare-toolbar.test.mjs` 保存验收截图的目录，建议使用被忽略的 `artifacts/` 下的目录 | 未设置时不截图 |
 | `SPRIG_E2E_PORT` | 使用 `startViteServer()` 默认参数时的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
 
 ## 覆盖范围
