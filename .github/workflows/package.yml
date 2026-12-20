@@ -198,13 +198,20 @@ jobs:
           unset KEYSTORE_BASE64
           aligned="$key_dir/aligned.apk"
           signed="$RUNNER_TEMP/signed.apk"
-          # -P 16 把未压缩的 .so 按 16 KB 对齐。minSdk 24 时 apksigner 不写 v1 签名文件，
-          # 签名块插在条目区和中央目录之间，--alignment-preserved 保留条目位置。
+          # -P 16 把未压缩的 .so 按 16 KB 对齐。minSdk 24 起系统不读 v1，显式只生成 v2 和 v3；
+          # apksigner 的默认值仍会写入 v1 签名文件。签名块插在条目区和中央目录之间，
+          # --alignment-preserved 保留条目位置。
           "$build_tools/zipalign" -f -P 16 4 "$source" "$aligned"
           "$build_tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
             --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --ks-key-alias "$SPRIG_ANDROID_KEY_ALIAS" \
-            --alignment-preserved --v4-signing-enabled false --out "$signed" "$aligned"
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
+            --alignment-preserved --out "$signed" "$aligned"
           "$build_tools/zipalign" -c -P 16 4 "$signed"
+          signed_entries=$(unzip -Z1 "$signed")
+          if grep -Eq '^META-INF/[^/]+\.(RSA|DSA|EC|SF)$' <<< "$signed_entries"; then
+            echo "::error::Signed APK contains v1 signature files"
+            exit 1
+          fi
           report=$("$build_tools/apksigner" verify --verbose --print-certs "$signed")
           echo "$report"
           grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true' <<< "$report" || { echo "::error::APK is not signed with the v2 scheme"; exit 1; }
