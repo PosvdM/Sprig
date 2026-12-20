@@ -1186,15 +1186,21 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       try {
         const { res, baseUrl } = await request(providerId, '/models', { method: 'GET' })
         const body = await res.json().catch(() => null)
-        const list = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : []
-        const models = [...new Set<string>(list.map((x: any) => (typeof x === 'string' ? x : x?.id)).filter((x: unknown) => typeof x === 'string'))].sort()
+        const list = Array.isArray(body?.data) ? body.data : body
+        if (!Array.isArray(list)) throw new SafeError('获取模型列表失败，服务商返回的格式不正确')
+        const ids = list.map(item => typeof item === 'string' ? item : item?.id)
+        const models = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()))].sort()
+        if (list.length && !models.length) throw new SafeError('获取模型列表失败，未找到有效的模型 ID')
         // The provider may have been edited or deleted while the request was running.
         const current = find('providers', providerId)
         if (!current) throw new SafeError('模型服务不存在')
         if (current.baseUrl !== baseUrl) throw new SafeError('服务地址已变更，请重新获取模型列表')
-        const { reasoningLevels: _previous, ...row } = current
-        const reasoningLevels = modelLevels(list, models)
+        const { reasoningLevels: previous, ...row } = current
+        // 只刷新本次返回的模型。列表可能分页，未返回的模型仍保留已知限制。
+        const refreshed = new Set(models)
+        const retained = Object.entries(previous ?? {}).filter(([id]) => !refreshed.has(id))
         const merged = [...new Set([...current.models, ...models])]
+        const reasoningLevels = cleanLevels({ ...Object.fromEntries(retained), ...modelLevels(list, models) }, merged)
         upsert('providers', { ...row, models: merged, ...(reasoningLevels ? { reasoningLevels } : {}), updated: now() })
         emit()
         await persist()

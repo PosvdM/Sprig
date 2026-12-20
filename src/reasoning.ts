@@ -65,5 +65,5 @@ export function resolveReasoning(assistant: Assistant, topic: Topic, provider: P
   const stored = topic.reasoningOverrides?.find(matches)?.effort
   const override = stored === 'default' || (stored && options.levels.includes(stored)) ? stored : undefined
   const effort = override === 'default' ? undefined : override ?? inherited
-  return { ...options, inherited, override, effort }
+  return { ...options, inherited, stored, override, effort }
 }

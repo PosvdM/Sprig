@@ -152,6 +152,76 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
     await mockB?.close()
   })
 
+  it('思考等级 · 拉取模型时改名、清除失效选择和保存助手', async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    const model = 'alpha-1'
+    try {
+      const page = await context.newPage()
+      page.setDefaultTimeout(8000)
+      const guards = attachPageGuards(page)
+      await page.goto(vite.url, { waitUntil: 'networkidle' })
+      const dialog = await openSettingsDialog(page)
+      const save = dialog.locator('footer.sp-actions button.is-primary')
+      const name = dialog.getByRole('group', { name: '名称' }).locator('input')
+      const close = () => dialog.getByRole('button', { name: '关闭设置' }).click()
+      await addProvider(dialog, { name: '云芽', baseUrl: mockA.baseUrl, apiKey: KEY_A, models: [model] })
+      await addAssistant(dialog, { name: '旅行助手', providerName: '云芽', model })
+      const effort = dialog.getByRole('combobox', { name: '默认思考等级' })
+      await effort.selectOption('low')
+      await save.click()
+      await close()
+      const trigger = page.getByRole('button', { name: /^思考等级，当前/ })
+      await trigger.click()
+      await page.getByRole('menuitemradio', { name: /^高/ }).click()
+      async function refresh(levels, editName = false) {
+        await openSettingsDialog(page)
+        await dialog.getByRole('tab', { name: '模型服务' }).click()
+        await dialog.locator('.sp-list button', { hasText: '云芽' }).click()
+        mockA.setModels([{ id: model, reasoning_levels: levels }, { id: 'alpha-2' }])
+        const fetch = dialog.getByRole('button', { name: '拉取模型' })
+        if (editName) {
+          const gate = Promise.withResolvers()
+          await page.route(mockA.baseUrl + '/models', async route => {
+            await gate.promise
+            await route.continue()
+          }, { times: 1 })
+          await fetch.click()
+          try { await name.fill('云芽新版') } finally { gate.resolve() }
+        } else await fetch.click()
+        await dialog.getByText(/拉取到 2 个模型/).waitFor()
+      }
+      await refresh(['low'])
+      await close()
+      await trigger.click()
+      await page.getByRole('menuitemradio', { name: /^跟随助手/, checked: true }).click()
+      await refresh(['low', 'high'])
+      await close()
+      const restored = await trigger.getAttribute('aria-label')
+      await refresh(['high'])
+      await dialog.getByRole('tab', { name: '助手' }).click()
+      await dialog.locator('.sp-list button', { hasText: '旅行助手' }).click()
+      await name.fill('徒步助手')
+      await save.click()
+      await dialog.getByText('已保存', { exact: true }).waitFor()
+      const savedCleanly = await save.isDisabled()
+      await close()
+      await refresh(['low'], true)
+      await save.click()
+      await dialog.locator('.sp-list button', { hasText: '云芽新版' }).waitFor()
+      await close()
+      await trigger.click()
+      const options = await page.getByRole('menuitemradio').locator('span:first-child').allTextContents()
+      assert.deepEqual({ restored, savedCleanly, options }, {
+        restored: '思考等级，当前低', savedCleanly: true, options: ['默认', '低'],
+      })
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      mockA.setModels(['alpha-1', 'alpha-2'])
+      await context.close()
+    }
+  })
+
   for (const ui of ['opus', 'neon']) {
     it(`思考等级 · ${ui} · 默认、话题覆盖、键盘选模、重启与窄屏`, async () => {
       mockA.reset()

@@ -164,10 +164,28 @@ describe('思考等级', () => {
     expect(topicOf(ctx).reasoningOverrides?.[0].effort).toBe('high')
     ctx.replies.push(() => Response.json([{ id: 'm2', reasoning_levels: ['low'] }]), () => text('回答'))
     await e.fetchModels(ctx.providerId)
+    expect(provider().reasoningLevels).toMatchObject({ m2: ['low'], m4: [], m5: [] })
     await e.send('更新后')
     expect(ctx.calls.at(-1)!.body).not.toHaveProperty('reasoning_effort')
     e.saveProvider({ ...provider(), baseUrl: 'https://new.example.com' })
     expect(provider().reasoningLevels).toBeUndefined()
+  })
+
+  it('模型接口返回错误内容时保留已知限制和列表，后续请求仍不传禁用的等级', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    e.setReasoningEffort('high')
+    ctx.replies.push(() => Response.json({ data: [{ id: 'm1', reasoning: false }] }))
+    await e.fetchModels(ctx.providerId)
+    const original = e.getSnapshot().providers[0]
+    for (const body of ['<html>', '{}', '{"data":[{"error":true}]}']) {
+      ctx.replies.push(() => new Response(body))
+      await expect(e.fetchModels(ctx.providerId)).rejects.toThrow('模型列表')
+      expect(e.getSnapshot().providers[0]).toEqual(original)
+    }
+    ctx.replies.push(() => text('回答'))
+    await e.send('还能对话吗')
+    expect(ctx.calls.at(-1)!.body).not.toHaveProperty('reasoning_effort')
   })
 
   it('重启、同步及旧客户端丢掉可选字段后保留档位，排除无效数据', async () => {

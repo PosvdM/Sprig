@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
 import { defaultPreset } from '../engine'
 import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reasoning'
-import { follow, isDirty } from './draft'
+import { follow, isDirty, refreshProviderDraft } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
 import { chatWidth, prefsStore, uiNames, type Prefs, type Ui } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
@@ -122,7 +122,7 @@ type Note = { kind: 'ok' | 'error'; text: string } | null
  * When the stored row changes (a save, fetched models or a sync), a draft without unsaved
  * edits follows it; a draft with unsaved edits is kept.
  */
-function useDraft<T extends { id: string }>(rows: T[], initialId?: string) {
+function useDraft<T extends { id: string }>(rows: T[], initialId?: string, refreshEdited?: (draft: T, base: T, source: T) => T | null) {
   const [selected, setSelected] = useState<string | null>(() => rows.find(row => row.id === initialId)?.id ?? rows[0]?.id ?? null)
   const [fresh, setFresh] = useState<T | null>(null)
   const [draft, setDraft] = useState<T | null>(null)
@@ -134,8 +134,8 @@ function useDraft<T extends { id: string }>(rows: T[], initialId?: string) {
   useEffect(() => { if (selected && !source) setSelected(rows[0]?.id ?? null) }, [selected, source, rows])
   useEffect(() => {
     if (!source || !draft || draft.id !== source.id || source === base.current) return
-    const next = follow(draft, base.current, source)
-    if (next) { setDraft({ ...next }); base.current = next }
+    const next = follow(draft, base.current, source) ?? (base.current && refreshEdited?.(draft, base.current, source))
+    if (next) { setDraft({ ...next }); base.current = source }
   }, [source]) // eslint-disable-line react-hooks/exhaustive-deps
   const select = (id: string) => { setFresh(null); setSelected(id) }
   const create = (row: T) => { setFresh(row); setSelected(row.id); setDraft({ ...row }); base.current = row }
@@ -188,7 +188,7 @@ async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
 
 function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine; syncAt?: number }) {
   const providers = useMemo(() => live(state.providers), [state.providers])
-  const d = useDraft<Provider>(providers)
+  const d = useDraft<Provider>(providers, undefined, refreshProviderDraft)
   const [keyDraft, setKeyDraft] = useState<ProviderKeyDraft | null>(null)
   const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [modelInput, setModelInput] = useState('')
@@ -463,7 +463,9 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
     if (model && !draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
     if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '涩涩模式需要选择预设' })
     try {
-      engine.saveAssistant({ ...draft, name: draft.name.trim(), model, reasoningEffort: effort })
+      const next = { ...draft, name: draft.name.trim(), model, reasoningEffort: effort }
+      engine.saveAssistant(next)
+      d.setDraft(next)
       d.saved()
       if (choose) engine.chooseAssistant(draft.id)
       d.setNote({ kind: 'ok', text: choose ? '已保存并切换到该助手' : '已保存' })

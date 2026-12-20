@@ -95,7 +95,8 @@ function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, r
               <button key={value ?? 'inherit'} type="button" role="menuitemradio" aria-checked={selected === value}
                 className={`sp-pop-option${selected === value ? ' is-active' : ''}`}
                 onClick={() => {
-                  if (!disabled && value !== selected) engine.setReasoningEffort(value)
+                  // 服务商收窄可选等级时，菜单选中项可能与已保存的值不同。
+                  if (!disabled && value !== (resolved.stored ?? null)) engine.setReasoningEffort(value)
                   close()
                 }}>
                 <span>{label}</span>
