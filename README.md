@@ -30,7 +30,7 @@ Windows 版有两种构建产物，均未签名。
 
 这些平台可通过 [GitHub Actions 手动构建](docs/packaging.md#运行和下载)。下载后先核对随包提供的 SHA-256 校验文件。
 
-- Android ARM64 的 APK 未签名。安装前需[在本地签名](docs/mobile.md#生成-apk)，更新时请使用同一把密钥。
+- Android ARM64 的 APK 已用项目的发布密钥签名，可直接安装，后续版本可覆盖升级。证书 SHA-256 见 [`packaging.md` 的“Android APK”](docs/packaging.md#android-apk)。自行构建的 APK 用另一把密钥签名时，要先卸载已安装的版本才能安装，本机数据会一起删除。
 - iPhone 和 iPad 共用一个未签名 IPA。可用自己的 Apple ID 通过 Sideloadly 或 AltStore 签名安装。
 - Apple Silicon Mac 使用 DMG。把 `Sprig.app` 拖入“应用程序”。应用采用 ad-hoc 签名，未经公证。从浏览器下载后，macOS 默认会阻止首次打开。核实来源后，可[在系统设置中允许打开](docs/packaging.md#apple-silicon-dmg)。
 

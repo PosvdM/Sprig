@@ -41,7 +41,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 ## 已验证的范围
 
-本仓库的开发机是 Windows，没有安装 Android SDK、NDK、JDK，也没有 macOS 和 Xcode，本机只做了单元测试和 Rust 类型检查。未签名的 ARM64 APK 和 IPA 已用 GitHub Actions 出过包，结果见 [`packaging.md` 的“验证状态”](packaging.md#验证状态)，但没有在设备上安装或运行过。
+本仓库的开发机是 Windows，没有安装 Android SDK、NDK，也没有 macOS 和 Xcode，本机只做了单元测试和 Rust 类型检查。ARM64 APK 和未签名的 IPA 已用 GitHub Actions 出过包，结果见 [`packaging.md` 的“验证状态”](packaging.md#验证状态)，但没有在设备上安装或运行过。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -84,14 +84,14 @@ npx tauri android build --apk --target aarch64      # 发布版，未签名
 
 未签名的发布版 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk`，不能直接安装。自用时有两种签名方式：
 
-- 用 Build-Tools 中的 `apksigner` 手动签名：先用 JDK 的 `keytool -genkey -v -keystore sprig.jks -keyalg RSA -keysize 2048 -validity 10000 -alias sprig` 生成自己的签名密钥，再依次执行 `zipalign -p -f 4 app-universal-release-unsigned.apk aligned.apk` 和 `apksigner sign --ks sprig.jks --out sprig.apk aligned.apk`。
+- 用 Build-Tools 中的 `apksigner` 手动签名：先用 JDK 的 `keytool -genkey -v -keystore sprig.jks -keyalg RSA -keysize 2048 -validity 10000 -alias sprig` 生成自己的签名密钥，再依次执行 `zipalign -P 16 -f 4 app-universal-release-unsigned.apk aligned.apk`（`-P 16` 把未压缩的 `.so` 按 16 KB 对齐，需要 Build-Tools 35 或更高） 和 `apksigner sign --ks sprig.jks --out sprig.apk aligned.apk`。
 - 按 [Tauri 的 Android 签名说明](https://v2.tauri.app/distribute/sign/android/) 在 `src-tauri/gen/android/keystore.properties` 写入密钥位置，并在 `app/build.gradle.kts` 的 release 构建类型中引用，之后 `tauri android build` 直接输出已签名的 `app-universal-release.apk`。
 
-签名密钥和 `keystore.properties` 不提交到仓库。之后的版本必须用同一把密钥签名，否则无法覆盖安装，只能卸载重装，本机数据（包括 Keystore 中的密钥）随之删除。
+签名密钥和 `keystore.properties` 不提交到仓库。之后的版本必须用同一把密钥签名，否则无法覆盖安装，只能卸载重装，本机数据（包括 Keystore 中的密钥）随之删除。发布的 APK 由 GitHub Actions 用项目的发布密钥签名，自行签名的 APK 不能覆盖安装发布版。
 
 `npx tauri android build --apk --debug` 输出用调试密钥签名的 `.../apk/universal/debug/app-universal-debug.apk`，可直接安装，但 Rust 部分未优化，只适合调试。
 
-本机没有 NDK 时，可以用手动触发的 GitHub Actions 流程出未签名的 ARM64 APK，再在本地按上面的方法签名，见 [`packaging.md`](packaging.md)。
+本机没有 NDK 时，可以用手动触发的 GitHub Actions 流程出 ARM64 APK。流程从仓库的 Secrets 读取发布密钥并签名，见 [`packaging.md` 的“Android APK”](packaging.md#android-apk)。Fork 的仓库要在自己的 Secrets 中配置密钥，并修改流程中的证书指纹。
 
 ## 生成可自签名的 IPA
 

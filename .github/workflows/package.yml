@@ -1,5 +1,6 @@
 # 手动出包，自用。每次运行只构建 inputs.platform 选中的一个平台，产物和 SHA-256 存为
-# 保留一天的 artifact。流程不读取 Secrets，也不使用签名证书或密钥。说明见 docs/packaging.md。
+# 保留一天的 artifact。只有 Android 的签名步骤读取 Secrets 中的发布密钥，iOS 和 macOS 不使用签名证书
+# 或密钥。说明见 docs/packaging.md。
 name: Package
 
 on:
@@ -30,10 +31,13 @@ env:
 
 jobs:
   android-apk:
-    name: Android ARM64 未签名 APK
+    name: Android ARM64 APK
     if: inputs.platform == 'android-apk'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # 发布密钥证书的 SHA-256。签名后核对，换密钥时同步修改此值和 docs/packaging.md。
+      SPRIG_ANDROID_CERT_SHA256: 144af06026db0f8e1bcdcd0897a5055c71cd426111f06117a47f91b800f3b85c
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,21 +139,64 @@ jobs:
             exit 1
           fi
           build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-          [[ -x "$build_tools/apksigner" ]] || { echo "::error::apksigner not found under $ANDROID_HOME/build-tools"; exit 1; }
+          [[ -x "$build_tools/apksigner" && -x "$build_tools/zipalign" ]] || { echo "::error::apksigner or zipalign not found in $build_tools"; exit 1; }
           if "$build_tools/apksigner" verify "$apk" > /dev/null 2>&1; then
             echo "::error::APK is signed, expected an unsigned APK"
             exit 1
           fi
+          echo "Using build-tools ${build_tools##*/}"
           echo "path=$apk" >> "$GITHUB_OUTPUT"
+          echo "build_tools=$build_tools" >> "$GITHUB_OUTPUT"
+
+      # Secrets 只传给这一步。密钥解码到 RUNNER_TEMP 下仅本用户可读的目录，步骤结束即删除；
+      # 密码经环境变量交给 apksigner，不出现在命令行。
+      - name: Sign APK
+        id: sign
+        env:
+          SOURCE: ${{ steps.verify.outputs.path }}
+          BUILD_TOOLS: ${{ steps.verify.outputs.build_tools }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" ]]; then
+            echo "::error::Signing secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS are required"
+            exit 1
+          fi
+          key_dir=$(mktemp -d "$RUNNER_TEMP/sprig-signing.XXXXXX")
+          trap 'rm -rf "$key_dir"' EXIT
+          chmod 700 "$key_dir"
+          keystore="$key_dir/release.p12"
+          (umask 077 && base64 -d <<< "$KEYSTORE_BASE64" > "$keystore")
+          unset KEYSTORE_BASE64
+          aligned="$key_dir/aligned.apk"
+          signed="$RUNNER_TEMP/sprig-signed.apk"
+          # -P 16 把未压缩的 .so 按 16 KB 对齐；apksigner 保留这一对齐，不再改动条目位置。
+          "$BUILD_TOOLS/zipalign" -f -P 16 4 "$SOURCE" "$aligned"
+          "$BUILD_TOOLS/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --ks-key-alias "$KEY_ALIAS" \
+            --alignment-preserved --out "$signed" "$aligned"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$signed"
+          report=$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$signed")
+          echo "$report"
+          grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true' <<< "$report" || { echo "::error::APK is not signed with the v2 scheme"; exit 1; }
+          grep -qx 'Number of signers: 1' <<< "$report" || { echo "::error::Expected exactly one signer"; exit 1; }
+          digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$report")
+          if [[ "$digest" != "$SPRIG_ANDROID_CERT_SHA256" ]]; then
+            echo "::error::Signing certificate SHA-256 is ${digest:-unknown}, expected $SPRIG_ANDROID_CERT_SHA256"
+            exit 1
+          fi
+          echo "path=$signed" >> "$GITHUB_OUTPUT"
 
       - name: Stage artifact
         id: stage
         env:
-          SOURCE: ${{ steps.verify.outputs.path }}
+          SOURCE: ${{ steps.sign.outputs.path }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/sprig-package"
-          name="${SPRIG_PRODUCT}_${SPRIG_VERSION}_android_arm64_unsigned.apk"
+          name="${SPRIG_PRODUCT}_${SPRIG_VERSION}_android_arm64.apk"
           rm -rf "$out"
           mkdir -p "$out"
           cp "$SOURCE" "$out/$name"

@@ -50,7 +50,7 @@ jobs:
               raise SystemExit('Delivery archive digest mismatch')
           prefix = f'Sprig_{version}_'
           paths = ['Windows/sprig.exe', 'Windows/' + prefix + 'x64-setup.exe',
-                   'Android/' + prefix + 'android_arm64_unsigned.apk',
+                   'Android/' + prefix + 'android_arm64.apk',
                    'iOS/' + prefix + 'ios_arm64_unsigned.ipa',
                    'macOS/' + prefix + 'macos_aarch64_adhoc.dmg']
           sums = [os.environ['SHA256'] + '  ' + archive.name]

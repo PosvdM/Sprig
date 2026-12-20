@@ -1,6 +1,6 @@
 # 手动出包
 
-`.github/workflows/package.yml` 是只能手动触发的 GitHub Actions 出包流程，供开发者自用，用于本机缺少 Android SDK 或 Xcode 时出包。每次运行只构建选中的一个平台，产物和 SHA-256 校验文件存为保留一天的 artifact，不发布 Release。本机出包步骤见 [`mobile.md`](mobile.md) 和 [`src-tauri/README.md`](../src-tauri/README.md)。
+`.github/workflows/package.yml` 是只能手动触发的 GitHub Actions 出包流程，用于本机缺少 Android SDK 或 Xcode 时出包，发布版的三个平台也用它出包。每次运行只构建选中的一个平台，产物和 SHA-256 校验文件存为保留一天的 artifact，不发布 Release。本机出包步骤见 [`mobile.md`](mobile.md) 和 [`src-tauri/README.md`](../src-tauri/README.md)。
 
 ## 发布到 GitHub Releases
 
@@ -44,7 +44,7 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 
 | `platform` | runner | 超时 | 产物 | 签名 |
 | --- | --- | --- | --- | --- |
-| `android-apk` | `ubuntu-24.04` | 60 分钟 | `Sprig_<版本>_android_arm64_unsigned.apk` | 未签名 |
+| `android-apk` | `ubuntu-24.04` | 60 分钟 | `Sprig_<版本>_android_arm64.apk` | 用发布密钥签名（v2 和 v3） |
 | `ios-ipa` | `macos-15`（Apple Silicon） | 90 分钟 | `Sprig_<版本>_ios_arm64_unsigned.ipa` | 未签名 |
 | `macos-dmg` | `macos-15`（Apple Silicon） | 60 分钟 | `Sprig_<版本>_macos_aarch64_adhoc.dmg` | `.app` 为 ad-hoc 签名，DMG 本身未签名，未公证 |
 
@@ -58,9 +58,27 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 - API 37 起 SDK Platform 的包名带次版本号，没有 `platforms;android-37`，AGP 把整数 `compileSdk = 37` 对应到 `platforms;android-37.0`。因此 `compileSdk` 为 37 或更高时安装 `platforms;android-<N>.0`，36 及以下安装 `platforms;android-<N>`。`compileSdk` 不是整数赋值（如 `release(37) { minorApiLevel = 1 }`）时，该步骤失败，需要同步修改。本次仅实测了 API 37，`ubuntu-24.04` 镜像 20261129.29.1 已预装 `android-37.0`。升级 `compileSdk` 时需核对 SDK 仓库的实际包名。
 - 生成工程后运行 `node scripts/native-icon.mjs --install android`，把模板自带的 Tauri 默认图标换成 `src-tauri/icons/android/` 中的图标，见 [`src-tauri/README.md` 的“图标”](../src-tauri/README.md#图标)。
 - 出包命令为 `npx tauri android build --ci --apk --target aarch64`。release 构建类型没有签名配置，产物是 `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk`。
-- 核对条件：该目录下只有这一个 APK；APK 内只有 `arm64-v8a` 一种 ABI，且包含 `lib/arm64-v8a/libsprig_lib.so`；`META-INF/` 下没有 v1 签名文件，`apksigner verify` 不通过。
+- 签名前的核对条件：该目录下只有这一个 APK；APK 内只有 `arm64-v8a` 一种 ABI，且包含 `lib/arm64-v8a/libsprig_lib.so`；`META-INF/` 下没有 v1 签名文件，`apksigner verify` 不通过。
+- 签名使用 runner 上版本最高的 Build-Tools：先用 `zipalign -P 16 4` 把未压缩的 `.so` 按 16 KB 对齐，再用 `apksigner sign --alignment-preserved` 签名。`minSdkVersion` 为 24，apksigner 按此只生成 v2 和 v3 签名，不生成 v1。
+- 签名后的核对条件：`zipalign -c -P 16 4` 通过；`apksigner verify` 确认使用 v2 方案且只有一个签名者；证书 SHA-256 等于流程中 `SPRIG_ANDROID_CERT_SHA256` 的值。
 
-APK 下载后在本地用自己保留的固定密钥签名，步骤见 [`mobile.md` 的“生成 APK”](mobile.md#生成-apk)。签名需要 Build-Tools 中的 `zipalign` 和 `apksigner`，不需要 NDK。
+发布密钥是 PKCS12 格式的 RSA 4096 密钥，别名 `sprig`，证书主体 `CN=Sprig, O=PosvdM`，有效期至 2056 年 12 月。证书 SHA-256 为：
+
+```text
+144af06026db0f8e1bcdcd0897a5055c71cd426111f06117a47f91b800f3b85c
+```
+
+签名步骤从仓库的 Actions Secrets 读取密钥，缺少任一项时流程失败，不上传未签名的 APK：
+
+| Secret | 内容 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | PKCS12 密钥库文件的 Base64 |
+| `ANDROID_KEYSTORE_PASSWORD` | 密钥库密码。PKCS12 的密钥密码与库密码相同，也用作密钥密码 |
+| `ANDROID_KEY_ALIAS` | 密钥别名 |
+
+密钥库由维护者另行备份，GitHub 不能读回 Secrets 的值。密钥丢失后只能换新密钥，已安装的用户要先卸载旧版本，本机数据随之删除。换密钥时更新三项 Secrets、流程中的 `SPRIG_ANDROID_CERT_SHA256` 和上面的指纹。
+
+安装前可用 `apksigner verify --print-certs <APK>` 核对证书 SHA-256。本地自行出包和签名的步骤见 [`mobile.md` 的“生成 APK”](mobile.md#生成-apk)。
 
 ### iPhone 和 iPad IPA
 
@@ -86,7 +104,8 @@ IPA 下载后在 Windows 上用 Sideloadly、AltStore 等工具以自己的 Appl
 
 - 只响应 `workflow_dispatch`，不随推送或 PR 触发。
 - `GITHUB_TOKEN` 的权限只有 `contents: read`；`actions/checkout` 设置 `persist-credentials: false`，后续步骤拿不到仓库凭据。
-- 不读取 Secrets，不使用签名证书、密钥库或公证凭据。
+- 只有 Android 任务的 `Sign APK` 步骤读取 Secrets。密钥库解码到 `RUNNER_TEMP` 下权限为 700 的临时目录，步骤结束时删除；密码通过环境变量传给 `apksigner`，不出现在命令行中。iOS 和 macOS 任务不使用签名证书、密钥库或公证凭据。
+- 流程只能由有仓库写权限的人手动触发。任意分支上的流程文件都能读到这些 Secrets，合并或运行其他分支前要审查对流程文件的改动。
 - 不使用缓存：`actions/setup-node` 设置 `package-manager-cache: false`，Rust 也不缓存，每次从头构建。
 - `uses:` 只用 GitHub 官方的 `actions/checkout`、`actions/setup-node` 和 `actions/upload-artifact`，固定到发行版的 commit，行尾注释写版本号。升级时同时修改 commit 和注释。
 - `run` 脚本中不直接展开 `${{ }}` 表达式，上一步的输出通过环境变量传入。
