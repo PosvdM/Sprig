@@ -61,7 +61,7 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 - 构建 job 的核对条件：该目录下只有这一个 APK；APK 内只有 `arm64-v8a` 一种 ABI，且包含 `lib/arm64-v8a/libsprig_lib.so`；`META-INF/` 下没有 v1 签名文件，`apksigner verify` 不通过。核对后上传为中间 artifact。
 - 签名在单独的 `android-sign` job 中进行。该 job 在新的 runner 上运行，不检出代码、不安装依赖，只下载中间 artifact，用 runner 上版本最高的 Build-Tools 签名。构建时运行的 npm 安装脚本、Cargo 构建脚本和 Gradle 插件因此接触不到密钥。
 - 签名步骤先用 `zipalign -P 16 4` 把未压缩的 `.so` 按 16 KB 对齐，再用 `apksigner sign --alignment-preserved --v4-signing-enabled false` 签名。`minSdkVersion` 为 24，apksigner 按此只生成 v2 和 v3 签名，不生成 v1。v2 签名块插在条目区和中央目录之间，不改变条目的位置。
-- 签名后的核对条件：`zipalign -c -P 16 4` 通过；`apksigner verify` 确认使用 v2 方案且只有一个签名者；证书 SHA-256 等于流程中 `SPRIG_ANDROID_CERT_SHA256` 的值。
+- 签名后的核对条件：`zipalign -c -P 16 4` 通过；`apksigner verify` 确认使用 v2 方案且只有一个签名者；输出中各签名方案列出的证书 SHA-256 都等于流程中 `SPRIG_ANDROID_CERT_SHA256` 的值。
 
 发布密钥是 PKCS12 格式的 RSA 4096 密钥，别名 `sprig`，证书主体 `CN=Sprig, O=PosvdM`，有效期至 2056 年 12 月。证书 SHA-256 为：
 
