@@ -90,6 +90,119 @@ const latestReply = (ctx: Ctx, userId: string): Message => ctx.engine.getSnapsho
 const okTurn = (ctx: Ctx, body: string, n: number) =>
   ctx.replies.push(() => tool('read_document', {}, `r${n}`), () => tool('write_document', { text: body }, `w${n}`), () => text('OK'))
 
+describe('思考等级', () => {
+  it('按话题、服务商和模型取值，区分服务商默认、关闭和跟随助手', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    ctx.replies.push(...Array.from({ length: 8 }, () => () => text('回答')))
+    await e.send('默认')
+    e.saveAssistant({ ...assistantOf(ctx), reasoningEffort: 'medium' })
+    await e.send('跟随助手')
+    e.setReasoningEffort('high')
+    await e.send('覆盖')
+    const last = path(ctx).at(-1)!
+    expect(last.reasoningEffort).toBe('high')
+    await e.retry(last.id, { providerId: B, model: 'm1' })
+    e.setTopicModel({ providerId: B, model: 'm1' })
+    e.setReasoningEffort('none')
+    await e.retry(last.id)
+    e.setTopicModel(null)
+    await e.retry(last.id)
+    e.setReasoningEffort('default')
+    await e.edit(last.parentId!, '使用服务商默认')
+    e.setReasoningEffort(null)
+    await e.send('跟随')
+    expect(ctx.calls.map(c => c.body.reasoning_effort)).toEqual([
+      undefined, 'medium', 'high', undefined, 'none', 'high', undefined, 'medium',
+    ])
+    expect(ctx.calls[0].body).not.toHaveProperty('reasoning_effort')
+    expect(ctx.calls.every(c => !JSON.stringify(c.body.messages).includes('reasoningEffort'))).toBe(true)
+    await e.edit(last.id, '手工改写')
+    expect(path(ctx).at(-1)).not.toHaveProperty('reasoningEffort')
+    expect(e.getSnapshot().messages.find(m => m.id === last.id)?.reasoningEffort).toBe('high')
+  })
+
+  it('旧配置的 Neon 直接可用，涩涩模式三步和兼容重发都使用发送时的等级', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    e.saveAssistant({ ...assistantOf(ctx), mode: 'gemini', model: 'agy-cli/gemini-4-neon' })
+    e.setReasoningEffort('none')
+    expect(topicOf(ctx).reasoningOverrides).toBeUndefined()
+    e.setReasoningEffort('xhigh')
+    ctx.replies.push(() => Response.json({ error: { message: 'unknown field stream_options' } }, { status: 400 }))
+    okTurn(ctx, '正文', 1)
+    const sending = e.send('第一轮')
+    e.setReasoningEffort('low')
+    await sending
+    expect(ctx.calls.map(c => c.body.reasoning_effort)).toEqual(Array(4).fill('xhigh'))
+    expect(path(ctx)[1]).toMatchObject({ reasoningEffort: 'xhigh', status: 'done' })
+    const fork = e.forkTopic(path(ctx)[1].id)!
+    expect(topicOf(ctx, fork.topicId).reasoningOverrides?.[0].effort).toBe('low')
+    okTurn(ctx, '续写', 2)
+    await e.send('第二轮')
+    expect(ctx.calls.slice(4).map(c => c.body.reasoning_effort)).toEqual(Array(3).fill('low'))
+    expect(JSON.stringify(path(ctx)[1].trace)).not.toContain('xhigh')
+    e.newTopic()
+    expect(topicOf(ctx).reasoningOverrides).toBeUndefined()
+  })
+
+  it('拉取两种等级列表并保留手填模型，忽略未知等级，按最新能力限制参数', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    const provider = () => e.getSnapshot().providers[0]
+    ctx.replies.push(() => Response.json({ data: [
+      { id: 'm2', reasoning_levels: ['high', 'low', 'low', 'other'] },
+      { id: 'm3', supported_reasoning_levels: [{ effort: 'max', extra: 'ignore' }, { effort: 'none' }] },
+      { id: 'm4', reasoning: false }, { id: 'm5', reasoning_levels: [] }, 'm6',
+    ] }))
+    await e.fetchModels(ctx.providerId)
+    expect(provider().models).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6'])
+    expect(provider().reasoningLevels).toEqual({ m2: ['low', 'high'], m3: ['none', 'max'], m4: [], m5: [] })
+    e.setTopicModel({ providerId: ctx.providerId, model: 'm2' })
+    e.setReasoningEffort('high')
+    e.setReasoningEffort('xhigh')
+    expect(topicOf(ctx).reasoningOverrides?.[0].effort).toBe('high')
+    ctx.replies.push(() => Response.json([{ id: 'm2', reasoning_levels: ['low'] }]), () => text('回答'))
+    await e.fetchModels(ctx.providerId)
+    await e.send('更新后')
+    expect(ctx.calls.at(-1)!.body).not.toHaveProperty('reasoning_effort')
+    e.saveProvider({ ...provider(), baseUrl: 'https://new.example.com' })
+    expect(provider().reasoningLevels).toBeUndefined()
+  })
+
+  it('重启、同步及旧客户端丢掉可选字段后保留档位，排除无效数据', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    e.saveAssistant({ ...assistantOf(ctx), reasoningEffort: 'low' })
+    ctx.replies.push(() => Response.json([{ id: 'm1', reasoning_levels: ['medium', 'low'] }]), () => text('好'))
+    await e.fetchModels(ctx.providerId)
+    e.setReasoningEffort('medium')
+    await e.send('请回答')
+    const reloaded = (await createEngine(ctx.platform)).getSnapshot()
+    const doc = parseRemoteLibraryDocument(serializeLibraryDocument(reloaded))
+    expect(doc.providers[0].reasoningLevels).toEqual({ m1: ['low', 'medium'] })
+    expect(doc.assistants[0].reasoningEffort).toBe('low')
+    expect(doc.topics[0].reasoningOverrides).toEqual([{ providerId: ctx.providerId, model: 'm1', effort: 'medium' }])
+    expect(doc.messages[1].reasoningEffort).toBe('medium')
+    const old = structuredClone(doc)
+    delete old.providers[0].reasoningLevels
+    delete old.assistants[0].reasoningEffort
+    delete old.topics[0].reasoningOverrides
+    delete old.messages[1].reasoningEffort
+    for (const merged of [mergeLibraries(old, doc), mergeLibraries(doc, old)]) {
+      expect(merged.providers).toContainEqual(doc.providers[0])
+      expect(merged.assistants).toEqual(doc.assistants)
+      expect(merged.topics).toEqual(doc.topics)
+      expect(merged.messages).toContainEqual(doc.messages[1])
+    }
+    const bad = JSON.parse(JSON.stringify(doc).replaceAll('medium', 'invalid'))
+    const clean = sanitizeLibraryLenient(bad)
+    expect(clean.messages[1].reasoningEffort).toBeUndefined()
+    expect(clean.topics[0].reasoningOverrides).toBeUndefined()
+    expect(clean.providers[0].reasoningLevels).toEqual({ m1: ['low'] })
+  })
+})
+
 describe('topic model', () => {
   it('sends to the chosen provider with its own key and records the model on the reply', async () => {
     const ctx = await setup()

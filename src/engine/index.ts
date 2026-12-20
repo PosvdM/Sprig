@@ -1,9 +1,10 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
 import type { Assistant, CacheUsage, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import { cleanLevels, modelLevels, resolveReasoning } from '../reasoning'
 import { documentPreview } from './documentStream'
 import { subtreeIds } from './messageTree'
 import { withKeyAccess } from '../keyAccess'
-import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize } from './library'
+import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize, topicModel } from './library'
 import { SafeError, apiRoot, httpError, originOf, readReply, rejectsUsageOption, type Reply, type ToolCall } from './net'
 import { isCacheUsage } from '../sync/schema'
 
@@ -29,7 +30,7 @@ type DocumentParts = { prefix: string; setting: string }
 // set when this turn's own read_document result carries the document parts in requests, because
 // no earlier turn on the path can carry them. `usage` sums the cache use reported by the turn's
 // requests so far, and is null once a request reported none.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null }
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; reasoningEffort?: Message['reasoningEffort']; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null }
 // Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
 type ChoiceSource = 'default' | 'topic' | 'retry'
 
@@ -581,6 +582,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (!find('providers', turn.providerId)) throw new SafeError('模型服务不存在，请重新选择模型')
     if (!turn.model.trim()) throw new SafeError('请先选择模型')
     const body: Wire = { model: turn.model, messages, stream: true }
+    if (turn.reasoningEffort) body.reasoning_effort = turn.reasoningEffort
     if (typeof a.temperature === 'number') body.temperature = a.temperature
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
@@ -755,6 +757,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const source: ChoiceSource = choice ? 'retry' : t.modelOverride !== undefined ? 'topic' : 'default'
     const picked: unknown = choice ?? (t.modelOverride !== undefined ? t.modelOverride : { providerId: assistant.providerId, model: assistant.model })
     const target = isModelChoice(picked) ? { providerId: picked.providerId, model: picked.model } : undefined
+    const provider = target && find('providers', target.providerId)
+    const effort = target && provider ? resolveReasoning(assistant, t, provider, target).effort : undefined
     // A comparison keeps the reply that continued the question before this one was added as the
     // question's recorded choice, so switching branches later does not move to the new reply.
     const ix = index ?? indexTopic(t.id)
@@ -770,6 +774,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       status: 'pending',
       mode,
       ...(target ? { model: target.model, providerId: target.providerId } : {}),
+      ...(effort ? { reasoningEffort: effort } : {}),
     }
     const problem = mode === 'gemini' && !preset ? MISSING_PRESET : choiceProblem(picked, source)
     // No request is sent on a problem; the reply records why, and retry works once the cause is fixed.
@@ -803,6 +808,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       assistant: { ...assistant },
       providerId: target.providerId,
       model: target.model,
+      reasoningEffort: effort,
       ...(preset ? { preset: { ...preset } } : {}),
       context: context.wire,
       input: userMessage.text,
@@ -983,7 +989,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       // Editing a reply creates a finished sibling. A complete Gemini trace is kept with the new
       // text in write_document; an incomplete one is dropped, so the reply is replayed as plain text.
       // The copy was not generated, so it has no cache use.
-      const { trace: original, error: _error, cacheUsage: _usage, ...rest } = m
+      const { trace: original, error: _error, cacheUsage: _usage, reasoningEffort: _effort, ...rest } = m
       let trace: Record<string, unknown>[] | undefined
       if (m.status === 'done' && traceComplete(original)) {
         const pendingWrites = new Set<string>()
@@ -1061,6 +1067,22 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       emit()
       save()
     },
+    setReasoningEffort(effort) {
+      fixSelection()
+      const t = find('topics', topicId)
+      const assistant = t && find('assistants', t.assistantId)
+      const target = topicModel(t, assistant)
+      const provider = target && find('providers', target.providerId)
+      if (!t || !assistant || !target?.model.trim() || !provider) return fail('请先选择模型')
+      const { levels } = resolveReasoning(assistant, t, provider, target)
+      if (effort !== null && effort !== 'default' && !levels.includes(effort)) return fail('此模型不支持该思考等级')
+      const { reasoningOverrides = [], ...rest } = t
+      const next = reasoningOverrides.filter(c => c.providerId !== target.providerId || c.model !== target.model)
+      if (effort !== null) next.push({ ...target, effort })
+      upsert('topics', { ...rest, ...(next.length ? { reasoningOverrides: next } : {}), updated: now() })
+      emit()
+      save()
+    },
     forkTopic(messageId) {
       const m = find('messages', messageId)
       if (!m) return fail('消息不存在')
@@ -1085,6 +1107,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         title: forkTitle(source.title),
         leafId: parentId,
         ...(source.modelOverride !== undefined ? { modelOverride: structuredClone(source.modelOverride) } : {}),
+        ...(source.reasoningOverrides ? { reasoningOverrides: structuredClone(source.reasoningOverrides) } : {}),
       }
       lib.messages = [...lib.messages, ...copies]
       upsert('topics', topic)
@@ -1106,7 +1129,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     },
     saveProvider(value) {
       const before = find('providers', value.id)
-      upsert('providers', settingsRow('providers', value))
+      const { reasoningLevels, ...row } = value
+      const levels = before && before.baseUrl !== value.baseUrl ? undefined : cleanLevels(reasoningLevels, value.models)
+      upsert('providers', settingsRow('providers', levels ? { ...row, reasoningLevels: levels } : row))
       emit()
       save()
       // A key is bound to the origin it was entered for; a new origin or a deleted provider drops it.
@@ -1167,7 +1192,10 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         const current = find('providers', providerId)
         if (!current) throw new SafeError('模型服务不存在')
         if (current.baseUrl !== baseUrl) throw new SafeError('服务地址已变更，请重新获取模型列表')
-        upsert('providers', { ...current, models, updated: now() })
+        const { reasoningLevels: _previous, ...row } = current
+        const reasoningLevels = modelLevels(list, models)
+        const merged = [...new Set([...current.models, ...models])]
+        upsert('providers', { ...row, models: merged, ...(reasoningLevels ? { reasoningLevels } : {}), updated: now() })
         emit()
         await persist()
         return models

@@ -367,9 +367,8 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     setBusy(true)
     try {
       const models = await engine.fetchModels(draft.id)
-      const merged = [...draft.models, ...models.filter(m => !draft.models.includes(m))]
-      update({ models: merged })
-      d.setNote({ kind: 'ok', text: merged.length > models.length ? `拉取到 ${models.length} 个模型。手动添加的模型保存后保留` : `拉取到 ${models.length} 个模型` })
+      const kept = draft.models.some(m => !models.includes(m))
+      d.setNote({ kind: 'ok', text: `拉取到 ${models.length} 个模型${kept ? '，已保留列表中的其他模型' : ''}` })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
 

@@ -1,5 +1,6 @@
 // Default data, library normalization and the merge used by Engine.applyLibrary.
 import type { Assistant, Library, Message, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
+import { cleanLevels, cleanOverrides, isEffort } from '../reasoning'
 import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
 import { branchChoices, isSentAt, messageCacheUsage } from '../sync/schema'
 
@@ -99,6 +100,19 @@ export function normalize(value: unknown): Library {
   for (const key of KEYS) {
     const rows = Array.isArray(source[key]) ? (source[key] as unknown[]) : []
     let kept = rows.filter((r): r is Row => !!r && typeof (r as Row).id === 'string' && typeof (r as Row).updated === 'number')
+    if (key === 'providers') {
+      kept = kept.map(r => {
+        const { reasoningLevels, ...row } = r as Provider
+        const levels = cleanLevels(reasoningLevels, Array.isArray(row.models) ? row.models : [])
+        return levels ? { ...row, reasoningLevels: levels } : row
+      })
+    }
+    if (key === 'assistants' || key === 'messages') {
+      kept = kept.map(r => {
+        const { reasoningEffort, ...row } = r as Assistant | Message
+        return isEffort(reasoningEffort) && (!('role' in row) || row.role === 'assistant') ? r : row
+      })
+    }
     if (key === 'messages') {
       kept = kept.map((r) => {
         let m = r as Message
@@ -116,11 +130,10 @@ export function normalize(value: unknown): Library {
     }
     if (key === 'topics') {
       kept = kept.map((r) => {
-        const t = r as Topic
-        if (!('branchChoices' in t)) return t
-        const { branchChoices: _raw, ...rest } = t
-        const choices = branchChoices(t.branchChoices)
-        return choices ? { ...rest, branchChoices: choices } : rest
+        const { branchChoices: raw, reasoningOverrides, ...row } = r as Topic
+        const choices = branchChoices(raw)
+        const overrides = cleanOverrides(reasoningOverrides)
+        return { ...row, ...(choices ? { branchChoices: choices } : {}), ...(overrides ? { reasoningOverrides: overrides } : {}) }
       })
     }
     ;(out as any)[key] = kept
