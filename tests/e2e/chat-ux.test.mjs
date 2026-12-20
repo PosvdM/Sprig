@@ -174,20 +174,25 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       const trigger = page.getByRole('button', { name: /^思考等级，当前/ })
       await trigger.click()
       await page.getByRole('menuitemradio', { name: /^高/ }).click()
-      async function refresh(levels, editName = false) {
+      const address = dialog.getByRole('group', { name: '接口地址' }).locator('input')
+      async function refresh(levels, edit) {
         await openSettingsDialog(page)
         await dialog.getByRole('tab', { name: '模型服务' }).click()
         await dialog.locator('.sp-list button', { hasText: '云芽' }).click()
-        mockA.setModels([{ id: model, reasoning_levels: levels }, { id: 'alpha-2' }])
+        const extra = edit === 'address' ? 'alpha-3' : 'alpha-2'
+        mockA.setModels([{ id: model, reasoning_levels: levels }, { id: extra, reasoning: false }])
         const fetch = dialog.getByRole('button', { name: '拉取模型' })
-        if (editName) {
+        if (edit) {
           const gate = Promise.withResolvers()
           await page.route(mockA.baseUrl + '/models', async route => {
             await gate.promise
             await route.continue()
           }, { times: 1 })
           await fetch.click()
-          try { await name.fill('云芽新版') } finally { gate.resolve() }
+          try {
+            if (edit === 'address') await address.fill(mockA.baseUrl + '/other')
+            else await name.fill('云芽新版')
+          } finally { gate.resolve() }
         } else await fetch.click()
         await dialog.getByText(/拉取到 2 个模型/).waitFor()
       }
@@ -206,7 +211,7 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       await dialog.getByText('已保存', { exact: true }).waitFor()
       const savedCleanly = await save.isDisabled()
       await close()
-      await refresh(['low'], true)
+      await refresh(['low'], 'name')
       await save.click()
       await dialog.locator('.sp-list button', { hasText: '云芽新版' }).waitFor()
       await close()
@@ -215,6 +220,15 @@ describe('Sprig 聊天体验扩展端到端测试（双界面）', { concurrency
       assert.deepEqual({ restored, savedCleanly, options }, {
         restored: '思考等级，当前低', savedCleanly: true, options: ['默认', '低'],
       })
+      await page.keyboard.press('Escape')
+      await refresh(['low'], 'address')
+      await address.fill(mockA.baseUrl)
+      await dialog.locator('.sp-chip', { hasText: 'alpha-3' }).waitFor()
+      assert.ok(await save.isDisabled())
+      await close()
+      await page.getByRole('button', { name: /^切换模型，当前/ }).click()
+      await page.getByRole('option', { name: /alpha-3/ }).click()
+      assert.equal(await trigger.count(), 0)
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       mockA.setModels(['alpha-1', 'alpha-2'])

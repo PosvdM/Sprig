@@ -134,9 +134,10 @@ function useDraft<T extends { id: string }>(rows: T[], initialId?: string, refre
   useEffect(() => { if (selected && !source) setSelected(rows[0]?.id ?? null) }, [selected, source, rows])
   useEffect(() => {
     if (!source || !draft || draft.id !== source.id || source === base.current) return
+    // 草稿地址与存储地址暂时不同时保留原基准，改回同一地址后再合并模型列表。
     const next = follow(draft, base.current, source) ?? (base.current && refreshEdited?.(draft, base.current, source))
     if (next) { setDraft({ ...next }); base.current = source }
-  }, [source]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [source, draft, refreshEdited])
   const select = (id: string) => { setFresh(null); setSelected(id) }
   const create = (row: T) => { setFresh(row); setSelected(row.id); setDraft({ ...row }); base.current = row }
   const saved = () => setFresh(null)
