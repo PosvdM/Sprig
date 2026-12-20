@@ -91,7 +91,7 @@ npx tauri android build --apk --target aarch64      # 发布版，未签名
 
 `npx tauri android build --apk --debug` 输出用调试密钥签名的 `.../apk/universal/debug/app-universal-debug.apk`，可直接安装，但 Rust 部分未优化，只适合调试。
 
-本机没有 NDK 时，可以用手动触发的 GitHub Actions 流程出 ARM64 APK。流程从仓库的 Secrets 读取发布密钥并签名，见 [`packaging.md` 的“Android APK”](packaging.md#android-apk)。Fork 的仓库要在自己的 Secrets 中配置密钥，并修改流程中的证书指纹。
+本机没有 NDK 时，可以用手动触发的 GitHub Actions 流程出 ARM64 APK。流程在单独的 job 中用 `android-signing` 环境里的发布密钥签名，见 [`packaging.md` 的“Android APK”](packaging.md#android-apk)。Fork 的仓库要建同名环境并配置自己的密钥，再修改流程中的别名和证书指纹。
 
 ## 生成可自签名的 IPA
 
