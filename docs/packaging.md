@@ -10,15 +10,15 @@
 
 ## 验证状态
 
-2026-12-18 在公开仓库的标准 runner 上为三个平台成功出包，下载的产物与校验文件一致。Android [首次构建](https://github.com/PosvdM/Sprig/actions/runs/50328766057)因找不到 `platforms;android-37` 失败，改用 `platforms;android-37.0` 后[重跑通过](https://github.com/PosvdM/Sprig/actions/runs/50331005718)。下表列出成功的构建。
+2026-12-18 在公开仓库的标准 runner 上为三个平台成功出包，下载的产物与校验文件一致。Android [首次构建](https://github.com/PosvdM/Sprig/actions/runs/50328766057)因找不到 `platforms;android-37` 失败，改用 `platforms;android-37.0` 后[重跑通过](https://github.com/PosvdM/Sprig/actions/runs/50331005718)。Android 的签名流程于 2026-12-21 在 main 上[运行通过](https://github.com/PosvdM/Sprig/actions/runs/50663707177)。下表列出成功的构建。
 
 | 平台 | 提交 | 用时 | 运行环境 | 下载后核对 |
 | --- | --- | --- | --- | --- |
-| `android-apk` | `ed740bf` | 约 6 分钟 | `ubuntu-24.04` 镜像 20261129.29.1、JDK 17、NDK 30.0.16248370、预装的 `android-37.0`、AGP 9.5.2、rustc 1.100.1 | 只含 `arm64-v8a` 的 `libsprig_lib.so`，该库为 AArch64，LOAD 段按 16 KB 对齐；包名 `com.posvdm.sprig`，`minSdkVersion` 24，`targetSdkVersion` 37；没有 v1 签名文件，也没有 APK Signing Block |
+| `android-apk` | `c303d56` | 构建约 5 分钟，签名约 15 秒 | `ubuntu-24.04`、JDK 17、NDK 30.0.16248370、预装的 `android-37.0`、rustc 1.100.1；签名用 build-tools 37.0.0 | 只含 `arm64-v8a` 的 `libsprig_lib.so`，存储偏移按 16 KB 对齐；包名 `com.posvdm.sprig`；没有 v1 签名文件；v2 和 v3 签名各有一个签名者，证书 SHA-256 与上文一致，RSA 4096；682 个条目的内容与 `1ba6402` 构建的未签名 APK 相同。`ed740bf` 的未签名包另核对过 ELF 的 LOAD 段按 16 KB 对齐，`minSdkVersion` 24，`targetSdkVersion` 37 |
 | `ios-ipa` | `6d3d476` | 约 6 分钟 | `macos-15-arm64` 镜像 20261215.0602.1、Xcode 16.4、iPhoneOS 18.5 SDK、rustc 1.100.1；XcodeGen 和 `libimobiledevice` 未预装，由流程用 Homebrew 安装 | `DTPlatformName` 为 `iphoneos`，`UIDeviceFamily` 为 `[1,2]`，`MinimumOSVersion` 为 15.0；可执行文件只含 `arm64`，没有代码签名加载命令，`.app` 中没有 `_CodeSignature` 和 `embedded.mobileprovision` |
 | `macos-dmg` | `6d3d476` | 约 6 分钟 | 同 `ios-ipa` | HFS+ 卷内 `Sprig.app` 的可执行文件只含 `arm64`，CodeDirectory 带 adhoc 和 hardened runtime 标志，不含证书；DMG 本身没有签名。构建日志显示 Tauri 以身份 `-` 签名 `.app` 并跳过公证，核对步骤中 `codesign --verify --strict` 通过 |
 
-下载后的核对在 Windows 上完成：用 `sha256sum -c` 核对校验文件，离线解析 `AndroidManifest.xml`、`Info.plist`、ELF 和 Mach-O 头部以及代码签名数据。DMG 没有挂载，按卷内容找到可执行文件。产物没有在设备上安装或运行过；安装前要做的签名和 Gatekeeper 处理见下文各平台小节。
+下载后的核对在 Windows 上完成：用 `sha256sum -c` 核对校验文件，离线解析 `AndroidManifest.xml`、`Info.plist`、ELF 和 Mach-O 头部以及代码签名数据。DMG 没有挂载，按卷内容找到可执行文件。APK 的签名块用脚本离线解析，按各签名方案分别计算证书 SHA-256。产物没有在设备上安装或运行过；IPA 的签名和 DMG 的 Gatekeeper 处理见下文各平台小节。
 
 调整 SDK Platform 包名后，重新运行 actionlint 1.7.12 和 shellcheck 未发现错误。另用模拟的 SDK 目录和 `sdkmanager` 检查了安装步骤的六种情况。
 

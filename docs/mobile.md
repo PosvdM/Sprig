@@ -41,7 +41,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 ## 已验证的范围
 
-本仓库的开发机是 Windows，没有安装 Android SDK、NDK，也没有 macOS 和 Xcode，本机只做了单元测试和 Rust 类型检查。ARM64 APK 和未签名的 IPA 已用 GitHub Actions 出过包，结果见 [`packaging.md` 的“验证状态”](packaging.md#验证状态)，但没有在设备上安装或运行过。
+本仓库的开发机是 Windows，没有安装 Android SDK、NDK，也没有 macOS 和 Xcode，本机只做了单元测试和 Rust 类型检查。用发布密钥签名的 ARM64 APK 和未签名的 IPA 已用 GitHub Actions 出过包并在下载后核对，结果见 [`packaging.md` 的“验证状态”](packaging.md#验证状态)，但没有在设备上安装或运行过。
 
 | 检查 | 结果 |
 | --- | --- |
