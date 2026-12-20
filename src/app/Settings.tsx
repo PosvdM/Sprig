@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
 import { defaultPreset } from '../engine'
+import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reasoning'
 import { follow, isDirty } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
 import { chatWidth, prefsStore, uiNames, type Prefs, type Ui } from './prefs'
@@ -262,7 +263,15 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
   const users = draft ? live(state.assistants).filter(a => a.providerId === draft.id) : []
 
-  function update(patch: Partial<Provider>) { if (draft) d.setDraft({ ...draft, ...patch }) }
+  function update(patch: Partial<Provider>) {
+    if (!draft) return
+    const next = { ...draft, ...patch }
+    if (patch.models || patch.baseUrl !== undefined) {
+      next.reasoningLevels = next.baseUrl.trim() === d.source?.baseUrl
+        ? cleanLevels(d.source.reasoningLevels, next.models) : undefined
+    }
+    d.setDraft(next)
+  }
   function updateKey(value: string) {
     if (!draft) return
     if (!value) { setKeyDraft(null); return }
@@ -435,6 +444,9 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
   const listId = useId()
   const draft = d.draft
   const provider = providers.find(p => p.id === draft?.providerId)
+  const model = draft?.model.trim()
+  const options = provider && model ? reasoningOptions(provider, model) : undefined
+  const effort = draft?.reasoningEffort && options?.levels.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined
   const dirty = d.dirty
 
   function update(patch: Partial<Assistant>) { if (draft) d.setDraft({ ...draft, ...patch }) }
@@ -451,7 +463,7 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
     if (model && !draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
     if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '涩涩模式需要选择预设' })
     try {
-      engine.saveAssistant({ ...draft, name: draft.name.trim(), model })
+      engine.saveAssistant({ ...draft, name: draft.name.trim(), model, reasoningEffort: effort })
       d.saved()
       if (choose) engine.chooseAssistant(draft.id)
       d.setNote({ kind: 'ok', text: choose ? '已保存并切换到该助手' : '已保存' })
@@ -480,17 +492,27 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
           </Field>
           <div className="sp-grid">
             <Field label="默认服务商" hint={!providers.length ? '请先在「模型服务」中添加服务商' : '话题未单独切换模型时使用此服务商。'}>
-              <select value={draft.providerId} onChange={e => { const p = providers.find(x => x.id === e.target.value); update({ providerId: e.target.value, model: p ? (p.models.includes(draft.model) ? draft.model : p.models[0] ?? draft.model) : '' }) }}>
+              <select value={draft.providerId} onChange={e => { const p = providers.find(x => x.id === e.target.value); update({ providerId: e.target.value, reasoningEffort: undefined, model: p ? (p.models.includes(draft.model) ? draft.model : p.models[0] ?? draft.model) : '' }) }}>
                 <option value="">{draft.providerId && !provider ? '（已删除的服务商）' : '未指定'}</option>
                 {draft.providerId && !provider && <option value={draft.providerId}>（已删除的服务商）</option>}
                 {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </Field>
             <Field label="默认模型" hint="话题未单独切换模型时使用；留空可在聊天顶部直接选。可从列表选择或直接输入。">
-              <input value={draft.model} list={listId} spellCheck={false} placeholder="留空则在聊天顶部按话题选择" onChange={e => update({ model: e.target.value })} />
+              <input value={draft.model} list={listId} spellCheck={false} placeholder="留空则在聊天顶部按话题选择" onChange={e => update({ model: e.target.value, reasoningEffort: undefined })} />
               <datalist id={listId}>{provider?.models.map(m => <option key={m} value={m} />)}</datalist>
             </Field>
           </div>
+          {options && options.levels.length > 0 && (
+            <Field label="默认思考等级" hint={options.source === 'compatible'
+              ? '服务商未列出可用等级。若接口不支持此参数，请选「由服务商决定」。'
+              : '仅用于此助手的默认模型。可在聊天页为当前话题单独选择。'}>
+              <select aria-label="默认思考等级" value={effort ?? ''} onChange={e => update({ reasoningEffort: isEffort(e.target.value) ? e.target.value : undefined })}>
+                <option value="">由服务商决定</option>
+                {options.levels.map(level => <option key={level} value={level}>{effortLabels[level]}（{level}）</option>)}
+              </select>
+            </Field>
+          )}
           {draft.mode === 'gemini' && (
             <Field label="涩涩预设" hint={!presets.length ? '请先在「涩涩预设」中添加预设' : undefined}>
               <select value={draft.presetId} onChange={e => update({ presetId: e.target.value })}>

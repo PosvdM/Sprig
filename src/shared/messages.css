@@ -23,6 +23,15 @@
   min-width: 0;
   max-width: 100%;
 }
+.sp-effort-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--msg-ink-2);
+  white-space: nowrap;
+  user-select: none;
+}
 .sp-message-time,
 .sp-message-cache {
   display: inline-block;

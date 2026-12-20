@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import type { Assistant, Mode, ModelChoice, Topic, ViewProps } from '../contracts'
 import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
+import { ReasoningPicker } from '../shared/ReasoningPicker'
 import { resolveEffectiveModel } from '../shared/modelChoice'
 import { useLongPress } from '../shared/useLongPress'
 import { BranchTreePanel } from './components/BranchTreePanel'
@@ -477,6 +478,11 @@ export default function NeonView({
     ]
   }, [assistantMenu, handleEditAssistant])
 
+  const reasoningPicker = (
+    <ReasoningPicker ui="neon" theme={theme} assistant={activeAssistant} topic={activeTopic} model={effectiveModel}
+      engine={engine} settings={settings} disabled={state.busy} />
+  )
+
   const modeSwitcher = (
     <div className="sn-mode-switch" role="group" aria-label="对话模式">
       <button
@@ -813,6 +819,7 @@ export default function NeonView({
                 onRestoreDefault={handleRestoreTopicModel}
                 onOpenSettings={settings}
               />
+              {reasoningPicker}
               {modeSwitcher}
             </div>
 
@@ -1008,6 +1015,7 @@ export default function NeonView({
                   onRestoreDefault={handleRestoreTopicModel}
                   onOpenSettings={settings}
                 />
+                {reasoningPicker}
                 {modeSwitcher}
               </div>
 

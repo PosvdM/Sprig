@@ -742,10 +742,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: calc(100% - 80px);
 }
 
 .sn-header-controls {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -753,12 +755,13 @@
 
 /* Model Picker */
 .sn-model-picker {
+  min-width: 0;
   position: relative;
 }
 
 .sn-model-trigger {
   height: 34px;
-  max-width: 224px;
+  max-width: min(224px, 100%);
   padding: 0 11px;
   border: 1px solid var(--sn-border);
   border-radius: 12px;
@@ -925,6 +928,7 @@
 /* Mode Segmented Switch */
 .sn-mode-switch {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   padding: 2px;
   border-radius: 12px;
@@ -966,6 +970,7 @@
 
 /* Branch Tree Toggle Button */
 .sn-tree-toggle-btn {
+  flex-shrink: 0;
   height: 34px;
   padding: 0 11px;
   border: 1px solid var(--sn-border);
@@ -2365,6 +2370,11 @@
   }
 }
 
+@media (max-width: 374px) {
+  .sn-msg-toolbar-assistant .sn-action-btn:not([aria-haspopup]) span { display: none; }
+  .sn-composer-mobile-bar .sn-model-trigger { gap: 4px; padding: 0 6px; }
+}
+
 @media (max-width: 679px) {
   .sprig-neon {
     --sn-header-h: 48px;
@@ -2428,8 +2438,10 @@
     max-width: 100%;
   }
 
+  .sn-msg-toolbar-assistant .sn-action-btn:not(.sn-action-icon) { padding: 0 5px; }
+
   .sn-composer-mobile-bar .sn-model-trigger {
-    max-width: 156px;
+    max-width: min(194px, 100%);
     height: 32px;
     font-size: 12.5px;
   }
