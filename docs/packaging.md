@@ -48,7 +48,7 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 | `ios-ipa` | `macos-15`（Apple Silicon） | 90 分钟 | `Sprig_<版本>_ios_arm64_unsigned.ipa` | 未签名 |
 | `macos-dmg` | `macos-15`（Apple Silicon） | 60 分钟 | `Sprig_<版本>_macos_aarch64_adhoc.dmg` | `.app` 为 ad-hoc 签名，DMG 本身未签名，未公证 |
 
-每个产物附带同名的 `.sha256` 文件，格式与 `sha256sum` 的输出相同。artifact 名为 `sprig-<platform>-<运行序号>`。Android 另有构建 job 传给签名 job 的中间 artifact `sprig-android-apk-unsigned-<运行序号>`，内容是未签名的 APK，不用于安装。核对步骤找不到预期的产物，或产物不符合下文的条件时，流程失败，不上传任何文件。
+每个产物附带同名的 `.sha256` 文件，格式与 `sha256sum` 的输出相同。artifact 名为 `sprig-<platform>-<运行序号>`。Android 另有构建 job 传给签名 job 的中间 artifact `sprig-android-apk-unsigned-<运行序号>`，内容是未签名的 APK，不用于安装。核对步骤找不到预期的产物，或产物不符合下文的条件时，流程失败，不上传产物和校验文件。Android 的签名 job 失败时，构建 job 已上传的中间 artifact 仍保留一天。
 
 ### Android APK
 
