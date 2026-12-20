@@ -123,7 +123,7 @@
 .op-bar { display: flex; align-items: center; gap: 6px; height: 52px; padding: 0 12px 0 22px; border-bottom: 1px solid var(--line); flex: none; padding-top: env(safe-area-inset-top); box-sizing: content-box; }
 .op-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .op-title-text { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.op-title-sub { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.op-title-sub { font-size: 12px; color: var(--muted); white-space: nowrap; max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
 .op-mm { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .op-model { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; max-width: 214px; min-width: 0; padding: 0 9px 0 11px; border-radius: 11px; color: var(--ink-2); font-size: 13px; background: color-mix(in srgb, var(--ink) 3.5%, transparent); box-shadow: inset 0 0 0 1px var(--line); transition: background .12s, box-shadow .12s, color .12s; }
 .op-model:hover:not(:disabled), .op-model.is-open { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-2); }
@@ -205,7 +205,7 @@
 .op-compose-box.is-stacked { flex-wrap: wrap; row-gap: 4px; padding: 8px 8px 8px 14px; }
 .op-compose-box.is-stacked textarea { flex-basis: 100%; padding: 6px 4px 2px 0; }
 .op-compose-foot { flex: 1; min-width: 0; display: flex; align-items: center; margin-left: -4px; }
-.op-compose-foot .op-mm { gap: 5px; }
+.op-compose-foot .op-mm { gap: 5px; max-width: 100%; }
 .op-compose-foot .op-model { height: 32px; max-width: min(46vw, 220px); font-size: 12.5px; }
 .op-tobottom { position: absolute; left: 50%; top: -44px; z-index: 2; display: grid; place-items: center; width: 34px; height: 34px; margin-left: -17px; border-radius: 12px; color: var(--ink-2); background: var(--paper); box-shadow: 0 0 0 1px var(--line-2), 0 4px 14px rgba(40, 30, 20, .12); }
 .op-tobottom:hover { color: var(--green-ink); }
@@ -320,7 +320,7 @@ button.op-row-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--in
 }
 @media (max-width: 360px) {
   .op-mode button { padding: 0 6px; }
-  .op-compose-foot .op-model { max-width: 36vw; }
+  .op-compose-foot .op-model { max-width: 36vw; gap: 3px; padding: 0 6px; }
 }
 @media (pointer: coarse) {
   .op-btree { --row: 40px; }

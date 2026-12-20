@@ -79,7 +79,7 @@ export function ModelPicker({
           }`}
           aria-hidden="true"
         />
-        <span className="sn-model-label">{currentLabel}</span>
+        <span className="sn-model-label"><bdi>{currentLabel}</bdi></span>
         <ChevronDown size={14} strokeWidth={1.8} className="sn-model-chevron" />
       </button>
 

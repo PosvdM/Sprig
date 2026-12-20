@@ -11,6 +11,8 @@ import type {
   Topic,
 } from '../contracts'
 
+import { cleanLevels, cleanOverrides, isEffort } from '../reasoning'
+
 export const LIBRARY_DOCUMENT_VERSION = 1
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -168,11 +170,13 @@ export function sanitizeProvider(raw: unknown): Provider | null {
   if (!Array.isArray(raw.models) || !raw.models.every((m) => typeof m === 'string')) {
     return null
   }
+  const reasoningLevels = cleanLevels(raw.reasoningLevels, raw.models)
   return {
     ...base,
     name: raw.name,
     baseUrl: raw.baseUrl,
     models: [...raw.models],
+    ...(reasoningLevels ? { reasoningLevels } : {}),
   }
 }
 
@@ -211,6 +215,7 @@ export function sanitizeAssistant(raw: unknown): Assistant | null {
     mode: raw.mode as Mode,
     presetId: raw.presetId,
   }
+  if (isEffort(raw.reasoningEffort)) out.reasoningEffort = raw.reasoningEffort
   if (raw.temperature !== undefined) {
     out.temperature = raw.temperature
   }
@@ -302,6 +307,8 @@ export function sanitizeTopic(raw: unknown): Topic | null {
     if (!choice) return null
     out.modelOverride = choice
   }
+  const overrides = cleanOverrides(raw.reasoningOverrides)
+  if (overrides) out.reasoningOverrides = overrides
   const choices = branchChoices(raw.branchChoices)
   if (choices) out.branchChoices = choices
   return out
@@ -351,6 +358,7 @@ export function sanitizeMessage(raw: unknown): Message | null {
   if (raw.model !== undefined) {
     out.model = raw.model
   }
+  if (out.role === 'assistant' && isEffort(raw.reasoningEffort)) out.reasoningEffort = raw.reasoningEffort
   if (isSentAt(raw.sentAt)) out.sentAt = raw.sentAt
   if (raw.providerId !== undefined) {
     out.providerId = raw.providerId

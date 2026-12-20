@@ -38,13 +38,13 @@ function isPresetRow(row: Row): row is Preset {
 }
 
 /**
- * Optional fields that versions older than these fields drop when they sync, without changing
- * `updated`: `Topic.modelOverride`, `Topic.branchChoices`, `Message.providerId`, `Message.sentAt`,
- * `Message.cacheUsage` and `Preset.documentPrefix`.
+ * 旧版同步时会忽略这些字段，同时保留原来的 updated。
  */
 export function legacyDroppedFields(row: Row): readonly string[] {
-  if (isMessageRow(row)) return ['providerId', 'sentAt', 'cacheUsage']
-  if (isTopicRow(row)) return ['modelOverride', 'branchChoices']
+  if (isMessageRow(row)) return ['providerId', 'sentAt', 'cacheUsage', 'reasoningEffort']
+  if (isTopicRow(row)) return ['modelOverride', 'branchChoices', 'reasoningOverrides']
+  if ('models' in row) return ['reasoningLevels']
+  if ('presetId' in row) return ['reasoningEffort']
   if (isPresetRow(row)) return ['documentPrefix']
   return []
 }

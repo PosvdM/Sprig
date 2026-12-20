@@ -195,6 +195,13 @@ describe('MessageTime', () => {
 })
 
 describe('replyError', () => {
+  it('只在指定了档位且服务商返回参数错误时提示改回默认', () => {
+    const error = '请求失败（HTTP 422）'
+    expect(replyError({ mode: 'chat', error, reasoningEffort: 'high' })).toContain('改回默认')
+    expect(replyError({ mode: 'chat', error })).toBe(error)
+    expect(replyError({ mode: 'gemini', error: '请求失败（HTTP 500）', reasoningEffort: 'low' })).not.toContain('改回默认')
+  })
+
   it('hides internal tool protocol wording in gemini mode', () => {
     const internalErrors = [
       '模型没有读取文档，直接回复了内容',

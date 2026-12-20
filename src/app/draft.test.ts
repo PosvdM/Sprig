@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Assistant, Preset, Provider } from '../contracts'
 import { defaultPreset } from '../engine'
-import { follow, isDirty } from './draft'
+import { follow, isDirty, refreshProviderDraft } from './draft'
 
 const provider: Provider = { id: 'p', updated: 1, name: '本机', baseUrl: 'http://127.0.0.1:1/v1', models: [] }
 const assistant: Assistant = { id: 'a', updated: 1, name: '助手', system: '', providerId: 'p', model: 'm', mode: 'chat', presetId: 'g' }
@@ -33,6 +33,17 @@ describe('settings drafts', () => {
   it('a clean draft follows fetched models', () => {
     const fetched = { ...provider, models: ['a', 'b'], updated: 3 }
     expect(follow({ ...provider }, provider, fetched)).toBe(fetched)
+  })
+
+  it('服务商同址刷新时，保留未提交的增删与改名，采用最新能力', () => {
+    const base = { ...provider, models: ['a', 'b'] }
+    const draft = { ...base, models: ['b', 'c'], name: '改名' }
+    const source: Provider = { ...base, models: ['a', 'b', 'd'], reasoningLevels: { a: ['high'], b: ['low'], d: [] }, updated: 3 }
+    expect(refreshProviderDraft(draft, base, source)).toEqual({
+      ...draft, models: ['b', 'd', 'c'], reasoningLevels: { b: ['low'], d: [] },
+    })
+    expect(refreshProviderDraft({ ...draft, baseUrl: 'https://new.example/v1' }, base, source)).toBeNull()
+    expect(refreshProviderDraft(draft, base, { ...source, id: 'other' })).toBeNull()
   })
 
   it('a new row is dirty until saved', () => {

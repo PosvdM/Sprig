@@ -97,7 +97,7 @@ export async function startMockOpenAI(options = {}) {
       res.end(
         JSON.stringify({
           object: 'list',
-          data: models.map((id) => ({ id, object: 'model' })),
+          data: models.map((model) => typeof model === 'string' ? { id: model, object: 'model' } : model),
         }),
       )
       return

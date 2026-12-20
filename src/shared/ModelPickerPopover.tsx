@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, RotateCcw, Search, Settings2, X } from 'lucide-react'
 import type { ModelChoice, Provider, Tab } from '../contracts'
@@ -104,7 +104,7 @@ export function ModelPickerPopover({
       const entries: { model: string; custom?: boolean }[] = uniqueModels.map((model) => ({ model }))
 
       for (const sc of specialChoices) {
-        if (sc.providerId === p.id && !uniqueModels.includes(sc.model)) {
+        if (sc.providerId === p.id && !entries.some(entry => entry.model === sc.model)) {
           entries.unshift({ model: sc.model, custom: true })
         }
       }
@@ -137,6 +137,27 @@ export function ModelPickerPopover({
     return liveProviders.find((p) => p.id === defaultChoice.providerId)?.name
   }, [liveProviders, defaultChoice])
 
+  function navigate(e: KeyboardEvent<HTMLDivElement>) {
+    if (disabled || e.nativeEvent.isComposing || e.keyCode === 229) return
+    const search = e.target === searchRef.current
+    const keys = search ? ['ArrowDown', 'ArrowUp', 'Enter'] : ['ArrowDown', 'ArrowUp', 'Home', 'End']
+    if (!keys.includes(e.key)) return
+    const options = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="option"]'))
+    const i = options.indexOf(e.target as HTMLButtonElement)
+    if (!options.length || (!search && i < 0)) return
+    e.preventDefault()
+    if (e.key === 'Enter') {
+      // 只在搜索结果唯一时直接选用，避免误发重答。
+      if (query.trim() && options.length === 1) options[0].click()
+      return
+    }
+    const last = options.length - 1
+    if (e.key === 'ArrowUp' && i === 0) searchRef.current?.focus()
+    else if (e.key === 'Home') options[0].focus()
+    else if (e.key === 'End' || (e.key === 'ArrowUp' && search)) options[last].focus()
+    else options[Math.min(last, i + (e.key === 'ArrowDown' ? 1 : -1))].focus()
+  }
+
   if (!open) return null
 
   const title = mode === 'retry' ? '切换模型重新回答' : '选择当前话题模型'
@@ -155,6 +176,7 @@ export function ModelPickerPopover({
         role="dialog"
         aria-modal={asSheet ? 'true' : undefined}
         aria-label={title}
+        onKeyDown={navigate}
       >
         {asSheet && <div className="sp-sheet-handle" aria-hidden="true" />}
 

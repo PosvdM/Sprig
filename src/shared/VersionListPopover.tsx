@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, GitBranch, X } from 'lucide-react'
 import type { Message, Provider } from '../contracts'
+import { effortLabels } from '../reasoning'
 import { providerNameFor } from './modelChoice'
 import { replyError } from './MessageActions'
 import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
@@ -134,6 +135,7 @@ export function VersionListPopover({
                         {providerName ? ` · ${providerName}` : ''}
                       </span>
                     )}
+                    {sib.reasoningEffort && <span className="sp-pop-badge">思考 · {effortLabels[sib.reasoningEffort]}</span>}
                     {statusLabel && (
                       <span className={`sp-pop-badge${sib.status === 'error' ? ' is-danger' : ''}`}>
                         {statusLabel}

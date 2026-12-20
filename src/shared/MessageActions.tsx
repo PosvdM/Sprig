@@ -1,12 +1,21 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { Check, ChevronLeft, ChevronRight, RotateCcw, ThumbsUp, Trash2 } from 'lucide-react'
+import { Brain, Check, ChevronLeft, ChevronRight, RotateCcw, ThumbsUp, Trash2 } from 'lucide-react'
 import type { Engine, Message, Provider } from '../contracts'
+import { effortLabels } from '../reasoning'
 import { subtreeIds } from '../engine/messageTree'
 import { messageCacheUsage } from '../sync/schema'
 import { VersionListPopover } from './VersionListPopover'
 import './messages.css'
 
 const INTERNAL_GEMINI_ERROR = /文档|工具|read_document|write_document|写入正文|正文保存失败|模型最后的回复|超出轮次/
+
+function EffortTag({ message }: { message: Message }) {
+  const effort = message.reasoningEffort
+  if (message.role !== 'assistant' || !effort) return null
+  return <span className="sp-effort-tag" title={`请求的思考等级 · ${effortLabels[effort]}（${effort}）`}>
+    <Brain size={13} aria-hidden="true" />{effortLabels[effort]}
+  </span>
+}
 
 export type FormattedCacheRate = {
   text: string
@@ -80,6 +89,7 @@ export function MessageTime({ message }: { message: Message }) {
   }
   return (
     <span className="sp-message-stamp">
+      <EffortTag message={message} />
       {formatted && (
         <time className="sp-message-time" dateTime={formatted.iso} title={formatted.title}>
           {formatted.text}
@@ -93,9 +103,12 @@ export function MessageTime({ message }: { message: Message }) {
 }
 
 /** Hide internal tool-protocol wording on Gemini-mode replies while keeping actionable errors. */
-export function replyError(message: Pick<Message, 'mode' | 'error'>): string {
+export function replyError(message: Pick<Message, 'mode' | 'error' | 'reasoningEffort'>): string {
   if (message.mode === 'gemini' && INTERNAL_GEMINI_ERROR.test(message.error ?? '')) {
     return '回复未完成，请重试。'
+  }
+  if (message.reasoningEffort && /^请求失败（HTTP (400|422)）$/.test(message.error ?? '')) {
+    return message.error + '。若服务商不支持所选思考等级，请改回默认后重试。'
   }
   return message.error || '回复生成失败，请重试。'
 }
@@ -239,7 +252,7 @@ export function MessageGroup({
             const isCtx = v.id === active.id
             const isPend = v.status === 'pending'
             const isErr = v.status === 'error'
-            const modelHint = v.model ? ` · ${v.model}` : ''
+            const modelHint = (v.model ? ` · ${v.model}` : '') + (v.reasoningEffort ? ` · 思考${effortLabels[v.reasoningEffort]}` : '')
             const stateHint = isPend ? '（生成中）' : isErr ? '（出错）' : isCtx ? '（当前上下文）' : ''
             return (
               <button

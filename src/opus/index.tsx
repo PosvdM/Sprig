@@ -11,6 +11,7 @@ import {
 import type { Assistant, Message, Mode, ModelChoice, ViewProps } from '../contracts'
 import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
 import { providerNameFor, resolveEffectiveModel } from '../shared/modelChoice'
+import { ReasoningPicker } from '../shared/ReasoningPicker'
 import { ModelPickerPopover } from '../shared/ModelPickerPopover'
 import { PendingState } from '../shared/PendingState'
 import { useLongPress } from '../shared/useLongPress'
@@ -427,9 +428,11 @@ export default function OpusView({ state, engine, theme, settings, sync, syncSta
         onClick={() => setTopicModelOpen(o => !o)}
       >
         {effectiveModel.isOverride && <span className="op-model-dot" aria-hidden="true" />}
-        <span className="op-model-text">{modelDisplay}</span>
+        <span className="op-model-text"><bdi>{modelDisplay}</bdi></span>
         <ChevronDown size={13} className="op-model-chev" aria-hidden="true" />
       </button>
+      <ReasoningPicker ui="opus" theme={theme} assistant={assistant} topic={topic} model={effectiveModel}
+        engine={engine} settings={settings} disabled={state.busy} />
       <span className="op-mode" role="radiogroup" aria-label="对话模式">
         {(['chat', 'gemini'] as Mode[]).map(mode => (
           <button

@@ -1,4 +1,6 @@
 // Draft rules shared by the settings editors for providers, assistants and presets.
+import type { Provider } from '../contracts'
+import { cleanLevels } from '../reasoning'
 
 /** Row content without `updated`, which the engine refreshes on every save. Key order does not matter. */
 export function content(row: object) {
@@ -14,6 +16,18 @@ export function content(row: object) {
 export function follow<T extends object>(draft: T, base: T | null, source: T): T | null {
   const edited = !base || content(draft) !== content(base)
   return !edited || content(draft) === content(source) ? source : null
+}
+
+/** 同一地址拉取或同步模型时保留用户刚刚增删的模型，能力只取最新的服务商记录。 */
+export function refreshProviderDraft(draft: Provider, base: Provider, source: Provider): Provider | null {
+  if (draft.id !== source.id || base.id !== source.id || draft.baseUrl.trim() !== source.baseUrl || base.baseUrl !== source.baseUrl) return null
+  const original = new Set(base.models)
+  const edited = new Set(draft.models)
+  const models = [...new Set([
+    ...source.models.filter(id => !original.has(id) || edited.has(id)),
+    ...draft.models.filter(id => !original.has(id)),
+  ])]
+  return { ...draft, models, reasoningLevels: cleanLevels(source.reasoningLevels, models) }
 }
 
 /** True when the draft differs from the stored row, ignoring `updated`. */
