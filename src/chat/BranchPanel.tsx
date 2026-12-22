@@ -23,12 +23,14 @@ export function treeScroll(id: string, center: boolean, smooth = false) {
 
 const statusText = (m: Message) => ({ pending: '生成中', error: '出错', cancelled: '已停止', done: '' })[m.status]
 
-export function BranchPanel({ conv, leaves, open, overlay, busy, onPick, onLocate, onClose }: {
+export function BranchPanel({ conv, leaves, open, overlay, anchorEl, busy, onPick, onLocate, onClose }: {
   conv: Conversation
   leaves: number
   open: boolean
   /** 浮在聊天区上，而不是并排显示。 */
   overlay: boolean
+  /** 面板关闭后焦点回到这里。 */
+  anchorEl: HTMLElement | null
   busy: boolean
   onPick: (id: string, onPath: boolean) => void
   /** 在聊天区定位一条消息。 */
@@ -41,7 +43,7 @@ export function BranchPanel({ conv, leaves, open, overlay, busy, onPick, onLocat
   const branches = useMemo(() => layout(conv, expanded), [conv, expanded])
   useEffect(() => { setExpanded(new Set()) }, [topicId])
   const asideRef = useRef<HTMLElement>(null)
-  useFloatingFocus({ open: overlay && open, popoverRef: asideRef, initial: '[aria-label="收起分支树"]' })
+  useFloatingFocus({ open: overlay && open, popoverRef: asideRef, anchorEl, initial: '[aria-label="收起分支树"]' })
 
   // 打开面板或切换分支后，把当前末端滚到树的可见范围内。
   useEffect(() => {

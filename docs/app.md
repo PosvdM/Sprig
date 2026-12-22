@@ -19,7 +19,7 @@
 - 侧栏话题按最近更新的自然日分为「今天」「昨天」「近 7 天」「更早」（`groupTopics`，`src/chat/tree.ts`）。
 - 颜色变量集中在 `src/app/theme.css`，深色主题只覆盖变量。粉色表示可操作和已选中，绿色表示当前对话路径、上下文和同步正常。
 - 删除、清除 Key 和恢复默认使用应用内的确认框 `src/shared/ConfirmDialog.tsx`，不使用浏览器的 `confirm()`。确认期间后台同步仍可能改动数据，删除服务商、助手和预设前用 `sameVersion`（`src/app/Settings.tsx`）核对版本，不一致时不删除。确认针对的对象变化或被删除时，`useConfirm` 自动取消确认框。
-- 浮层都用 `src/shared/useFloatingPosition.ts` 中的 `useDismissLayer` 关闭，用 `useFloatingFocus` 移入和归还焦点。底部面板的遮罩在 `click` 时关闭，按下时关闭会让点击落到下面的内容上。浮层叠放时只有最上层响应 Esc 和外部点击。
+- 浮层都用 `src/shared/useFloatingPosition.ts` 中的 `useDismissLayer` 关闭，用 `useFloatingFocus` 移入和归还焦点。底部面板的遮罩在 `click` 时关闭，按下时关闭会让点击落到下面的内容上。浮层叠放时只有最上层响应 Esc 和外部点击，这次点击不会再触发下面的内容。
 - 侧栏抽屉或浮动的分支面板打开时，被盖住的区域设为 `inert`。
 
 ## 启动流程与异常库保护
@@ -79,7 +79,7 @@
 ## 话题分支与生成状态
 
 - `engine.forkTopic(messageId)` 复制当前路径并切换到同一助手下的新话题。选中回复时复制到该回复为止。选中提问时只复制此前的对话，把提问放入新话题的输入框，用户可修改后发送。草稿只在当前界面保留，未发送前不会写入聊天记录。新话题标题为「分支 · 」加原标题（原标题已有该前缀时不再叠加），并沿用原话题的 `modelOverride` 和 `reasoningOverrides`，不复制 `branchChoices`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`、`reasoningEffort`、`cacheUsage`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成或正在写入最终状态的回复时拒绝分支。
-- `Snapshot.generation`（`{ messageId, startedAt }`）在每次生成开始时记录助手回复的 ID 和 `Date.now()`，与 `busy` 同时设置和清除，供界面显示已等待的秒数。它只存在于内存快照，不入库、不同步。未发请求就记为错误的回复（如缺少模型或预设）不设置该字段。
+- `Snapshot.generation`（`{ messageId, startedAt }`）在每次生成开始时记录助手回复的 ID 和 `Date.now()`，与 `busy` 同时设置和清除，供界面显示已等待的秒数。它只存在于内存快照，不入库、不同步。`Snapshot.errorSeq` 同样只在内存中，随每次报错递增，界面用它区分重复出现的错误和用户已关闭的错误。未发请求就记为错误的回复（如缺少模型或预设）不设置该字段。
 
 ## 消息编辑、删除与版本对比
 

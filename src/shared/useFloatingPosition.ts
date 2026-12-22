@@ -135,6 +135,22 @@ export function useFloatingPosition({
 /** 打开中的浮层，后打开的在末尾。 */
 const layers: object[] = []
 
+/** 吃掉这次按下随后产生的点击。没有产生点击时（如滑动或右键），下一次按下前失效，不影响键盘触发的点击。 */
+function swallowClick() {
+  const onClick = (e: MouseEvent) => {
+    stop()
+    if (e.detail === 0) return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  const stop = () => {
+    window.removeEventListener('click', onClick, true)
+    window.removeEventListener('pointerdown', stop, true)
+  }
+  window.addEventListener('click', onClick, true)
+  window.addEventListener('pointerdown', stop, true)
+}
+
 /**
  * Dismisses a floating popover on Escape (capturing before outer drawers/modals)
  * and pointerdown outside both the popover and optional trigger element.
@@ -184,6 +200,8 @@ export function useDismissLayer({
       if (target.classList.contains('sp-sheet-scrim') && target.parentElement === popover?.parentElement) return
       if (anchorEl?.contains(target)) return
       if (triggerRef?.current?.contains(target)) return
+      // 下面还有浮层时，这次点击只用来关闭最上层。
+      if (layers.length > 1) swallowClick()
       onClose()
     }
 

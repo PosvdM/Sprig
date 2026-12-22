@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { askDeleteMessage } from './ui.mjs'
+import { acceptConfirm, askDeleteMessage, closeSettings, openSettings } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -759,13 +759,30 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       await page.keyboard.press('Escape')
       await versions.waitFor({ state: 'hidden' })
 
+      // 生成中删除当前助手会被拒绝。重复同样的操作时，关掉的提示要再次出现
+      const failDelete = async () => {
+        const settings = await openSettings(page)
+        await settings.getByRole('tab', { name: '助手' }).click()
+        await settings.getByRole('button', { name: '删除', exact: true }).click()
+        await acceptConfirm(page, '删除')
+        await closeSettings(page)
+      }
+      const notice = page.locator('.ch-error', { hasText: '这个助手正在生成回复，请先停止' })
+      await failDelete()
+      await notice.locator('button').click()
+      assert.equal(await notice.count(), 0)
+      await failDelete()
+      await notice.waitFor({ state: 'visible' })
+
       // 停止生成后恢复可切换
       await page.locator('button.ch-send.is-stop').click()
       await hung.abortedPromise
+      await notice.locator('button').click()
       await page.locator('.sp-compare .sp-version.is-pending').waitFor({ state: 'hidden', timeout: 10_000 })
       assert.equal(await wrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), false)
       await wrap.locator('button[aria-label="下一上下文版本"]').click()
       assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+      assert.equal(await notice.count(), 0, '之后的操作成功时，已关闭的旧错误不得重新出现')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

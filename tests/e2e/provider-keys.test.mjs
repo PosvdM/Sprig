@@ -509,7 +509,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
     }
   })
 
-  it('删除确认框打开时，对象被后台同步删除：确认框自动取消，之后不再出现', async () => {
+  it('删除确认框打开时，对象被后台同步修改则不删除，被删除则自动取消确认框，之后不再出现', async () => {
     const davUrl = `${dav.base}/sprig-e2e-confirm/`
     const a = await openDevice(browser, vite.url)
     const b = await openDevice(browser, vite.url)
@@ -520,17 +520,35 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await synced(b.dialog)
 
       await b.dialog.getByRole('tab', { name: '涩涩预设' }).click()
-      await b.dialog.getByRole('button', { name: '删除', exact: true }).click()
+      const remove = b.dialog.getByRole('button', { name: '删除', exact: true })
       const confirm = b.page.locator('dialog.sp-confirm')
+      const syncB = () => b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await remove.click()
       await confirm.waitFor({ state: 'visible' })
 
+      // 设备 A 改名：设备 B 确认的是旧版本，不删除
+      await a.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await a.dialog.getByRole('group', { name: '名称' }).locator('input').fill('远端改过的预设')
+      await a.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+      await syncB()
+      const renamed = b.dialog.locator('.sp-list button', { hasText: '远端改过的预设' })
+      await renamed.waitFor()
+      await acceptConfirm(b.page, '删除')
+      await b.dialog.locator('.sp-note.is-error', { hasText: '没有删除' }).waitFor()
+      assert.equal(await renamed.count(), 1)
+
+      // 设备 A 删除：设备 B 的确认框自动取消
+      await remove.click()
+      await confirm.waitFor({ state: 'visible' })
       await a.dialog.getByRole('tab', { name: '涩涩预设' }).click()
       await a.dialog.getByRole('button', { name: '删除', exact: true }).click()
       await acceptConfirm(a.page, '删除')
       await saveAndSync(a.dialog)
       await synced(a.dialog)
 
-      await b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await syncB()
       await b.dialog.getByText('还没有涩涩预设').waitFor()
       assert.equal(await confirm.count(), 0)
       await b.dialog.getByRole('button', { name: /添加预设/ }).click()

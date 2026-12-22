@@ -36,8 +36,10 @@ export type CacheUsage = { promptTokens: number; cachedTokens: number }
 export type Message = Row & { sentAt?: number; topicId: string; parentId: string | null; role: 'user' | 'assistant'; text: string; status: 'pending' | 'done' | 'error' | 'cancelled'; mode: Mode; error?: string; model?: string; providerId?: string; reasoningEffort?: ReasoningEffort; trace?: Record<string,unknown>[]; cacheUsage?: CacheUsage }
 export type Library = { providers: Provider[]; assistants: Assistant[]; presets: Preset[]; topics: Topic[]; messages: Message[] }
 // keyRevision: increases after each API Key write or removal on this device; never stored or synced.
+// errorSeq: with `error`, increases each time an error is raised, so a view can tell a repeated error from one the
+// user has dismissed; never stored or synced.
 // generation: while busy, the reply being generated and when it started (`Date.now()`); never stored or synced.
-export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string; keyRevision?: number; generation?: { messageId: string; startedAt: number } }
+export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string; errorSeq?: number; keyRevision?: number; generation?: { messageId: string; startedAt: number } }
 export interface Engine {
   getSnapshot(): Snapshot
   subscribe(fn: () => void): () => void

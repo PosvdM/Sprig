@@ -89,13 +89,14 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
   const [editing, setEditing] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
-  const [dismissed, setDismissed] = useState<string | null>(null)
+  const [dismissed, setDismissed] = useState<number | undefined>()
   const [menu, setMenu] = useState<Anchored<{ message: Message }>>(null)
   const [retryPicker, setRetryPicker] = useState<Anchored<{ message: Message }>>(null)
   const [versions, setVersions] = useState<Anchored<{ message: Message; siblings: Message[] }>>(null)
   const [deleting, setDeleting] = useState<{ message: Message; ids: Set<string> } | null>(null)
 
   const root = useRef<HTMLDivElement>(null)
+  const branchRef = useRef<HTMLButtonElement>(null)
   useKeyboardFit(root)
 
   // 草稿按话题保存在内存中，切换话题后各自保留。
@@ -110,7 +111,6 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
 
   useEffect(() => { setEditing(null) }, [state.topicId])
   useEffect(() => { if (state.busy) { setPickerOpen(false); setRetryPicker(null) } }, [state.busy])
-  useEffect(() => { if (!state.error) setDismissed(null) }, [state.error])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || confirmOpen()) return
@@ -149,15 +149,10 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
 
   /* ---------- 操作 ---------- */
 
-  // 开始新操作前调用。引擎重复同一条错误时文字不变，不清除关闭记录就不会再次显示。
-  const clearNotice = useCallback(() => {
-    setLocalError(null)
-    setDismissed(null)
-  }, [])
   const run = useCallback((start: () => Promise<unknown>) => {
-    clearNotice()
+    setLocalError(null)
     start().catch(e => setLocalError(errorText(e)))
-  }, [clearNotice])
+  }, [])
 
   const send = () => {
     const text = draft.trim()
@@ -171,7 +166,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
     }
     const key = draftKey
     setDraft('')
-    clearNotice()
+    setLocalError(null)
     stick.current = true
     engine.send(text).catch(e => {
       setLocalError(errorText(e))
@@ -212,7 +207,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
     }, 260)
   }
 
-  const choose = (id: string) => { if (!state.busy) { clearNotice(); engine.chooseBranch(id) } }
+  const choose = (id: string) => { if (!state.busy) { setLocalError(null); engine.chooseBranch(id) } }
 
   const actions: MessageActions = {
     copy: m => {
@@ -240,7 +235,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
     {
       id: 'fork', label: '复制至新话题', icon: <CopyPlus size={14} />, disabled: state.busy,
       onSelect: () => {
-        clearNotice()
+        setLocalError(null)
         const fork = engine.forkTopic(menu.message.id)
         if (fork?.draft !== undefined) drafts.current.set(fork.topicId, fork.draft)
       },
@@ -256,21 +251,21 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
   const source = retryPicker?.message
   const retryChoice = source?.providerId && source.model?.trim() ? { providerId: source.providerId, model: source.model.trim() } : null
 
-  const rawError = localError ?? (state.error !== dismissed ? state.error : undefined)
+  const rawError = localError ?? (state.errorSeq !== dismissed ? state.error : undefined)
   const sideShown = mobile ? drawer : sideOpen
   const sideLabel = mobile ? '打开话题列表' : sideOpen ? '收起侧栏' : '展开侧栏'
 
   return (
     <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')}>
       <Sidebar state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
-        open={sideShown} overlay={mobile} covered={compact && treeOpen} onClose={() => setDrawer(false)} onAct={clearNotice} />
+        open={sideShown} overlay={mobile} covered={compact && treeOpen} onClose={() => setDrawer(false)} />
       {mobile && drawer && <div className="ch-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
 
       <main className="ch-main" inert={(mobile && drawer) || (compact && treeOpen)}>
         <header className="ch-bar">
           <Icon label={sideLabel} onClick={() => (mobile ? setDrawer(true) : setSideOpen(o => !o))}>{mobile ? <Menu size={19} /> : <PanelLeft size={17} />}</Icon>
           <h1 className="ch-title" title={topic?.title || undefined}>{topic ? topic.title || '未命名话题' : assistant ? '新话题' : 'Sprig'}</h1>
-          <button type="button" className={'ch-branch-btn' + (treeOpen ? ' is-on' : '')} onClick={() => setTreeOpen(o => !o)} aria-expanded={treeOpen}
+          <button ref={branchRef} type="button" className={'ch-branch-btn' + (treeOpen ? ' is-on' : '')} onClick={() => setTreeOpen(o => !o)} aria-expanded={treeOpen}
             aria-label={(treeOpen ? '收起分支树' : '展开分支树') + (leaves > 1 ? `，共 ${leaves} 条分支` : '')}>
             <GitBranch size={16} aria-hidden="true" /><span className="ch-branch-label">分支</span>{leaves > 1 && <span className="ch-branch-count">{leaves}</span>}
           </button>
@@ -299,15 +294,15 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
         {rawError && (
           <div className="ch-error" role="alert">
             <span>{redactText(rawError, 400)}</span>
-            <Icon label="关闭提示" onClick={() => { setLocalError(null); if (state.error) setDismissed(state.error) }}><X size={15} /></Icon>
+            <Icon label="关闭提示" onClick={() => { setLocalError(null); setDismissed(state.errorSeq) }}><X size={15} /></Icon>
           </div>
         )}
         <Composer engine={engine} assistant={assistant} topic={topic} providers={providers} model={model} busy={state.busy} draft={draft} onDraft={setDraft} onSend={send}
-          pickerOpen={pickerOpen} onPicker={setPickerOpen} onChanged={clearNotice} away={away && path.length > 0} onBottom={() => follow('smooth')} touch={mobile || coarse} settings={settings} />
+          pickerOpen={pickerOpen} onPicker={setPickerOpen} onChanged={() => setLocalError(null)} away={away && path.length > 0} onBottom={() => follow('smooth')} touch={mobile || coarse} settings={settings} />
       </main>
 
       {treeOpen && compact && <div className="ch-scrim is-tree" onClick={() => setTreeOpen(false)} aria-hidden="true" />}
-      <BranchPanel conv={conv} leaves={leaves} open={treeOpen} overlay={compact} busy={state.busy} onPick={pick} onLocate={locate} onClose={() => setTreeOpen(false)} />
+      <BranchPanel conv={conv} leaves={leaves} open={treeOpen} overlay={compact} anchorEl={branchRef.current} busy={state.busy} onPick={pick} onLocate={locate} onClose={() => setTreeOpen(false)} />
 
       <ModelPickerPopover open={Boolean(retryPicker)} mode="retry" anchorEl={retryPicker?.anchorEl ?? null} providers={providers}
         currentChoice={model.choice} defaultChoice={model.defaultChoice} messageChoice={retryChoice} disabled={state.busy}
@@ -320,7 +315,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
         preferredPlacement="top" items={menuItems} onClose={() => setMenu(null)} />
       {deleting && (
         <ConfirmDialog {...deleteMessageRequest(deleting.message, deleting.ids)} disabled={state.busy}
-          onConfirm={() => { clearNotice(); engine.deleteMessage(deleting.message.id, deleting.ids) }} onClose={() => setDeleting(null)} />
+          onConfirm={() => { setLocalError(null); engine.deleteMessage(deleting.message.id, deleting.ids) }} onClose={() => setDeleting(null)} />
       )}
     </div>
   )

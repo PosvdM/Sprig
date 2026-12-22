@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronsUpDown, Cloud, CloudAlert, CloudOff, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Settings, Trash2, X } from 'lucide-react'
 import type { Assistant, Engine, Snapshot, Topic, ViewProps } from '../contracts'
@@ -18,7 +18,7 @@ const titleOf = (t: Topic) => t.title || '未命名话题'
 const syncLabels: Record<ViewProps['syncState'], string> = { off: '同步未开启', syncing: '正在同步', ok: '已同步', error: '同步失败，点按重试' }
 const syncIcons = { off: CloudOff, syncing: RefreshCw, ok: Cloud, error: CloudAlert }
 
-export function Sidebar({ state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, covered, onClose, onAct }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
+export function Sidebar({ state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, covered, onClose }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
   state: Snapshot
   engine: Engine
   assistants: Assistant[]
@@ -30,8 +30,6 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
   /** 被浮动的分支面板盖住，不能获得焦点。 */
   covered: boolean
   onClose: () => void
-  /** 操作话题前调用，让上次关掉的错误提示在再次出错时重新显示。 */
-  onAct: () => void
 }) {
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -63,11 +61,18 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
 
   const finishRename = (topic: Topic, value: string) => {
     const title = value.trim()
-    if (title && title !== topic.title) { onAct(); engine.renameTopic(topic.id, title) }
+    if (title && title !== topic.title) engine.renameTopic(topic.id, title)
     setRenaming(null)
   }
 
   const asideRef = useRef<HTMLElement>(null)
+  // 用键盘结束重命名后，焦点回到该话题。点别处而失焦时不抢回。
+  const refocus = useRef<string | null>(null)
+  useEffect(() => {
+    if (renaming || !refocus.current) return
+    asideRef.current?.querySelector<HTMLElement>(`[data-topic="${CSS.escape(refocus.current)}"]`)?.focus()
+    refocus.current = null
+  }, [renaming])
   useFloatingFocus({ open: overlay && open, popoverRef: asideRef, initial: '[aria-label="关闭"]' })
 
   const SyncIcon = syncIcons[syncState]
@@ -101,13 +106,13 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
                     <input className="ch-rename" defaultValue={t.title} autoFocus aria-label="话题名称" maxLength={120}
                       onFocus={e => e.target.select()}
                       onKeyDown={e => {
-                        if (e.key === 'Escape') { e.stopPropagation(); setRenaming(null) }
-                        if (e.key === 'Enter' && !isImeEnter(e)) finishRename(t, e.currentTarget.value)
+                        if (e.key === 'Escape') { e.stopPropagation(); refocus.current = t.id; setRenaming(null) }
+                        if (e.key === 'Enter' && !isImeEnter(e)) { refocus.current = t.id; finishRename(t, e.currentTarget.value) }
                       }}
                       onBlur={e => finishRename(t, e.target.value)} />
                   ) : (
                     <>
-                      <button type="button" className="ch-topic-main" title={titleOf(t)} aria-current={t.id === state.topicId}
+                      <button type="button" className="ch-topic-main" data-topic={t.id} title={titleOf(t)} aria-current={t.id === state.topicId}
                         onClick={() => {
                           if (longPress.consumeSuppressedClick(t.id)) return
                           engine.chooseTopic(t.id)
@@ -145,7 +150,7 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
         items={topicItems} onClose={() => setTopicMenu(null)} />
       {deleting && (
         <ConfirmDialog title="删除这个话题？" body={`「${titleOf(deleting)}」及其中的全部消息将被删除。`} action="删除"
-          disabled={locked(deleting.id)} onConfirm={() => { onAct(); engine.deleteTopic(deleting.id) }} onClose={() => setDeleting(null)} />
+          disabled={locked(deleting.id)} onConfirm={() => engine.deleteTopic(deleting.id)} onClose={() => setDeleting(null)} />
       )}
     </aside>
   )

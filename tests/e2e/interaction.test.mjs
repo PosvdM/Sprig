@@ -146,6 +146,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await input.fill('不保存的名称')
     await page.keyboard.press('Escape')
     assert.equal((await row.locator('.ch-topic-title').innerText()).trim(), '雨夜来信')
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), '雨夜来信')
   }))
 
   it('5. 再次点击触发按钮关闭浮层', () => withPage({}, async (page) => {
@@ -187,12 +188,36 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     const row = await page.locator('.ch-topic-main').nth(2).boundingBox()
     await page.touchscreen.tap(row.x + 40, row.y + row.height / 2)
     await menu.waitFor({ state: 'hidden' })
+    await page.waitForTimeout(300)
+    assert.equal(await list.isVisible(), true)
+    await page.touchscreen.tap(row.x + 40, row.y + row.height / 2)
     await list.waitFor({ state: 'hidden' })
     await page.waitForTimeout(300)
     assert.equal(await topicTitle(page), title)
   }))
 
-  it('7. 设置盖在浮动的分支面板上时，Esc 先关设置；抽屉和面板打开时焦点不落到下面', () => withPage({}, async (page) => {
+  it('7. 桌面：助手菜单叠在列表上时，点话题或另一个助手只关闭菜单', () => withPage({}, async (page) => {
+    const title = await topicTitle(page)
+    const list = await openAssistants(page)
+    const menu = page.getByRole('menu', { name: '助手操作菜单' })
+    const item = (name) => list.locator('.ch-asst-main', { hasText: name })
+    // 菜单在光标下方展开，「写作搭档」在它上方，不会被盖住。
+    for (const outside of [page.locator('.ch-topic-main').last(), item('写作搭档')]) {
+      await item('通用助手').click({ button: 'right' })
+      await menu.waitFor({ state: 'visible' })
+      const box = await outside.boundingBox()
+      await page.mouse.click(box.x + box.width - 20, box.y + box.height / 2)
+      await menu.waitFor({ state: 'hidden' })
+      await page.waitForTimeout(150)
+      assert.equal(await list.isVisible(), true)
+      assert.equal(await topicTitle(page), title)
+    }
+    await item('随手翻译').click()
+    await list.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('.ch-asst-current .ch-asst-name').innerText(), '随手翻译')
+  }))
+
+  it('8. 设置盖在浮动的分支面板上时，Esc 先关设置；抽屉和面板打开时焦点不落到下面', () => withPage({}, async (page) => {
     await page.locator('button.ch-branch-btn').click()
     const dialog = await openSettings(page)
     await page.setViewportSize({ width: 1000, height: 800 })
@@ -205,6 +230,16 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.locator('aside.ch-tree').waitFor({ state: 'hidden' })
     assert.equal(await page.locator('main.ch-main').evaluate((el) => el.inert), false)
 
+    // 从消息菜单打开面板，关闭后焦点回到「分支」按钮
+    await page.locator('article.ch-msg.is-user').first().locator('button[aria-label="更多操作"]').focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'menuitem')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.activeElement?.closest('.ch-tree'))
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.activeElement?.classList.contains('ch-branch-btn'))
+
     await page.setViewportSize({ width: 390, height: 844 })
     await page.locator('button[aria-label="打开话题列表"]').focus()
     await page.keyboard.press('Enter')
@@ -214,7 +249,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '打开话题列表')
   }))
 
-  it('8. 触屏长按侧栏顶部的当前助手可直接编辑', () => withPage(phone, async (page, context) => {
+  it('9. 触屏长按侧栏顶部的当前助手可直接编辑', () => withPage(phone, async (page, context) => {
     await page.locator('button[aria-label="打开话题列表"]').tap()
     await page.waitForTimeout(300)
     const box = await page.locator('.ch-asst-current').boundingBox()

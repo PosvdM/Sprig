@@ -203,3 +203,17 @@ describe('a key bound to an earlier address', () => {
     expect(await engine.hasStoredKey!('missing')).toBe(false)
   })
 })
+
+describe('errorSeq', () => {
+  it('increases for every raised error, even with the same text, and not for a successful operation', async () => {
+    const engine = await createEngine(mock({ library: null }).platform)
+    engine.chooseTopic('missing')
+    const first = engine.getSnapshot()
+    expect(first.error).toBe('话题不存在')
+    engine.renameTopic(first.topicId, '改名成功')
+    expect(engine.getSnapshot().errorSeq).toBe(first.errorSeq)
+    engine.chooseTopic('missing')
+    expect(engine.getSnapshot().error).toBe(first.error)
+    expect(engine.getSnapshot().errorSeq).toBe(first.errorSeq! + 1)
+  })
+})
