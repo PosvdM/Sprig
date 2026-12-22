@@ -148,7 +148,7 @@ export function leafCount(conv: Conversation): number {
   return n
 }
 
-const OPUS_REDACT: RedactOptions = {
+const REDACT: RedactOptions = {
   fieldMask: '••••',
   credentialMask: '••••',
   keyMask: '••••',
@@ -161,15 +161,15 @@ const OPUS_REDACT: RedactOptions = {
 
 /** 隐藏字符串中可能出现的密钥、鉴权头、带凭据地址和本机用户目录，并限制显示长度。 */
 export function redactText(input: string, maxLength = 4000): string {
-  return redactTraceString(input, OPUS_REDACT, maxLength)
+  return redactTraceString(input, REDACT, maxLength)
 }
 
 /** 递归隐藏工具明细中的密钥、请求头等传输信息，并截断过长字符串。 */
 export function redact(value: unknown, depth = 0): unknown {
-  return redactTraceValue(value, OPUS_REDACT, depth)
+  return redactTraceValue(value, REDACT, depth)
 }
 
-function legacyOpusLabel(entry: Record<string, unknown>): string {
+function legacyLabel(entry: Record<string, unknown>): string {
   const raw = [entry.name, entry.tool, entry.type, entry.kind, entry.action].find(v => typeof v === 'string') as string | undefined
   if (!raw) return '工具调用'
   if (/write|save|put/i.test(raw)) return '涩涩模式 · 写入'
@@ -178,20 +178,38 @@ function legacyOpusLabel(entry: Record<string, unknown>): string {
 }
 
 export function traceLabel(entry: Record<string, unknown>): string {
-  return labelTraceEntry(entry, legacyOpusLabel)
+  return labelTraceEntry(entry, legacyLabel)
 }
 
 /** 将真实引擎的 OpenAI wire trace 以及历史旧格式统一整理为可阅读、已脱敏的步骤列表。 */
 export function parseTrace(trace: Record<string, unknown>[] | undefined): TraceItem[] {
   return parseSharedTrace(trace, {
-    redact: OPUS_REDACT,
+    redact: REDACT,
     summaryLength: 48,
     writeSummaryLength: 38,
-    legacyTitle: raw => legacyOpusLabel(raw),
+    legacyTitle: raw => legacyLabel(raw),
   })
 }
 
 export function preview(text: string, n = 22): string {
   const s = text.replace(/\s+/g, ' ').trim()
   return s ? (s.length > n ? s.slice(0, n) + '…' : s) : '（空）'
+}
+
+export type TopicGroup = { label: string; topics: Topic[] }
+
+/** 按最近更新的日期给话题分组，组内保持传入顺序，不返回空组。 */
+export function groupTopics(topics: Topic[], now = Date.now()): TopicGroup[] {
+  const day = new Date(now)
+  day.setHours(0, 0, 0, 0)
+  const startOf = (daysAgo: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() - daysAgo).getTime()
+  const bounds: [string, number][] = [['今天', startOf(0)], ['昨天', startOf(1)], ['近 7 天', startOf(6)], ['更早', -Infinity]]
+  const groups = bounds.map(([label]) => ({ label, topics: [] as Topic[] }))
+  for (const topic of topics) groups[bounds.findIndex(([, from]) => topic.updated >= from)]?.topics.push(topic)
+  return groups.filter(group => group.topics.length > 0)
+}
+
+/** 一个助手名下未删除的话题，最近更新的在前。 */
+export function topicsOf(topics: Topic[], assistantId: string): Topic[] {
+  return topics.filter(t => !t.deleted && t.assistantId === assistantId).sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id))
 }

@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Brain, Check, ChevronDown, Settings2, X } from 'lucide-react'
+import { Brain, Check, Settings2, X } from 'lucide-react'
 import type { Assistant, ReasoningOverride, Topic, ViewProps } from '../contracts'
 import { effortLabels, resolveReasoning } from '../reasoning'
 import { modelChoiceEquals, type EffectiveModel } from './modelChoice'
 import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
-type Props = Pick<ViewProps, 'engine' | 'theme' | 'settings'> & {
-  ui: 'opus' | 'neon'
+type Props = Pick<ViewProps, 'engine' | 'settings'> & {
   assistant: Assistant | null | undefined
   topic: Topic | null | undefined
   model: EffectiveModel
@@ -27,7 +26,7 @@ export function ReasoningPicker({ assistant, topic, model, ...props }: Props) {
 
 type Selection = ReasoningOverride['effort'] | null
 
-function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, resolved }:
+function Menu({ engine, disabled, settings, assistantId, modelName, resolved }:
   Omit<Props, 'assistant' | 'topic' | 'model'> & {
     assistantId?: string
     modelName: string
@@ -37,7 +36,7 @@ function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, r
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const asSheet = useViewportSheet(open)
-  const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet, align: 'end' })
+  const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet, preferredPlacement: 'top' })
   const close = () => {
     setOpen(false)
     triggerRef.current?.focus({ preventScroll: true })
@@ -74,11 +73,10 @@ function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, r
       aria-label={`思考等级，当前${current}`} title={disabled ? '正在生成回复，暂不可切换思考等级' : `思考等级 · ${current}`}
       className={`sp-effort${effort ? ' is-set' : ''}`} onClick={() => setOpen(!open)}>
       <Brain size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{effort ? <><span className="sp-effort-prefix">思考 · </span>{current}</> : '思考'}</span>
-      <ChevronDown className="sp-effort-chevron" size={13} aria-hidden="true" />
+      <span>{effort ? current : '思考'}</span>
     </button>
     {open && createPortal(
-      <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
+      <div className="sp-layer">
         {asSheet && <div className="sp-sheet-scrim" aria-hidden="true" />}
         <div ref={popoverRef} role="dialog" aria-label="思考等级" aria-modal={asSheet || undefined}
           className={`sp-pop is-effort${asSheet ? ' is-sheet' : ''}`} style={style}>

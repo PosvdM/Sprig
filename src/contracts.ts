@@ -1,4 +1,4 @@
-// Public contract shared by the two views, local engine, platform and sync adapters.
+// Public contract shared by the chat view, local engine, platform and sync adapters.
 export type Mode = 'chat' | 'gemini'
 export type Theme = 'light' | 'dark' | 'system'
 // `base`: on a tombstone, the `updated` of the version the deleting device saw. Merging keeps edits newer than it.
@@ -114,7 +114,6 @@ export type Tab = 'models' | 'assistants' | 'presets' | 'sync' | 'appearance'
 export interface ViewProps {
   state: Snapshot
   engine: Engine
-  theme: 'light' | 'dark'
   /** Opens the settings window; `editAssistantId` selects that assistant on the `assistants` tab. */
   settings: (tab?: Tab, editAssistantId?: string) => void
   sync: () => void

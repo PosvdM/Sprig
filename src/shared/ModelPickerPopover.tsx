@@ -8,8 +8,6 @@ import './shared.css'
 
 export interface ModelPickerPopoverProps {
   open: boolean
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   mode: 'topic' | 'retry'
   anchorEl: HTMLElement | null
   triggerRef?: React.RefObject<HTMLElement | null>
@@ -39,8 +37,6 @@ type ProviderGroup = {
 
 export function ModelPickerPopover({
   open,
-  ui,
-  theme,
   mode,
   anchorEl,
   triggerRef,
@@ -167,7 +163,7 @@ export function ModelPickerPopover({
       : '跨服务商选用模型，仅作用于当前话题'
 
   const content = (
-    <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
+    <div className="sp-layer">
       {asSheet && <div className="sp-sheet-scrim" onClick={onClose} aria-hidden="true" />}
       <div
         ref={popoverRef}

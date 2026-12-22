@@ -1,8 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { Brain, Check, ChevronLeft, ChevronRight, RotateCcw, ThumbsUp, Trash2 } from 'lucide-react'
-import type { Engine, Message, Provider } from '../contracts'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { Brain, Check, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
+import type { Message, Provider } from '../contracts'
 import { effortLabels } from '../reasoning'
-import { subtreeIds } from '../engine/messageTree'
 import { messageCacheUsage } from '../sync/schema'
 import { VersionListPopover } from './VersionListPopover'
 import './messages.css'
@@ -132,8 +131,6 @@ function scrollCardIntoRail(rail: HTMLDivElement, card: HTMLElement, behavior: S
 export function MessageGroup({
   active,
   siblings,
-  ui,
-  theme,
   providers,
   busy,
   onSelectVersion,
@@ -142,8 +139,6 @@ export function MessageGroup({
 }: {
   active: Message
   siblings: Message[]
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   providers: Provider[]
   busy: boolean
   onSelectVersion: (messageId: string) => void
@@ -151,7 +146,6 @@ export function MessageGroup({
   children: (message: Message, versions: Message[], selected: boolean, meta: MessageGroupMeta) => ReactNode
 }) {
   const rail = useRef<HTMLDivElement>(null)
-  const pillsRef = useRef<HTMLDivElement>(null)
   const versionTriggerRef = useRef<HTMLButtonElement>(null)
   const [versionOpen, setVersionOpen] = useState(false)
   const versions = siblings.filter((m) => m.role === active.role && m.parentId === active.parentId)
@@ -180,11 +174,6 @@ export function MessageGroup({
       const card = row.querySelector<HTMLElement>(pending ? '.is-pending' : '.is-context')
       if (card) scrollCardIntoRail(row, card, 'auto')
     }
-    const pills = pillsRef.current
-    if (pills) {
-      const activePill = pills.querySelector<HTMLElement>('.is-context')
-      if (activePill) scrollCardIntoRail(pills, activePill, 'auto')
-    }
   }, [contextKey, focusId, pending?.id, active.id, versions.length, compare])
 
   const scrollToCardIndex = (index: number) => {
@@ -194,9 +183,6 @@ export function MessageGroup({
     if (!card) return
     const targetLeft = row.scrollLeft + card.getBoundingClientRect().left - row.getBoundingClientRect().left
     row.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' })
-    const pills = pillsRef.current
-    const pill = pills?.children.item(index) as HTMLElement | null
-    if (pills && pill) scrollCardIntoRail(pills, pill, 'smooth')
   }
 
   const stepRail = (dir: -1 | 1) => {
@@ -244,36 +230,7 @@ export function MessageGroup({
   return (
     <div className="sp-compare-wrap">
       <div className="sp-compare-head">
-        <span className="sp-compare-label">
-          对比<span className="sp-compare-label-extra">回答（{versions.length}）</span>
-        </span>
-        <div ref={pillsRef} className="sp-compare-pills" role="group" aria-label="定位回答版本">
-          {versions.map((v, i) => {
-            const isCtx = v.id === active.id
-            const isPend = v.status === 'pending'
-            const isErr = v.status === 'error'
-            const modelHint = (v.model ? ` · ${v.model}` : '') + (v.reasoningEffort ? ` · 思考${effortLabels[v.reasoningEffort]}` : '')
-            const stateHint = isPend ? '（生成中）' : isErr ? '（出错）' : isCtx ? '（当前上下文）' : ''
-            return (
-              <button
-                key={v.id}
-                type="button"
-                className={
-                  'sp-compare-pill' +
-                  (isCtx ? ' is-context' : '') +
-                  (isPend ? ' is-pending' : '') +
-                  (isErr ? ' is-error' : '')
-                }
-                aria-current={isCtx ? 'true' : undefined}
-                title={`定位到第 ${i + 1} 个回答${modelHint}${stateHint}`}
-                onClick={() => scrollToCardIndex(i)}
-              >
-                <span>#{i + 1}</span>
-                {isPend && <i className="sp-compare-dot" aria-hidden="true" />}
-              </button>
-            )
-          })}
-        </div>
+        <span className="sp-compare-label">{versions.length} 个回答</span>
         <div
           className="sp-compare-context"
           role="group"
@@ -335,8 +292,6 @@ export function MessageGroup({
       </div>
       <VersionListPopover
         open={versionOpen}
-        ui={ui}
-        theme={theme}
         anchorEl={versionTriggerRef.current}
         triggerRef={versionTriggerRef}
         siblings={versions}
@@ -393,83 +348,17 @@ export function ContextButton({ selected, busy, onSelect }: { selected: boolean;
       disabled={busy || selected}
       onClick={onSelect}
     >
-      {selected ? <Check size={13} strokeWidth={2.2} aria-hidden="true" /> : <ThumbsUp size={13} strokeWidth={1.85} aria-hidden="true" />}
+      {selected && <Check size={13} strokeWidth={2.2} aria-hidden="true" />}
       <span>{label}</span>
     </button>
   )
 }
 
-export function DeleteMessage({
-  engine,
-  message,
-  busy,
-  className,
-}: {
-  engine: Engine
-  message: Message
-  busy: boolean
-  className: string
-}) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const cancelBtn = useRef<HTMLButtonElement>(null)
-  const titleId = useId()
-  const descId = useId()
-  const [ids, setIds] = useState<Set<string> | null>(null)
+/** 删除确认框的文字。`ids` 是用户将要确认的整棵子树。 */
+export function deleteMessageRequest(message: Message, ids: ReadonlySet<string>) {
   const isUser = message.role === 'user'
-
-  const openConfirm = () => {
-    setIds(subtreeIds(engine.getSnapshot().messages, message))
-    dialog.current?.showModal()
-    window.requestAnimationFrame(() => cancelBtn.current?.focus())
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        title="删除消息"
-        aria-label="删除消息"
-        className={className + ' sp-delete-message'}
-        disabled={busy}
-        onClick={openConfirm}
-      >
-        <Trash2 size={14} />
-      </button>
-      <dialog
-        className="sp-delete-dialog"
-        ref={dialog}
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        onClose={() => setIds(null)}
-        onClick={(e) => {
-          if (e.target === dialog.current) dialog.current?.close()
-        }}
-      >
-        <h2 id={titleId}>{isUser ? '删除这条提问？' : '删除这个回答？'}</h2>
-        <p id={descId}>
-          {ids && ids.size > 1
-            ? `${isUser ? '这条提问、所有回答及后续对话' : '这个回答及其后续对话'}共 ${ids.size} 条消息将被删除。`
-            : '将删除这 1 条消息。'}
-          此操作无法撤销。
-        </p>
-        <div className="sp-delete-actions">
-          <button ref={cancelBtn} type="button" className="sp-delete-cancel" onClick={() => dialog.current?.close()}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="sp-delete-confirm"
-            disabled={busy || !ids}
-            onClick={() => {
-              const expected = ids
-              dialog.current?.close()
-              if (expected) engine.deleteMessage(message.id, expected)
-            }}
-          >
-            删除
-          </button>
-        </div>
-      </dialog>
-    </>
-  )
+  const count = ids.size > 1
+    ? `${isUser ? '这条提问、所有回答及后续对话' : '这个回答及其后续对话'}共 ${ids.size} 条消息将被删除。`
+    : '将删除这 1 条消息。'
+  return { title: isUser ? '删除这条提问？' : '删除这个回答？', body: count + '此操作无法撤销。', action: '删除' }
 }

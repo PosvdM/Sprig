@@ -10,8 +10,6 @@ import './shared.css'
 
 export interface VersionListPopoverProps {
   open: boolean
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   anchorEl: HTMLElement | null
   triggerRef?: React.RefObject<HTMLElement | null>
   siblings: Message[]
@@ -39,8 +37,6 @@ function summarizePreview(message: Message): string {
 
 export function VersionListPopover({
   open,
-  ui,
-  theme,
   anchorEl,
   triggerRef,
   siblings,
@@ -75,7 +71,7 @@ export function VersionListPopover({
   if (!open || siblings.length === 0) return null
 
   const content = (
-    <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
+    <div className="sp-layer">
       {asSheet && <div className="sp-sheet-scrim" onClick={onClose} aria-hidden="true" />}
       <div
         ref={popoverRef}

@@ -1,0 +1,53 @@
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import './shared.css'
+
+export type ConfirmRequest = { title: string; body: ReactNode; action: string; danger?: boolean }
+
+/** 应用内的确认框。打开后焦点在「取消」上，Esc 和点击框外都视为取消。 */
+export function ConfirmDialog({ title, body, action, danger = true, disabled, onConfirm, onClose }: ConfirmRequest & {
+  disabled?: boolean
+  onConfirm: () => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const id = useId()
+  useEffect(() => {
+    const dialog = ref.current
+    if (dialog && !dialog.open) dialog.showModal()
+  }, [])
+  return (
+    <dialog ref={ref} className="sp-confirm" aria-labelledby={id + 't'} aria-describedby={id + 'b'}
+      onClose={onClose}
+      onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}
+      onClick={e => { if (e.target === ref.current) ref.current?.close() }}>
+      <h2 id={id + 't'}>{title}</h2>
+      <p id={id + 'b'}>{body}</p>
+      <div className="sp-confirm-actions">
+        <button type="button" className="sp-btn" autoFocus onClick={() => ref.current?.close()}>取消</button>
+        <button type="button" className={'sp-btn is-solid' + (danger ? ' is-danger' : '')} disabled={disabled}
+          onClick={() => { onConfirm(); ref.current?.close() }}>{action}</button>
+      </div>
+    </dialog>
+  )
+}
+
+/** `ask` 打开确认框，用户确认时得到 true，取消或组件卸载时得到 false。 */
+export function useConfirm(): { ask: (request: ConfirmRequest) => Promise<boolean>; dialog: ReactNode } {
+  const [request, setRequest] = useState<ConfirmRequest | null>(null)
+  const settle = useRef<((ok: boolean) => void) | null>(null)
+  const finish = useCallback((ok: boolean) => {
+    settle.current?.(ok)
+    settle.current = null
+    setRequest(null)
+  }, [])
+  useEffect(() => () => settle.current?.(false), [])
+  const ask = useCallback((next: ConfirmRequest) => new Promise<boolean>(resolve => {
+    settle.current?.(false)
+    settle.current = resolve
+    setRequest(next)
+  }), [])
+  return {
+    ask,
+    dialog: request && <ConfirmDialog {...request} onConfirm={() => finish(true)} onClose={() => finish(false)} />,
+  }
+}

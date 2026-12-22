@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { example } from '../example'
-import type { Message, Platform, Snapshot } from '../contracts'
+import type { Message, Platform, Snapshot, Topic } from '../contracts'
 import { createEngine } from '../engine'
-import { conversation, layout, leafCount, parseTrace, redact, redactText, RUN_LIMIT, traceLabel } from './tree'
+import { conversation, groupTopics, layout, leafCount, parseTrace, redact, redactText, RUN_LIMIT, traceLabel } from './tree'
 import type { Branch } from './tree'
 
 function chain(n: number, from: string | null = null, prefix = 'm'): Message[] {
@@ -243,5 +243,24 @@ describe('parseTrace（涩涩模式真实引擎 trace 与兼容）', () => {
     expect(items[1]).toMatchObject({ status: 'error', tone: 'error', body: '旧格式正文' })
     expect(traceLabel({ role: 'tool', content: JSON.stringify({ saved: true }) })).toBe('工具结果 · 写入正文')
     expect(traceLabel({ role: 'assistant', content: 'OK' })).toBe('最终回复')
+  })
+})
+
+describe('groupTopics', () => {
+  const now = new Date(2026, 2, 19, 9, 30).getTime()
+  const topic = (id: string, date: Date): Topic => ({ id, updated: date.getTime(), assistantId: 'a', title: id, leafId: null })
+
+  it('按自然日分组，跨零点归入前一天，不返回空组', () => {
+    const groups = groupTopics([
+      topic('today', new Date(2026, 2, 19, 0, 0)),
+      topic('yesterday', new Date(2026, 2, 18, 23, 59)),
+      topic('week', new Date(2026, 2, 13, 0, 0)),
+      topic('older', new Date(2026, 2, 12, 23, 59)),
+    ], now)
+    expect(groups.map(g => [g.label, g.topics.map(t => t.id)])).toEqual([
+      ['今天', ['today']], ['昨天', ['yesterday']], ['近 7 天', ['week']], ['更早', ['older']],
+    ])
+    expect(groupTopics([topic('future', new Date(2026, 2, 20))], now).map(g => g.label)).toEqual(['今天'])
+    expect(groupTopics([], now)).toEqual([])
   })
 })

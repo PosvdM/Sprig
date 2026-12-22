@@ -21,8 +21,6 @@ export type ActionMenuItem =
 
 export interface ActionMenuPopoverProps {
   open: boolean
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   label: string
   header?: string
   anchorEl?: HTMLElement | null
@@ -36,8 +34,6 @@ export interface ActionMenuPopoverProps {
 
 export function ActionMenuPopover({
   open,
-  ui,
-  theme,
   label,
   header,
   anchorEl,
@@ -70,7 +66,7 @@ export function ActionMenuPopover({
   if (!open || items.length === 0) return null
 
   const content = (
-    <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
+    <div className="sp-layer">
       <div
         ref={popoverRef}
         className="sp-pop is-action-menu"
