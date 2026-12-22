@@ -508,4 +508,40 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await b.context.close()
     }
   })
+
+  it('删除确认框打开时，对象被后台同步删除：确认框自动取消，之后不再出现', async () => {
+    const davUrl = `${dav.base}/sprig-e2e-confirm/`
+    const a = await openDevice(browser, vite.url)
+    const b = await openDevice(browser, vite.url)
+    try {
+      await saveAndSync(a.dialog, { url: davUrl })
+      await synced(a.dialog)
+      await saveAndSync(b.dialog, { url: davUrl, auto: true })
+      await synced(b.dialog)
+
+      await b.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await b.dialog.getByRole('button', { name: '删除', exact: true }).click()
+      const confirm = b.page.locator('dialog.sp-confirm')
+      await confirm.waitFor({ state: 'visible' })
+
+      await a.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await a.dialog.getByRole('button', { name: '删除', exact: true }).click()
+      await acceptConfirm(a.page, '删除')
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+
+      await b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await b.dialog.getByText('还没有涩涩预设').waitFor()
+      assert.equal(await confirm.count(), 0)
+      await b.dialog.getByRole('button', { name: /添加预设/ }).click()
+      await b.dialog.getByRole('group', { name: '名称' }).locator('input').waitFor()
+      await b.page.waitForTimeout(200)
+      assert.equal(await confirm.count(), 0)
+      a.assertClean()
+      b.assertClean()
+    } finally {
+      await a.context.close()
+      await b.context.close()
+    }
+  })
 })

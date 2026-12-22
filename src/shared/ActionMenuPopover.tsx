@@ -61,6 +61,7 @@ export function ActionMenuPopover({
     onClose,
     popoverRef,
     triggerRef,
+    anchorEl,
   })
 
   useFloatingFocus({ open, popoverRef, anchorEl, initial: '[role="menuitem"]:not(:disabled)' })

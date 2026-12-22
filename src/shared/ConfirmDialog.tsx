@@ -36,8 +36,11 @@ export function ConfirmDialog({ title, body, action, danger = true, disabled, on
   )
 }
 
-/** `ask` 打开确认框，用户确认时得到 true，取消或组件卸载时得到 false。 */
-export function useConfirm(): { ask: (request: ConfirmRequest) => Promise<boolean>; dialog: ReactNode } {
+/**
+ * `ask` 打开确认框，用户确认时得到 true，取消时得到 false。`target` 是确认针对的对象，它变化或组件卸载时
+ * 自动取消。`dialog` 要渲染在不随对象消失的位置，否则对象被同步删除后，确认框会在选中下一个对象时重新出现。
+ */
+export function useConfirm(target: string | null): { ask: (request: ConfirmRequest) => Promise<boolean>; dialog: ReactNode } {
   const [request, setRequest] = useState<ConfirmRequest | null>(null)
   const settle = useRef<((ok: boolean) => void) | null>(null)
   const finish = useCallback((ok: boolean) => {
@@ -45,7 +48,7 @@ export function useConfirm(): { ask: (request: ConfirmRequest) => Promise<boolea
     settle.current = null
     setRequest(null)
   }, [])
-  useEffect(() => () => settle.current?.(false), [])
+  useEffect(() => () => finish(false), [target, finish])
   const ask = useCallback((next: ConfirmRequest) => new Promise<boolean>(resolve => {
     settle.current?.(false)
     settle.current = resolve

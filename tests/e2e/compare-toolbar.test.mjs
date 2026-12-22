@@ -663,7 +663,7 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       await page.locator('button[aria-label="打开话题列表"]').click()
       await page.locator('button.ch-new').click()
       await page.locator('.ch-blank').waitFor({ state: 'visible', timeout: 5000 })
-      assert.equal(await page.locator('.ch-tobottom').count(), 0, '窄屏从长话题顶部切空话题后顶栏回底按钮不得残留')
+      assert.equal(await page.locator('.ch-tobottom').count(), 0, '窄屏从长话题顶部切空话题后回底按钮不得残留')
 
       // 桌面端同样复现检查：切回长话题滚到顶部，再切回空话题
       await page.setViewportSize({ width: 1440, height: 900 })

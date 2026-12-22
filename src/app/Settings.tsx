@@ -52,9 +52,15 @@ function message(error: unknown) {
 
 export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !confirmOpen()) onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // 在捕获阶段处理，避免设置窗口下面的抽屉和分支面板被同一次 Esc 关闭。
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || confirmOpen()) return
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
 
   const current = tabs.find(t => t.id === tab) ?? tabs[0]
@@ -200,7 +206,7 @@ async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
 function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine; syncAt?: number }) {
   const providers = useMemo(() => live(state.providers), [state.providers])
   const d = useDraft<Provider>(providers, undefined, refreshProviderDraft)
-  const { ask, dialog: confirmDialog } = useConfirm()
+  const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const [keyDraft, setKeyDraft] = useState<ProviderKeyDraft | null>(null)
   const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [modelInput, setModelInput] = useState('')
@@ -401,6 +407,7 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   }
 
   return (
+    <>
     <Layout items={providers} selected={d.selected} onSelect={d.select} addLabel="添加服务商" empty="还没有模型服务商。添加一个 OpenAI 兼容的服务，填写地址和 API Key。"
       onAdd={() => d.create({ id: uid(), updated: 0, name: '新服务商', baseUrl: 'https://', models: [] })}>
       {draft && (
@@ -430,7 +437,6 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
             </div>
           </Field>
           <Feedback note={d.note} />
-          {confirmDialog}
           <footer className="sp-actions">
             <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
             <button className="sp-btn is-primary" disabled={busy || !dirty && !key.trim()} onClick={save}>保存</button>
@@ -438,6 +444,8 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
         </div>
       )}
     </Layout>
+    {confirmDialog}
+    </>
   )
 }
 
@@ -455,7 +463,7 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
   const presets = useMemo(() => live(state.presets), [state.presets])
   const d = useDraft<Assistant>(assistants, initialId)
   const listId = useId()
-  const { ask, dialog: confirmDialog } = useConfirm()
+  const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const draft = d.draft
   const provider = providers.find(p => p.id === draft?.providerId)
   const model = draft?.model.trim()
@@ -488,13 +496,17 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
 
   async function remove() {
     if (!draft || d.isNew) { d.select(assistants[0]?.id ?? ''); return }
-    if (assistants.length <= 1) return d.setNote({ kind: 'error', text: '至少保留一个助手' })
+    const isLast = () => live(engine.getSnapshot().assistants).length <= 1
+    const lastNote: Note = { kind: 'error', text: '至少保留一个助手' }
+    if (isLast()) return d.setNote(lastNote)
     if (!await ask({ title: `删除助手「${draft.name}」？`, body: '它的话题也将无法从列表打开。', action: '删除' })) return
+    if (isLast()) return d.setNote(lastNote)
     if (!sameVersion(engine.getSnapshot().assistants, d.source)) return d.setNote(CHANGED_NOTE)
     engine.saveAssistant({ ...draft, ...d.source, deleted: true })
   }
 
   return (
+    <>
     <Layout items={assistants} selected={d.selected} onSelect={d.select} addLabel="添加助手" empty="还没有助手。" onAdd={() => d.create(blank())}
       badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">涩涩</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
       {draft && (
@@ -555,7 +567,6 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
             </Field>
           </div>
           <Feedback note={d.note} />
-          {confirmDialog}
           <footer className="sp-actions">
             <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
             {!d.isNew && <button className="sp-btn" onClick={() => d.create({ ...draft, id: uid(), updated: 0, name: `${draft.name} 副本` })}>复制</button>}
@@ -565,6 +576,8 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
         </div>
       )}
     </Layout>
+    {confirmDialog}
+    </>
   )
 }
 
@@ -585,7 +598,7 @@ const presetFields: { key: PresetText; label: string; hint: string; rows: number
 function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
   const presets = useMemo(() => live(state.presets), [state.presets])
   const d = useDraft<Preset>(presets)
-  const { ask, dialog: confirmDialog } = useConfirm()
+  const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const draft = d.draft
   const dirty = d.dirty
   const users = draft ? live(state.assistants).filter(a => a.mode === 'gemini' && a.presetId === draft.id) : []
@@ -628,6 +641,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
   }
 
   return (
+    <>
     <Layout items={presets} selected={d.selected} onSelect={d.select} addLabel="添加预设" empty="还没有涩涩预设。添加后可为使用涩涩模式的助手选用。" onAdd={() => d.create(fresh('新预设'))}>
       {draft && (
         <div className="sp-form">
@@ -638,7 +652,6 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
             {presetFields.filter(f => f.advanced).map(field)}
           </details>
           <Feedback note={d.note} />
-          {confirmDialog}
           <footer className="sp-actions">
             <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
             <button className="sp-btn" onClick={restore}>恢复默认</button>
@@ -648,6 +661,8 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
         </div>
       )}
     </Layout>
+    {confirmDialog}
+    </>
   )
 }
 

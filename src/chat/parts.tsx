@@ -47,6 +47,6 @@ export function AutoText({ value, onChange, onKeyDown, placeholder, disabled, au
   }, [value])
   return (
     <textarea ref={ref} rows={1} value={value} onChange={e => onChange(e.target.value)} onKeyDown={onKeyDown}
-      placeholder={placeholder} disabled={disabled} autoFocus={autoFocus} aria-label={label} enterKeyHint="send" />
+      placeholder={placeholder} disabled={disabled} autoFocus={autoFocus} aria-label={label} enterKeyHint="enter" />
   )
 }

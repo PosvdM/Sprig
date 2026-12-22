@@ -263,10 +263,10 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
   return (
     <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')}>
       <Sidebar state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
-        open={sideShown} overlay={mobile} onClose={() => setDrawer(false)} onAct={clearNotice} />
+        open={sideShown} overlay={mobile} covered={compact && treeOpen} onClose={() => setDrawer(false)} onAct={clearNotice} />
       {mobile && drawer && <div className="ch-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
 
-      <main className="ch-main">
+      <main className="ch-main" inert={(mobile && drawer) || (compact && treeOpen)}>
         <header className="ch-bar">
           <Icon label={sideLabel} onClick={() => (mobile ? setDrawer(true) : setSideOpen(o => !o))}>{mobile ? <Menu size={19} /> : <PanelLeft size={17} />}</Icon>
           <h1 className="ch-title" title={topic?.title || undefined}>{topic ? topic.title || '未命名话题' : assistant ? '新话题' : 'Sprig'}</h1>
@@ -307,7 +307,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
       </main>
 
       {treeOpen && compact && <div className="ch-scrim is-tree" onClick={() => setTreeOpen(false)} aria-hidden="true" />}
-      <BranchPanel conv={conv} leaves={leaves} open={treeOpen} busy={state.busy} onPick={pick} onLocate={locate} onClose={() => setTreeOpen(false)} />
+      <BranchPanel conv={conv} leaves={leaves} open={treeOpen} overlay={compact} busy={state.busy} onPick={pick} onLocate={locate} onClose={() => setTreeOpen(false)} />
 
       <ModelPickerPopover open={Boolean(retryPicker)} mode="retry" anchorEl={retryPicker?.anchorEl ?? null} providers={providers}
         currentChoice={model.choice} defaultChoice={model.defaultChoice} messageChoice={retryChoice} disabled={state.busy}

@@ -582,6 +582,7 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       await page.locator('.ch-asst-current').click({ button: 'right' })
       await asstMenu.getByRole('menuitem', { name: '编辑助手' }).click()
       await editDialog.waitFor({ state: 'visible' })
+      assert.equal(await editDialog.getByRole('group', { name: '名称' }).locator('input').inputValue(), '助手一')
       await closeSettings(page)
 
       guards.assertClean(getBlockedExternalUrls)

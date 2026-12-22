@@ -132,9 +132,15 @@ export function useFloatingPosition({
   return style
 }
 
+/** 打开中的浮层，后打开的在末尾。 */
+const layers: object[] = []
+
 /**
  * Dismisses a floating popover on Escape (capturing before outer drawers/modals)
  * and pointerdown outside both the popover and optional trigger element.
+ *
+ * 浮层叠放时只有最上层响应，一次 Esc 或点击只关闭一层。`anchorEl` 与 `triggerRef` 相同，点击它时由按钮自己的
+ * click 关闭浮层，否则按下时关闭、松开后又会重新打开。
  *
  * 底部面板的遮罩由自己的 click 关闭。按下时就关闭会让遮罩先消失，随后的点击落到下面的内容上。
  */
@@ -143,17 +149,27 @@ export function useDismissLayer({
   onClose,
   popoverRef,
   triggerRef,
+  anchorEl,
 }: {
   open: boolean
   onClose: () => void
   popoverRef: RefObject<HTMLElement | null>
   triggerRef?: RefObject<HTMLElement | null>
+  anchorEl?: HTMLElement | null
 }) {
+  // 只随 open 登记，重新渲染时不改变叠放顺序。
   useEffect(() => {
     if (!open) return
+    layers.push(popoverRef)
+    return () => { layers.splice(layers.indexOf(popoverRef), 1) }
+  }, [open, popoverRef])
+
+  useEffect(() => {
+    if (!open) return
+    const onTop = () => layers[layers.length - 1] === popoverRef
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented && onTop()) {
         e.preventDefault()
         e.stopPropagation()
         onClose()
@@ -162,8 +178,11 @@ export function useDismissLayer({
 
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Element | null
-      if (!target || target.classList.contains('sp-sheet-scrim')) return
-      if (popoverRef.current?.contains(target)) return
+      if (!target || !onTop()) return
+      const popover = popoverRef.current
+      if (popover?.contains(target)) return
+      if (target.classList.contains('sp-sheet-scrim') && target.parentElement === popover?.parentElement) return
+      if (anchorEl?.contains(target)) return
       if (triggerRef?.current?.contains(target)) return
       onClose()
     }
@@ -174,7 +193,7 @@ export function useDismissLayer({
       window.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
     }
-  }, [open, onClose, popoverRef, triggerRef])
+  }, [open, onClose, popoverRef, triggerRef, anchorEl])
 }
 
 /**
@@ -193,10 +212,12 @@ export function useFloatingFocus({ open, popoverRef, anchorEl, initial }: {
   useEffect(() => {
     if (!open) return
     const before = document.activeElement
+    const panel = popoverRef.current
     const raf = initial ? window.requestAnimationFrame(() => popoverRef.current?.querySelector<HTMLElement>(initial)?.focus({ preventScroll: true })) : 0
     return () => {
       window.cancelAnimationFrame(raf)
-      if (document.activeElement && document.activeElement !== document.body) return
+      const active = document.activeElement
+      if (active && active !== document.body && !panel?.contains(active)) return
       const target = anchor.current ?? before
       if (target instanceof HTMLElement && target.isConnected) target.focus({ preventScroll: true })
     }

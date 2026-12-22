@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { GitBranch, LocateFixed, X } from 'lucide-react'
 import type { Message } from '../contracts'
+import { useFloatingFocus } from '../shared/useFloatingPosition'
 import { Icon } from './parts'
 import { layout, preview, type Branch, type BranchRow, type Conversation } from './tree'
 
@@ -22,10 +23,12 @@ export function treeScroll(id: string, center: boolean, smooth = false) {
 
 const statusText = (m: Message) => ({ pending: '生成中', error: '出错', cancelled: '已停止', done: '' })[m.status]
 
-export function BranchPanel({ conv, leaves, open, busy, onPick, onLocate, onClose }: {
+export function BranchPanel({ conv, leaves, open, overlay, busy, onPick, onLocate, onClose }: {
   conv: Conversation
   leaves: number
   open: boolean
+  /** 浮在聊天区上，而不是并排显示。 */
+  overlay: boolean
   busy: boolean
   onPick: (id: string, onPath: boolean) => void
   /** 在聊天区定位一条消息。 */
@@ -37,6 +40,8 @@ export function BranchPanel({ conv, leaves, open, busy, onPick, onLocate, onClos
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const branches = useMemo(() => layout(conv, expanded), [conv, expanded])
   useEffect(() => { setExpanded(new Set()) }, [topicId])
+  const asideRef = useRef<HTMLElement>(null)
+  useFloatingFocus({ open: overlay && open, popoverRef: asideRef, initial: '[aria-label="收起分支树"]' })
 
   // 打开面板或切换分支后，把当前末端滚到树的可见范围内。
   useEffect(() => {
@@ -100,7 +105,7 @@ export function BranchPanel({ conv, leaves, open, busy, onPick, onLocate, onClos
   }
 
   return (
-    <aside className={'ch-tree' + (open ? ' is-open' : '')} aria-label="分支树" inert={!open}>
+    <aside ref={asideRef} className={'ch-tree' + (open ? ' is-open' : '')} aria-label="分支树" inert={!open}>
       <div className="ch-tree-head">
         <h2>分支</h2>
         <span>{conv.count} 条消息{leaves > 1 ? `，${leaves} 条分支` : ''}</span>

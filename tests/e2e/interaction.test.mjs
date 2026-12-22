@@ -147,4 +147,87 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.keyboard.press('Escape')
     assert.equal((await row.locator('.ch-topic-title').innerText()).trim(), '雨夜来信')
   }))
+
+  it('5. 再次点击触发按钮关闭浮层', () => withPage({}, async (page) => {
+    const reply = page.locator('article.ch-msg.is-assistant').first()
+    await reply.hover()
+    for (const [button, layer] of [
+      [reply.locator('button[aria-label="更多操作"]'), page.getByRole('menu', { name: '消息更多操作' })],
+      [reply.locator('button[aria-label="切换模型回答"]'), page.getByRole('dialog', { name: '切换模型重新回答' })],
+      [page.locator('.ch-topic.is-on button[aria-label^="话题操作"]'), page.getByRole('menu', { name: '话题操作菜单' })],
+      [page.locator('button.ch-model'), page.getByRole('dialog', { name: '选择当前话题模型' })],
+    ]) {
+      await button.click()
+      await layer.waitFor({ state: 'visible' })
+      await button.click()
+      await page.waitForTimeout(150)
+      assert.equal(await layer.count(), 0)
+    }
+  }))
+
+  it('6. 助手菜单叠在列表上时，Esc 和点击遮罩每次只关闭一层', () => withPage(phone, async (page) => {
+    const title = await topicTitle(page)
+    await page.locator('button[aria-label="打开话题列表"]').tap()
+    await page.getByRole('button', { name: /^切换助手，当前/ }).tap()
+    const list = page.getByRole('dialog', { name: '切换助手' })
+    const menu = page.getByRole('menu', { name: '助手操作菜单' })
+    const item = list.locator('.ch-asst-main', { hasText: '通用助手' })
+    await item.click({ button: 'right' })
+    await menu.waitFor({ state: 'visible' })
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden' })
+    assert.equal(await list.isVisible(), true)
+    await page.keyboard.press('Escape')
+    await list.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('aside.ch-side.is-open').count(), 1)
+
+    await page.getByRole('button', { name: /^切换助手，当前/ }).tap()
+    await item.click({ button: 'right' })
+    await menu.waitFor({ state: 'visible' })
+    const row = await page.locator('.ch-topic-main').nth(2).boundingBox()
+    await page.touchscreen.tap(row.x + 40, row.y + row.height / 2)
+    await menu.waitFor({ state: 'hidden' })
+    await list.waitFor({ state: 'hidden' })
+    await page.waitForTimeout(300)
+    assert.equal(await topicTitle(page), title)
+  }))
+
+  it('7. 设置盖在浮动的分支面板上时，Esc 先关设置；抽屉和面板打开时焦点不落到下面', () => withPage({}, async (page) => {
+    await page.locator('button.ch-branch-btn').click()
+    const dialog = await openSettings(page)
+    await page.setViewportSize({ width: 1000, height: 800 })
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('aside.ch-tree.is-open').count(), 1)
+    assert.equal(await page.locator('main.ch-main').evaluate((el) => el.inert), true)
+    assert.equal(await page.locator('aside.ch-side').evaluate((el) => el.inert), true)
+    await page.keyboard.press('Escape')
+    await page.locator('aside.ch-tree').waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('main.ch-main').evaluate((el) => el.inert), false)
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.locator('button[aria-label="打开话题列表"]').focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.activeElement?.closest('.ch-side'))
+    assert.equal(await page.locator('main.ch-main').evaluate((el) => el.inert), true)
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '打开话题列表')
+  }))
+
+  it('8. 触屏长按侧栏顶部的当前助手可直接编辑', () => withPage(phone, async (page, context) => {
+    await page.locator('button[aria-label="打开话题列表"]').tap()
+    await page.waitForTimeout(300)
+    const box = await page.locator('.ch-asst-current').boundingBox()
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + 80, y: box.y + box.height / 2 }] })
+    const menu = page.getByRole('menu', { name: '助手操作菜单' })
+    await menu.waitFor({ state: 'visible' })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitForTimeout(300)
+    assert.equal(await page.getByRole('dialog', { name: '切换助手' }).count(), 0)
+    await menu.getByRole('menuitem', { name: '编辑助手' }).tap()
+    const dialog = page.getByRole('dialog', { name: '设置' })
+    await dialog.waitFor({ state: 'visible' })
+    assert.equal(await dialog.getByRole('group', { name: '名称' }).locator('input').inputValue(), '写作搭档')
+  }))
 })

@@ -72,6 +72,7 @@ export function ModelPickerPopover({
     onClose,
     popoverRef,
     triggerRef,
+    anchorEl,
   })
 
   useFloatingFocus({ open, popoverRef, anchorEl })

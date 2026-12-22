@@ -66,6 +66,7 @@ export function VersionListPopover({
     onClose,
     popoverRef,
     triggerRef,
+    anchorEl,
   })
 
   useFloatingFocus({ open, popoverRef, anchorEl, initial: '[aria-selected="true"]' })

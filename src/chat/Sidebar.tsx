@@ -18,7 +18,7 @@ const titleOf = (t: Topic) => t.title || '未命名话题'
 const syncLabels: Record<ViewProps['syncState'], string> = { off: '同步未开启', syncing: '正在同步', ok: '已同步', error: '同步失败，点按重试' }
 const syncIcons = { off: CloudOff, syncing: RefreshCw, ok: Cloud, error: CloudAlert }
 
-export function Sidebar({ state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, onClose, onAct }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
+export function Sidebar({ state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, covered, onClose, onAct }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
   state: Snapshot
   engine: Engine
   assistants: Assistant[]
@@ -27,6 +27,8 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
   open: boolean
   /** 窄屏时侧栏是盖在聊天区上的抽屉。 */
   overlay: boolean
+  /** 被浮动的分支面板盖住，不能获得焦点。 */
+  covered: boolean
   onClose: () => void
   /** 操作话题前调用，让上次关掉的错误提示在再次出错时重新显示。 */
   onAct: () => void
@@ -65,10 +67,13 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
     setRenaming(null)
   }
 
+  const asideRef = useRef<HTMLElement>(null)
+  useFloatingFocus({ open: overlay && open, popoverRef: asideRef, initial: '[aria-label="关闭"]' })
+
   const SyncIcon = syncIcons[syncState]
 
   return (
-    <aside className={'ch-side' + (open ? ' is-open' : '')} aria-label="助手与话题" inert={!open}>
+    <aside ref={asideRef} className={'ch-side' + (open ? ' is-open' : '')} aria-label="助手与话题" inert={!open || covered}>
       <div className="ch-side-top">
         <AssistantSwitcher assistants={assistants} assistant={assistant} settings={settings} onChoose={id => { setQuery(''); engine.chooseAssistant(id) }} />
         {overlay && <Icon label="关闭" onClick={onClose}><X size={17} /></Icon>}
@@ -113,7 +118,7 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
                         {busyTopics.has(t.id) && <span className="ch-topic-busy" title="正在生成回复" />}
                       </button>
                       <Icon label={`话题操作 ${titleOf(t)}`} active={topicMenu?.item.id === t.id}
-                        onClick={e => setTopicMenu({ item: t, anchorEl: e.currentTarget })}>
+                        onClick={e => { const anchorEl = e.currentTarget; setTopicMenu(now => (now?.anchorEl === anchorEl ? null : { item: t, anchorEl })) }}>
                         <MoreHorizontal size={15} />
                       </Icon>
                     </>
@@ -160,7 +165,7 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
   useDismissLayer({ open, onClose: () => setOpen(false), popoverRef, triggerRef })
   useFloatingFocus({ open, popoverRef, anchorEl: triggerRef.current, initial: '.ch-asst.is-on .ch-asst-main' })
 
-  // 列表留到菜单关闭后再收起。长按时手指还在屏幕上，先收起列表会让后续的点击和 contextmenu 落到下面的话题上。
+  // 菜单叠在列表上，列表保持打开。长按时手指还在屏幕上，收起列表会让后续的点击和 contextmenu 落到下面的话题上。
   const openMenu = (item: Assistant, point: Point) => setMenu({ item, point })
   const longPress = useLongPress<Assistant>(openMenu)
   const edit = (id?: string) => { setOpen(false); settings('assistants', id) }
@@ -211,7 +216,7 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
         </div>, document.body)}
       <ActionMenuPopover open={Boolean(menu)} label="助手操作菜单" header={menu ? nameOf(menu.item) : undefined} anchorPoint={menu?.point} align="start"
         items={menu ? [{ id: 'edit', label: '编辑助手', icon: <Pencil size={14} />, onSelect: () => edit(menu.item.id) }] : []}
-        onClose={() => { setMenu(null); setOpen(false) }} />
+        onClose={() => setMenu(null)} />
     </>
   )
 }
