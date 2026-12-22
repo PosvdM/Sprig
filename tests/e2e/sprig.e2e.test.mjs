@@ -2,6 +2,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
+import { acceptConfirm, closeSettings, openSettings, sendAndWait } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const API_KEY = 'sk-sprig-e2e-key-01'
@@ -19,16 +20,8 @@ async function setupProviderAndAssistant(page, {
   model = 'gpt-test-stream',
   mode = 'chat',
   systemPrompt = '你是端到端测试助手。',
-  ui = 'opus',
 }) {
-  if (ui === 'opus') {
-    await page.locator('button[aria-label="设置"]').click()
-  } else {
-    await page.locator('button[aria-label="打开设置"]').click()
-  }
-
-  const dialog = page.getByRole('dialog', { name: '设置' })
-  await dialog.waitFor({ state: 'visible' })
+  const dialog = await openSettings(page)
 
   // 1. 模型服务：新增本地回环服务商、填入模型名与 API Key 后保存
   await dialog.getByRole('tab', { name: '模型服务' }).click()
@@ -69,34 +62,6 @@ async function setupProviderAndAssistant(page, {
 }
 
 /**
- * 在 Opus 视图中发送消息并等待生成完成（停止按钮消失且发送按钮恢复）。
- */
-async function sendInOpus(page, text, { waitForDone = true } = {}) {
-  const input = page.locator('form.op-compose textarea[aria-label="消息"]')
-  await input.fill(text)
-  const sendBtn = page.locator('button.op-send[aria-label="发送"]')
-  await sendBtn.click()
-  if (waitForDone) {
-    await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
-    await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
-  }
-}
-
-/**
- * 在 Neon 视图中发送消息并等待生成完成。
- */
-async function sendInNeon(page, text, { waitForDone = true } = {}) {
-  const input = page.locator('textarea.sn-composer-input[aria-label="输入消息"]')
-  await input.fill(text)
-  const sendBtn = page.locator('button.sn-send-btn[aria-label="发送消息"]')
-  await sendBtn.click()
-  if (waitForDone) {
-    await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
-    await page.locator('.sn-streaming-empty').waitFor({ state: 'hidden', timeout: 15_000 })
-  }
-}
-
-/**
  * 检查页面运行期间是否存在未捕获异常或非回环外部网络请求。
  */
 function attachPageGuards(page) {
@@ -116,7 +81,7 @@ function attachPageGuards(page) {
 
 /**
  * 冷启动的 Vite 开发服务器在首次打开页面时预构建依赖并转换全部模块，本机实测首次 `networkidle`
- * 约 20 秒，偶尔超过导航的默认 30 秒超时。用例开始前在一次性的隔离上下文中依次打开两种外观的首页，
+ * 约 20 秒，偶尔超过导航的默认 30 秒超时。用例开始前在一次性的隔离上下文中打开首页，
  * 等待放宽到 120 秒；用例中的 `networkidle` 等待和全部断言保持不变。
  */
 async function warmUp(browser, url) {
@@ -125,10 +90,7 @@ async function warmUp(browser, url) {
     const page = await context.newPage()
     const guards = attachPageGuards(page)
     await page.goto(url, { waitUntil: 'networkidle', timeout: 120_000 })
-    await page.locator('.op-scroll').waitFor({ state: 'visible', timeout: 120_000 })
-    await page.evaluate(() => localStorage.setItem('sprig:prefs', JSON.stringify({ ui: 'neon' })))
-    await page.reload({ waitUntil: 'networkidle', timeout: 120_000 })
-    await page.locator('.sprig-neon').waitFor({ state: 'visible', timeout: 120_000 })
+    await page.locator('.ch-scroll').waitFor({ state: 'visible', timeout: 120_000 })
     guards.assertClean(getBlockedExternalUrls)
   } finally {
     await context.close()
@@ -165,7 +127,6 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       // 确认走的是真实应用首页而非演示模式
       assert.equal(new URL(page.url()).searchParams.get('demo'), null)
       assert.equal(await page.locator('.sp-demo-badge').count(), 0)
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'opus')
 
       await setupProviderAndAssistant(page, {
         baseUrl: mock.baseUrl,
@@ -176,9 +137,9 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 第 1 轮：普通流式对话
       mock.enqueueStreamText(['第一轮', '流式', '回答A1'], 25)
-      await sendInOpus(page, 'U1-原始问题')
+      await sendAndWait(page, 'U1-原始问题')
 
-      const assistantBubbles = page.locator('article.op-msg.is-assistant .op-md')
+      const assistantBubbles = page.locator('article.ch-msg.is-assistant .ch-md')
       assert.equal(await assistantBubbles.count(), 1)
       assert.equal((await assistantBubbles.nth(0).innerText()).trim(), '第一轮流式回答A1')
 
@@ -194,7 +155,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 第 2 轮：在分支一上继续追问
       mock.enqueueStreamText(['分支一', '追问回答A2'], 15)
-      await sendInOpus(page, 'U2-分支一追问')
+      await sendAndWait(page, 'U2-分支一追问')
       assert.equal((await assistantBubbles.nth(1).innerText()).trim(), '分支一追问回答A2')
 
       chats = mock.chatRequests()
@@ -208,18 +169,18 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 编辑分叉：编辑第 1 条用户消息，产生分支二
       mock.enqueueStreamText(['分叉后', '回答B1'], 15)
-      const firstUserMsg = page.locator('article.op-msg.is-user').nth(0)
+      const firstUserMsg = page.locator('article.ch-msg.is-user').nth(0)
       await firstUserMsg.locator('button[aria-label="编辑"]').click()
-      const editTextarea = firstUserMsg.locator('.op-edit textarea')
+      const editTextarea = firstUserMsg.locator('.ch-edit textarea')
       await editTextarea.fill('U1-分叉问题')
       await firstUserMsg.getByRole('button', { name: '保存并发送' }).click()
-      await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
-      await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.locator('article.ch-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
 
       // 断言当前只显示分支二，且请求体仅包含分叉后的路径，绝不包含分支一内容
-      assert.equal(await page.locator('article.op-msg.is-user').count(), 1)
+      assert.equal(await page.locator('article.ch-msg.is-user').count(), 1)
       assert.equal((await assistantBubbles.nth(0).innerText()).trim(), '分叉后回答B1')
-      assert.equal((await firstUserMsg.locator('.op-ver .op-ver-num').innerText()).trim(), '2 / 2')
+      assert.equal((await firstUserMsg.locator('.ch-ver .ch-ver-num').innerText()).trim(), '2 / 2')
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 3)
@@ -234,7 +195,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 在分支二上发第 2 轮
       mock.enqueueStreamText(['分支二', '回答B2'], 15)
-      await sendInOpus(page, 'U2-分支二追问')
+      await sendAndWait(page, 'U2-分支二追问')
       assert.equal((await assistantBubbles.nth(1).innerText()).trim(), '分支二回答B2')
 
       chats = mock.chatRequests()
@@ -248,16 +209,16 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 重试第 2 轮助手回复：已有有效回答时进入并排对比，保留原上下文，点「设为上下文」后再切换
       mock.enqueueStreamText(['分支二', '重试回答B2-v2'], 15)
-      const secondAssistantMsg = page.locator('article.op-msg.is-assistant').nth(1)
+      const secondAssistantMsg = page.locator('article.ch-msg.is-assistant').nth(1)
       await secondAssistantMsg.locator('button[aria-label="重试"]').click()
-      await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
-      await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.locator('article.ch-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
 
       const compareWrap = page.locator('.sp-compare-wrap').first()
       const compareVersions = compareWrap.locator('.sp-compare .sp-version')
       assert.equal(await compareVersions.count(), 2, '重试后应并排展示 2 个同级回答')
-      assert.equal((await compareVersions.nth(0).locator('.op-md').innerText()).trim(), '分支二回答B2')
-      assert.equal((await compareVersions.nth(1).locator('.op-md').innerText()).trim(), '分支二重试回答B2-v2')
+      assert.equal((await compareVersions.nth(0).locator('.ch-md').innerText()).trim(), '分支二回答B2')
+      assert.equal((await compareVersions.nth(1).locator('.ch-md').innerText()).trim(), '分支二重试回答B2-v2')
       assert.ok(await compareVersions.nth(0).evaluate((el) => el.classList.contains('is-context')), '重试完成后默认保留原有效回答为当前上下文')
       assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/2')
       await compareVersions.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
@@ -275,12 +236,12 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.ok(!JSON.stringify(chats[4].body.messages).includes('分支二回答B2'), '重试请求不得包含被重试的旧回复')
 
       // 切回分支一并追问，再次断言请求体只包含分支一路径
-      await page.locator('article.op-msg.is-user').nth(0).locator('button[aria-label="上一版本"]').click()
-      assert.equal((await page.locator('article.op-msg.is-user').nth(0).locator('.op-user-text').innerText()).trim(), 'U1-原始问题')
-      assert.equal((await page.locator('article.op-msg.is-assistant').nth(1).locator('.op-md').innerText()).trim(), '分支一追问回答A2')
+      await page.locator('article.ch-msg.is-user').nth(0).locator('button[aria-label="上一版本"]').click()
+      assert.equal((await page.locator('article.ch-msg.is-user').nth(0).locator('.ch-user-text').innerText()).trim(), 'U1-原始问题')
+      assert.equal((await page.locator('article.ch-msg.is-assistant').nth(1).locator('.ch-md').innerText()).trim(), '分支一追问回答A2')
 
       mock.enqueueStreamText(['分支一', '第三轮回答A3'], 15)
-      await sendInOpus(page, 'U3-分支一再追问')
+      await sendAndWait(page, 'U3-分支一再追问')
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 6)
@@ -316,19 +277,20 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       })
 
       const { abortedPromise } = mock.enqueueHungStream('半途停下的回复片段')
-      await sendInOpus(page, '请开始一段很长的回复', { waitForDone: false })
+      await page.locator('form.ch-compose textarea').fill('请开始一段很长的回复')
+      await page.locator('button.ch-send[aria-label="发送"]').click()
 
       // 等待流式首段渲染并确认停止按钮可见
-      const firstAssistant = page.locator('article.op-msg.is-assistant').nth(0)
-      await firstAssistant.locator('.op-md', { hasText: '半途停下的回复片段' }).waitFor({ state: 'visible', timeout: 10_000 })
-      const stopBtn = page.locator('button.op-send.is-stop[aria-label="停止生成"]')
+      const firstAssistant = page.locator('article.ch-msg.is-assistant').nth(0)
+      await firstAssistant.locator('.ch-md', { hasText: '半途停下的回复片段' }).waitFor({ state: 'visible', timeout: 10_000 })
+      const stopBtn = page.locator('button.ch-send.is-stop[aria-label="停止生成"]')
       await stopBtn.waitFor({ state: 'visible' })
       await stopBtn.click()
 
       // 等待停止完成且服务端检测到连接中止
       await stopBtn.waitFor({ state: 'hidden', timeout: 10_000 })
-      await firstAssistant.locator('.op-muted.op-small', { hasText: '已停止' }).waitFor({ state: 'visible' })
-      assert.equal((await firstAssistant.locator('.op-md').innerText()).trim(), '半途停下的回复片段')
+      await firstAssistant.locator('.ch-stopped', { hasText: '已停止' }).waitFor({ state: 'visible' })
+      assert.equal((await firstAssistant.locator('.ch-md').innerText()).trim(), '半途停下的回复片段')
 
       const aborted = await Promise.race([
         abortedPromise,
@@ -338,8 +300,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 取消后再发正常消息，断言上下文跳过已取消的轮次
       mock.enqueueStreamText(['恢复后的正常回复'], 15)
-      await sendInOpus(page, '取消后的下一句')
-      assert.equal((await page.locator('article.op-msg.is-assistant').nth(1).locator('.op-md').innerText()).trim(), '恢复后的正常回复')
+      await sendAndWait(page, '取消后的下一句')
+      assert.equal((await page.locator('article.ch-msg.is-assistant').nth(1).locator('.ch-md').innerText()).trim(), '恢复后的正常回复')
 
       const chats = mock.chatRequests()
       assert.equal(chats.length, 2)
@@ -376,22 +338,22 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       await panel.locator('footer .is-primary:disabled').waitFor()
       await panel.locator('button[aria-label="关闭设置"]').click()
 
-      // 在界面顶栏切换到「涩涩」
-      const geminiRadio = page.locator('.op-mode').getByRole('radio', { name: '涩涩', exact: true })
+      // 在输入框切换到「涩涩」
+      const geminiRadio = page.locator('.ch-mode').getByRole('radio', { name: '涩涩', exact: true })
       await geminiRadio.click()
       assert.equal(await geminiRadio.getAttribute('aria-checked'), 'true')
 
       // 3a. 正常三段工具往返
       const docText1 = '春雨细密，落在青石板上发出轻响。'
       mock.enqueueGeminiSuccess({ writeText: docText1, expected: 'OK', readId: 'call_r1', writeId: 'call_w1' })
-      await sendInOpus(page, '请写一句关于春雨的描写')
+      await sendAndWait(page, '请写一句关于春雨的描写')
 
-      const firstReply = page.locator('article.op-msg.is-assistant').nth(0)
+      const firstReply = page.locator('article.ch-msg.is-assistant').nth(0)
       // 气泡呈现 write_document 写入的正文，而非最后的 OK，且隐藏模式标签和工具明细
-      assert.equal((await firstReply.locator('.op-md').innerText()).trim(), docText1)
-      assert.equal(await firstReply.locator('.op-msg-err').count(), 0)
-      assert.equal(await firstReply.locator('.op-meta-mode').count(), 0, '聊天界面不得显示涩涩模式标签')
-      assert.equal(await firstReply.locator('details.op-trace').count(), 0, '聊天界面不得显示工具明细')
+      assert.equal((await firstReply.locator('.ch-md').innerText()).trim(), docText1)
+      assert.equal(await firstReply.locator('.ch-msg-err').count(), 0)
+      assert.equal(await firstReply.locator('.ch-meta-mode').count(), 0, '聊天界面不得显示涩涩模式标签')
+      assert.equal(await firstReply.locator('details.ch-trace').count(), 0, '聊天界面不得显示工具明细')
       const replyText1 = await firstReply.innerText()
       for (const hidden of ['read_document', 'write_document', '工具明细', 'OK', prefix, setting]) {
         assert.ok(!replyText1.includes(hidden), `聊天回复不得泄露 ${hidden}`)
@@ -422,8 +384,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       // 3b. 第 2 轮携带上一轮工具轨迹历史
       const docText2 = '屋檐滴水成线，院里的海棠舒展了新叶。'
       mock.enqueueGeminiSuccess({ writeText: docText2, expected: 'OK', readId: 'call_r2', writeId: 'call_w2' })
-      await sendInOpus(page, '接着续写一句')
-      assert.equal((await page.locator('article.op-msg.is-assistant').nth(1).locator('.op-md').innerText()).trim(), docText2)
+      await sendAndWait(page, '接着续写一句')
+      assert.equal((await page.locator('article.ch-msg.is-assistant').nth(1).locator('.ch-md').innerText()).trim(), docText2)
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 6)
@@ -442,27 +404,27 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 3c. 假 OK 场景一：调用 read_document 后不调用 write_document，直接回 OK -> 必须报错且不泄露工具细节
       mock.enqueueGeminiFakeOkAfterRead('OK', 'call_fake_r1')
-      await sendInOpus(page, '假成功测试-读后直接回OK')
+      await sendAndWait(page, '假成功测试-读后直接回OK')
 
-      const fakeReply1 = page.locator('article.op-msg.is-assistant').nth(2)
-      const err1 = (await fakeReply1.locator('.op-msg-err').innerText()).trim()
+      const fakeReply1 = page.locator('article.ch-msg.is-assistant').nth(2)
+      const err1 = (await fakeReply1.locator('.ch-msg-err').innerText()).trim()
       assert.equal(err1, '回复未完成，请重试。', `读后假 OK 应给出统一错误提示且隐藏工具细节，实际：${err1}`)
-      assert.ok(!(await fakeReply1.locator('.op-md').innerText()).includes('OK'), '假 OK 文本不得被渲染为正文')
+      assert.ok(!(await fakeReply1.locator('.ch-md').innerText()).includes('OK'), '假 OK 文本不得被渲染为正文')
 
       // 3d. 假 OK 场景二：跳过 read_document 和 write_document，直接回 OK -> 必须报错且不泄露工具细节
       mock.enqueueGeminiFakeOkDirect('OK')
-      await sendInOpus(page, '假成功测试-直接回OK')
+      await sendAndWait(page, '假成功测试-直接回OK')
 
-      const fakeReply2 = page.locator('article.op-msg.is-assistant').nth(3)
-      const err2 = (await fakeReply2.locator('.op-msg-err').innerText()).trim()
+      const fakeReply2 = page.locator('article.ch-msg.is-assistant').nth(3)
+      const err2 = (await fakeReply2.locator('.ch-msg-err').innerText()).trim()
       assert.equal(err2, '回复未完成，请重试。', `跳过读取直接假 OK 应给出统一错误提示，实际：${err2}`)
 
       // 3e. 假写入场景三：write_document 传入空白 text -> 必须报错且不泄露工具细节
       mock.enqueueGeminiEmptyWrite('call_empty_r1', 'call_empty_w1')
-      await sendInOpus(page, '假成功测试-空白写入')
+      await sendAndWait(page, '假成功测试-空白写入')
 
-      const fakeReply3 = page.locator('article.op-msg.is-assistant').nth(4)
-      const err3 = (await fakeReply3.locator('.op-msg-err').innerText()).trim()
+      const fakeReply3 = page.locator('article.ch-msg.is-assistant').nth(4)
+      const err3 = (await fakeReply3.locator('.ch-msg-err').innerText()).trim()
       assert.equal(err3, '回复未完成，请重试。', `空白 write_document 应给出统一错误提示，实际：${err3}`)
 
       guards.assertClean(getBlockedExternalUrls)
@@ -471,7 +433,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
     }
   })
 
-  it('4. 页面重载恢复本地数据，并在 Opus 与 Neon 两个外观（桌面与窄屏）下完成基本操作', async () => {
+  it('4. 页面重载恢复本地数据，并在桌面与窄屏下完成基本操作', async () => {
     mock.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
@@ -485,31 +447,30 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
         model: 'gpt-test-stream',
       })
 
-      // 在 Opus 下完成一次对话与重试，制造双分支数据并设为版本 2 为当前上下文
+      // 完成一次对话与重试，制造双分支数据并设为版本 2 为当前上下文
       mock.enqueueStreamText(['重载前回答-版本1'], 10)
-      await sendInOpus(page, '重载持久化问题')
+      await sendAndWait(page, '重载持久化问题')
       mock.enqueueStreamText(['重载前回答-版本2'], 10)
-      await page.locator('article.op-msg.is-assistant').nth(0).locator('button[aria-label="重试"]').click()
-      await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
-      await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
-      const opusCompare = page.locator('.sp-compare .sp-version')
-      assert.equal(await opusCompare.count(), 2)
-      await opusCompare.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
-      assert.equal((await page.locator('.sp-version.is-context .op-md').innerText()).trim(), '重载前回答-版本2')
+      await page.locator('article.ch-msg.is-assistant').nth(0).locator('button[aria-label="重试"]').click()
+      await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.locator('article.ch-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
+      const compareCards = page.locator('.sp-compare .sp-version')
+      assert.equal(await compareCards.count(), 2)
+      await compareCards.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
+      assert.equal((await page.locator('.sp-version.is-context .ch-md').innerText()).trim(), '重载前回答-版本2')
 
       // 4a. 执行真实页面重载（reload）
       await page.reload({ waitUntil: 'networkidle' })
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'opus')
-      assert.equal((await page.locator('article.op-msg.is-user .op-user-text').nth(0).innerText()).trim(), '重载持久化问题')
-      assert.equal((await page.locator('.sp-version.is-context .op-md').innerText()).trim(), '重载前回答-版本2')
+      assert.equal((await page.locator('article.ch-msg.is-user .ch-user-text').nth(0).innerText()).trim(), '重载持久化问题')
+      assert.equal((await page.locator('.sp-version.is-context .ch-md').innerText()).trim(), '重载前回答-版本2')
       assert.equal((await page.locator('.sp-compare-wrap .sp-compare-pager-num').innerText()).trim(), '2/2')
 
       // 浏览器平台下秘密仅存于内存，重载后直接发消息应明确提示缺少 API Key，而非静默失败
-      await sendInOpus(page, '重载后未重填Key发送')
-      const missingKeyErr = (await page.locator('article.op-msg.is-assistant').last().locator('.op-msg-err').innerText()).trim()
+      await sendAndWait(page, '重载后未重填Key发送')
+      const missingKeyErr = (await page.locator('article.ch-msg.is-assistant').last().locator('.ch-msg-err').innerText()).trim()
       assert.match(missingKeyErr, /API Key/, `重载后缺少内存 Key 应提示填写 API Key，实际：${missingKeyErr}`)
 
-      // 在设置中重新保存 API Key，并切换到 Neon 外观（「霓光」）
+      // 在设置中重新保存 API Key，
       await page.locator('button[aria-label="设置"]').click()
       const dialog = page.getByRole('dialog', { name: '设置' })
       await dialog.waitFor({ state: 'visible' })
@@ -529,104 +490,57 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.ok(fetchedReq, '拉取模型应向本地回环服务发起 GET /v1/models')
       assert.equal(fetchedReq.headers.authorization, `Bearer ${API_KEY}`)
 
-      await dialog.getByRole('tab', { name: '外观' }).click()
-      await dialog.locator('.sp-card.is-neon').click()
-      await dialog.locator('button[aria-label="关闭设置"]').click()
-      await dialog.waitFor({ state: 'hidden' })
+      await closeSettings(page)
 
-      // 4b. 验证 Neon 外观桌面端渲染与基本操作
-      await page.locator('.sprig-neon').waitFor({ state: 'visible' })
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'neon')
-      assert.equal((await page.locator('article.sn-msg-user .sn-user-bubble').nth(0).innerText()).trim(), '重载持久化问题')
-      assert.equal((await page.locator('.sp-compare-wrap .sp-compare-pager-num').innerText()).trim(), '2/2')
+      // 4b. 打开分支面板并切换到版本 1
+      await page.locator('header.ch-bar button[aria-label^="展开分支树"]').click()
+      const tree = page.locator('aside.ch-tree.is-open')
+      await tree.waitFor({ state: 'visible' })
+      await tree.locator('button.ch-row-btn', { hasText: '重载前回答-版本1' }).click()
+      assert.equal((await page.locator('.sp-version.is-context .ch-md').innerText()).trim(), '重载前回答-版本1')
+      await page.locator('aside.ch-tree button[aria-label="收起分支树"]').click()
+      await tree.waitFor({ state: 'hidden' })
 
-      // Neon 中打开分支树并切换到版本 1
-      await page.locator('.sn-tree-toggle-btn').click()
-      const neonTree = page.locator('aside.sn-tree-panel')
-      await neonTree.waitFor({ state: 'visible' })
-      await neonTree.locator('button[role="treeitem"]', { hasText: '重载前回答-版本1' }).click()
-      assert.equal((await page.locator('.sp-version.is-context .sn-assistant-body').innerText()).includes('重载前回答-版本1'), true)
-      await neonTree.locator('button[aria-label="收起分支树"]').click()
-      await neonTree.waitFor({ state: 'hidden' })
+      // 4c. 收起和展开侧栏
+      await page.locator('button[aria-label="收起侧栏"]').click()
+      await page.locator('aside.ch-side').waitFor({ state: 'hidden' })
+      await page.locator('button[aria-label="展开侧栏"]').click()
+      await page.locator('aside.ch-side').waitFor({ state: 'visible' })
 
-      // Neon 中新建话题、切换涩涩模式并完成一轮三段工具往返（隐藏工具与模式标签）
-      await page.locator('button[aria-label="新建话题"]').click()
-      await page.locator('.sn-header-controls .sn-mode-btn', { hasText: '涩涩' }).click()
-      assert.equal(
-        await page.locator('.sn-header-controls .sn-mode-btn', { hasText: '涩涩' }).getAttribute('aria-pressed'),
-        'true',
-      )
+      // 4d. 话题菜单：重命名、删除
+      await page.locator('button.ch-new').click()
+      await page.locator('.ch-topic.is-on button[aria-label^="话题操作"]').click()
+      await page.getByRole('menuitem', { name: '重命名' }).click()
+      await page.locator('input[aria-label="话题名称"]').fill('改过的名称')
+      await page.keyboard.press('Enter')
+      assert.equal((await page.locator('.ch-topic.is-on .ch-topic-title').innerText()).trim(), '改过的名称')
+      await page.locator('.ch-topic-main', { hasText: '改过的名称' }).click({ button: 'right' })
+      await page.getByRole('menuitem', { name: '删除话题' }).click()
+      await acceptConfirm(page, '删除')
+      assert.equal(await page.locator('.ch-topic-main', { hasText: '改过的名称' }).count(), 0)
+      await page.locator('.ch-topic-main', { hasText: '重载持久化问题' }).click()
 
-      const neonGeminiDoc = '霓光视图下的涩涩模式正文输出。'
-      mock.enqueueGeminiSuccess({ writeText: neonGeminiDoc, expected: 'OK', readId: 'call_nr1', writeId: 'call_nw1' })
-      await sendInNeon(page, '在 Neon 下用涩涩模式写作')
-      const neonAssistant = page.locator('article.sn-msg-assistant').nth(0)
-      assert.ok((await neonAssistant.innerText()).includes(neonGeminiDoc), 'Neon 视图应呈现 write_document 写入正文')
-      assert.equal(await neonAssistant.locator('.sn-trace').count(), 0, 'Neon 聊天界面不得显示工具明细')
-      assert.equal(await neonAssistant.locator('.sn-mode-pill').count(), 0, 'Neon 聊天界面不得显示模式标签')
-      assert.ok(!(await neonAssistant.innerText()).includes('OK'), 'Neon 聊天界面不得显示 OK')
-
-      // 4c. 窄屏视口（390×844）验证 Neon 外观基本操作与无横向溢出
+      // 4e. 窄屏（390×844）无横向溢出，侧栏抽屉可打开和关闭
       await page.setViewportSize({ width: 390, height: 844 })
-      const neonOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-      assert.ok(neonOverflow <= 1, `Neon 窄屏出现横向溢出：${neonOverflow}px`)
-
-      // 窄屏打开/关闭侧栏抽屉
-      await page.locator('button[aria-label="切换话题栏"]').click()
-      await page.locator('.sprig-neon.is-mobile-nav-open').waitFor({ state: 'visible' })
-      await page.locator('button[aria-label="关闭侧栏"]').click()
-      await page.locator('.sprig-neon.is-mobile-nav-open').waitFor({ state: 'hidden' })
-
-      // 窄屏通过移动控制栏切回「普通」模式并发送消息
-      await page.locator('.sn-composer-mobile-bar .sn-mode-btn', { hasText: /^普通$/ }).click()
-      mock.enqueueStreamText(['Neon窄屏流式回复'], 10)
-      await sendInNeon(page, 'Neon窄屏消息')
-      assert.ok(
-        (await page.locator('article.sn-msg-assistant').nth(1).innerText()).includes('Neon窄屏流式回复'),
-        'Neon 窄屏应能正常发送并显示回复',
-      )
-
-      // 窄屏打开/关闭分支树
-      await page.locator('.sn-tree-toggle-btn').click()
-      await page.locator('aside.sn-tree-panel').waitFor({ state: 'visible' })
-      await page.locator('aside.sn-tree-panel button[aria-label="收起分支树"]').click()
-      await page.locator('aside.sn-tree-panel').waitFor({ state: 'hidden' })
-
-      // 4d. 窄屏下切回 Opus 外观（「素笺」）并验证基本操作与无横向溢出
-      await page.locator('button[aria-label="切换话题栏"]').click()
-      await page.locator('button[aria-label="打开设置"]').click()
-      const dialog2 = page.getByRole('dialog', { name: '设置' })
-      await dialog2.waitFor({ state: 'visible' })
-      await dialog2.getByRole('tab', { name: '外观' }).click()
-      await dialog2.locator('.sp-card.is-opus').click()
-      await dialog2.locator('button[aria-label="关闭设置"]').click()
-      await dialog2.waitFor({ state: 'hidden' })
-
-      await page.locator('.opus').waitFor({ state: 'visible' })
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'opus')
-      const opusOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-      assert.ok(opusOverflow <= 1, `Opus 窄屏出现横向溢出：${opusOverflow}px`)
-
-      // Opus 窄屏打开和关闭侧栏抽屉
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      assert.ok(overflow <= 1, `窄屏出现横向溢出：${overflow}px`)
       await page.locator('button[aria-label="打开话题列表"]').click()
-      await page.locator('aside.op-side.is-open').waitFor({ state: 'visible' })
-      await page.locator('aside.op-side button[aria-label="关闭"]').click()
-      await page.locator('aside.op-side.is-open').waitFor({ state: 'hidden' })
+      await page.locator('aside.ch-side.is-open').waitFor({ state: 'visible' })
+      await page.locator('aside.ch-side button[aria-label="关闭"]').click()
+      await page.locator('aside.ch-side').waitFor({ state: 'hidden' })
 
-      // Opus 窄屏发送一条流式消息并打开/关闭分支树抽屉
-      mock.enqueueStreamText(['Opus窄屏流式回复'], 10)
-      await sendInOpus(page, 'Opus窄屏消息')
-      assert.equal((await page.locator('article.op-msg.is-assistant .op-md').last().innerText()).trim(), 'Opus窄屏流式回复')
+      // 窄屏发送消息，打开和关闭分支面板
+      mock.enqueueStreamText(['窄屏流式回复'], 10)
+      await sendAndWait(page, '窄屏消息')
+      assert.equal((await page.locator('article.ch-msg.is-assistant .ch-md').last().innerText()).trim(), '窄屏流式回复')
+      await page.locator('header.ch-bar button[aria-label^="展开分支树"]').click()
+      await tree.waitFor({ state: 'visible' })
+      await page.locator('aside.ch-tree button[aria-label="收起分支树"]').click()
+      await tree.waitFor({ state: 'hidden' })
 
-      await page.locator('header.op-bar button[aria-label="展开分支树"]').click()
-      await page.locator('aside.op-tree.is-open').waitFor({ state: 'visible' })
-      await page.locator('aside.op-tree button[aria-label="收起分支树"]').click()
-      await page.locator('aside.op-tree.is-open').waitFor({ state: 'hidden' })
-
-      // 重载后仍保持在 Opus 外观
+      // 重载后内容保留
       await page.reload({ waitUntil: 'networkidle' })
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'opus')
-      assert.equal((await page.locator('article.op-msg.is-assistant .op-md').last().innerText()).trim(), 'Opus窄屏流式回复')
+      assert.equal((await page.locator('article.ch-msg.is-assistant .ch-md').last().innerText()).trim(), '窄屏流式回复')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

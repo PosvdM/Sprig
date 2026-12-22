@@ -132,7 +132,6 @@ async function openDevice(browser, url, setup) {
   if (setup) await setup(page)
   const errors = []
   page.on('pageerror', (err) => errors.push(String(err)))
-  page.on('dialog', (dialog) => dialog.accept())
   const device = {
     context,
     page,

@@ -89,7 +89,7 @@ async function attach(child, tag) {
     await sleep(300)
   }
   page.on('pageerror', (e) => rec(`${tag} pageerror`, false, e.message))
-  await page.waitForSelector('.opus, .sprig-neon', { timeout: 20000 })
+  await page.waitForSelector('.chat', { timeout: 20000 })
   app = { child, browser, page }
   return Date.now() - t0
 }
@@ -110,18 +110,18 @@ async function closeApp() {
 
 const settingsDialog = () => app.page.getByRole('dialog', { name: '设置' })
 const field = (name) => settingsDialog().getByRole('group', { name, exact: true })
-async function opusSend(text) {
+async function send(text) {
   const { page } = app
   const box = page.locator('textarea[aria-label="消息"]').last()
   await box.fill(text)
   await box.press('Enter')
-  await page.locator('article.op-msg.is-user', { hasText: text }).first().waitFor({ timeout: 10000 })
-  await page.locator('article.op-msg.is-pending').first().waitFor({ state: 'detached', timeout: 20000 }).catch(() => {})
+  await page.locator('article.ch-msg.is-user', { hasText: text }).first().waitFor({ timeout: 10000 })
+  await page.locator('article.ch-msg.is-pending').first().waitFor({ state: 'detached', timeout: 20000 }).catch(() => {})
   await page.locator('[aria-label="发送"]').waitFor({ timeout: 20000 })
-  const reply = await page.locator('article.op-msg.is-assistant').last().locator('.op-md').innerText()
+  const reply = await page.locator('article.ch-msg.is-assistant').last().locator('.ch-md').innerText()
   check(reply.includes('回声：' + text), reply.slice(0, 120))
 }
-const userTexts = () => app.page.locator('article.op-msg.is-user').allInnerTexts()
+const userTexts = () => app.page.locator('article.ch-msg.is-user').allInnerTexts()
 
 // A second launch while the first instance runs must exit within a few seconds and leave the first one running.
 async function secondLaunchExits(count) {
@@ -166,7 +166,7 @@ async function main() {
     await settingsDialog().getByRole('button', { name: '保存并使用' }).click()
     await settingsDialog().getByText('已保存并切换到该助手').waitFor({ timeout: 5000 })
     await settingsDialog().getByRole('button', { name: '关闭设置' }).click()
-    await opusSend('多实例之前的消息')
+    await send('多实例之前的消息')
   })
   await step('second launch exits, first window stays visible', async () => {
     const codes = await secondLaunchExits(1)
@@ -190,7 +190,7 @@ async function main() {
     return `exit ${codes}`
   })
   await step('first instance still works after the launches', async () => {
-    await opusSend('多实例之后的消息')
+    await send('多实例之后的消息')
     const texts = await userTexts()
     check(texts.some((t) => t.includes('多实例之前的消息')) && texts.some((t) => t.includes('多实例之后的消息')), JSON.stringify(texts))
   })

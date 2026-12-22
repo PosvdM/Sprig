@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
+import { acceptConfirm } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -29,7 +30,7 @@ test('文档前置提示词可独立保存、复制和恢复默认', async t => 
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await dialog.locator('footer .is-primary:disabled').waitFor()
   }
-  await page.goto(vite.url + '?ui=opus', { timeout: 90_000 })
+  await page.goto(vite.url, { timeout: 90_000 })
   await open()
   assert.equal(await prefix.inputValue(), '')
   const system = await field('系统提示词').inputValue()
@@ -43,8 +44,8 @@ test('文档前置提示词可独立保存、复制和恢复默认', async t => 
   await dialog.getByRole('button', { name: '复制', exact: true }).click()
   assert.equal(await prefix.inputValue(), input)
   await save()
-  page.once('dialog', d => d.accept())
   await dialog.getByRole('button', { name: '恢复默认' }).click()
+  await acceptConfirm(page, '恢复')
   assert.equal(await prefix.inputValue(), '')
   await save()
   await dialog.locator('.sp-list button').filter({ hasText: /^涩涩模式$/ }).click()

@@ -6,6 +6,7 @@ import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
+import { acceptConfirm } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const USER = 'e2e-keys-user'
@@ -105,7 +106,6 @@ async function openDevice(browser, url) {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (err) => errors.push(String(err)))
-  page.on('dialog', (dialog) => dialog.accept())
   await page.goto(url, { waitUntil: 'networkidle', timeout: 120_000 })
   await page.locator('button[aria-label="设置"]').click()
   const dialog = page.getByRole('dialog', { name: '设置' })
@@ -234,6 +234,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await b.dialog.getByRole('button', { name: '打开「模型服务」' }).click()
       await openProvider(b.dialog, MOVED, '属于原来的服务地址')
       await b.dialog.getByRole('button', { name: '清除 Key' }).click()
+      await acceptConfirm(b.page, '清除')
       await b.dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor()
       await keyHint(b.dialog, '未设置')
       assert.equal(await b.dialog.getByRole('button', { name: '清除 Key' }).count(), 0)
@@ -341,6 +342,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
 
       // 阶段 3：清除旧 Key，填入同步密码后回到「模型服务」保持打开，由后台自动同步取回云端 NEW_KEY，提示实时刷新为「已保存在本机」。
       await b.dialog.getByRole('button', { name: '清除 Key' }).click()
+      await acceptConfirm(b.page, '清除')
       await b.dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor()
       await keyHint(b.dialog, '未设置')
 

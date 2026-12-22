@@ -1,0 +1,65 @@
+/** 各组测试共用的界面操作。选择器集中在这里，界面调整时只改一处。 */
+
+/** 打开设置窗口。窄屏时先打开侧栏抽屉。 */
+export async function openSettings(page) {
+  if (page.viewportSize().width <= 760) {
+    await page.locator('button[aria-label="打开话题列表"]').click()
+    await page.locator('.ch-side.is-open').waitFor()
+  }
+  await page.locator('button[aria-label="设置"]').click()
+  const dialog = page.getByRole('dialog', { name: '设置' })
+  await dialog.waitFor({ state: 'visible' })
+  return dialog
+}
+
+export async function closeSettings(page) {
+  const dialog = page.getByRole('dialog', { name: '设置' })
+  await dialog.locator('button[aria-label="关闭设置"]').click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+
+/** 打开助手列表并返回浮层。 */
+export async function openAssistants(page) {
+  await page.getByRole('button', { name: /^切换助手，当前/ }).click()
+  const list = page.getByRole('dialog', { name: '切换助手' })
+  await list.waitFor({ state: 'visible' })
+  return list
+}
+
+export async function chooseAssistant(page, name) {
+  const list = await openAssistants(page)
+  await list.locator('.ch-asst-main', { hasText: name }).click()
+  await list.waitFor({ state: 'hidden' })
+}
+
+export async function currentAssistant(page) {
+  return (await page.locator('.ch-asst-current .ch-asst-name').innerText()).trim()
+}
+
+/** 在「更多操作」中选择删除，返回打开的确认框。 */
+export async function askDeleteMessage(page, message) {
+  await message.locator('button[aria-label="更多操作"]').click()
+  await page.getByRole('menuitem', { name: '删除消息' }).click()
+  const dialog = page.locator('dialog.sp-confirm[open]')
+  await dialog.waitFor({ state: 'visible' })
+  return dialog
+}
+
+/** 点应用内确认框的确认按钮。 */
+export async function acceptConfirm(page, action) {
+  const dialog = page.locator('dialog.sp-confirm[open]')
+  await dialog.waitFor({ state: 'visible' })
+  await dialog.getByRole('button', { name: action, exact: true }).click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+
+export async function waitIdle(page) {
+  await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
+  await page.locator('article.ch-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
+}
+
+export async function sendAndWait(page, text) {
+  await page.locator('form.ch-compose textarea').fill(text)
+  await page.locator('button.ch-send[aria-label="发送"]').click()
+  await waitIdle(page)
+}

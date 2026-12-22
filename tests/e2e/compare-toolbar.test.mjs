@@ -5,6 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
+import { askDeleteMessage } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -267,27 +268,27 @@ function buildCompareSeed(mockBaseUrl) {
   }
 }
 
-async function seedAndOpen(page, viteUrl, seed, { ui, theme }) {
+async function seedAndOpen(page, viteUrl, seed, { theme }) {
   await page.goto(viteUrl, { waitUntil: 'networkidle' })
   await page.evaluate(
-    ({ library, uiState, viewUi, viewTheme }) => {
+    ({ library, uiState, viewTheme }) => {
       localStorage.clear()
       localStorage.setItem('sprig:library', JSON.stringify(library))
       localStorage.setItem('sprig:ui', JSON.stringify(uiState))
-      localStorage.setItem('sprig:prefs', JSON.stringify({ ui: viewUi, theme: viewTheme, chatWidth: 90 }))
+      localStorage.setItem('sprig:prefs', JSON.stringify({ theme: viewTheme, chatWidth: 90 }))
     },
-    { library: seed.library, uiState: seed.ui, viewUi: ui, viewTheme: theme },
+    { library: seed.library, uiState: seed.ui, viewTheme: theme },
   )
   await page.reload({ waitUntil: 'networkidle' })
-  await page.locator(ui === 'opus' ? '.op-thread' : '.sprig-neon').waitFor({ state: 'visible' })
+  await page.locator('.ch-thread').waitFor({ state: 'visible' })
 }
 
-async function verifyCompareToolbarInView(page, ui, shotPrefix) {
-  const userSel = ui === 'opus' ? 'article.op-msg.is-user' : 'article.sn-msg-user'
-  const assistantSel = ui === 'opus' ? 'article.op-msg.is-assistant' : 'article.sn-msg-assistant'
-  const toolbarSel = ui === 'opus' ? '.op-tools' : '.sn-msg-toolbar'
-  const inlinePagerSel = ui === 'opus' ? '.op-ver' : '.sn-branch-pager'
-  const scrollerSel = ui === 'opus' ? '.op-scroll' : '.sn-stream'
+async function verifyCompareToolbarInView(page, shotPrefix) {
+  const userSel = 'article.ch-msg.is-user'
+  const assistantSel = 'article.ch-msg.is-assistant'
+  const toolbarSel = '.ch-tools'
+  const inlinePagerSel = '.ch-ver'
+  const scrollerSel = '.ch-scroll'
 
   const firstWrap = page.locator('.sp-compare-wrap').first()
   const firstRail = firstWrap.locator('.sp-compare')
@@ -336,6 +337,7 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
         cardCount: cards.length,
         cardInlinePagers,
         dupNavCount,
+        cardNumbers: cards.map((c) => c.querySelector('.ch-meta-no')?.textContent?.trim()),
         userPagerAtEnd,
         singleCount: singleAssistants.length,
         singleHasPager,
@@ -344,43 +346,44 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
     { userSel, assistantSel, toolbarSel, inlinePagerSel },
   )
 
-  assert.equal(structure.hasCtx, true, `${ui} 对比区顶部应有上下文切换器`)
-  assert.equal(structure.ctxLabel, '上下文', `${ui} 上下文切换器应标为「上下文」`)
-  assert.equal(structure.ctxNum, '1/6', `${ui} 初始上下文应为 1/6`)
-  assert.equal(structure.atRightEnd, true, `${ui} 上下文切换器应位于顶部最右端`)
+  assert.equal(structure.hasCtx, true, `对比区顶部应有上下文切换器`)
+  assert.equal(structure.ctxLabel, '上下文', `上下文切换器应标为「上下文」`)
+  assert.equal(structure.ctxNum, '1/6', `初始上下文应为 1/6`)
+  assert.equal(structure.atRightEnd, true, `上下文切换器应位于顶部最右端`)
   assert.equal(structure.cardCount, 6)
-  assert.equal(structure.cardInlinePagers, 0, `${ui} 并排回答卡片内部不得保留版本切换器`)
-  assert.equal(structure.dupNavCount, 0, `${ui} 顶部不应存在重复的横向滚动箭头`)
-  assert.equal(structure.userPagerAtEnd, true, `${ui} 用户提问的原切换器应仍在操作栏末尾`)
+  assert.equal(structure.cardInlinePagers, 0, `并排回答卡片内部不得保留版本切换器`)
+  assert.equal(structure.dupNavCount, 0, `顶部不应存在重复的横向滚动箭头`)
+  assert.deepEqual(structure.cardNumbers, ['#1', '#2', '#3', '#4', '#5', '#6'], '每张卡片应标出自己的编号')
+  assert.equal(structure.userPagerAtEnd, true, `用户提问的原切换器应仍在操作栏末尾`)
   assert.equal(structure.singleCount, 1)
-  assert.equal(structure.singleHasPager, false, `${ui} 单个助手回复不得显示切换器`)
+  assert.equal(structure.singleHasPager, false, `单个助手回复不得显示切换器`)
 
-  // 2. #1..#6 是纯浏览定位：点 #5 横滑定位但不改变上下文，且横滑后顶部上下文切换器始终可见
-  await firstWrap.locator('.sp-compare-pill').nth(4).click()
+  // 2. 横滑浏览不改变上下文，顶部的切换器始终可见
+  await firstRail.evaluate((rail) => {
+    rail.scrollLeft = rail.scrollWidth
+  })
   await page.waitForTimeout(350)
-  const afterPillLocate = await firstWrap.evaluate((wrap) => {
+  const afterScroll = await firstWrap.evaluate((wrap) => {
     const rail = wrap.querySelector('.sp-compare')
     const ctx = wrap.querySelector('.sp-compare-context')
     const ctxRect = ctx?.getBoundingClientRect()
-    const card5 = wrap.querySelectorAll('.sp-compare .sp-version')[4]
     const railRect = rail?.getBoundingClientRect()
-    const card5Rect = card5?.getBoundingClientRect()
+    const cards = wrap.querySelectorAll('.sp-compare .sp-version')
+    const last = cards[cards.length - 1].getBoundingClientRect()
     return {
       scrollLeft: rail?.scrollLeft ?? 0,
       ctxNum: ctx?.querySelector('.sp-compare-pager-num')?.textContent?.trim() ?? '',
-      activePill: wrap.querySelector('.sp-compare-pill[aria-current="true"]')?.textContent?.trim() ?? '',
-      card1Ctx: wrap.querySelectorAll('.sp-compare .sp-version')[0]?.classList.contains('is-context') ?? false,
-      card5InView: Boolean(railRect && card5Rect && card5Rect.left >= railRect.left - 4 && card5Rect.right <= railRect.right + 4),
+      card1Ctx: cards[0].classList.contains('is-context'),
+      lastInView: Boolean(railRect && last.left >= railRect.left - 4 && last.right <= railRect.right + 4),
       ctxVisible: Boolean(ctxRect && ctxRect.width > 60 && ctxRect.left >= 0 && ctxRect.right <= window.innerWidth + 1),
     }
   })
-  assert.ok(afterPillLocate.scrollLeft > 40, `${ui} 点击 #5 应横向滚动对比区：${afterPillLocate.scrollLeft}`)
-  assert.equal(afterPillLocate.card5InView, true, `${ui} 点击 #5 后卡片 #5 应进入可视区`)
-  assert.equal(afterPillLocate.ctxNum, '1/6', `${ui} 点击 #5 纯浏览定位不得改变上下文`)
-  assert.equal(afterPillLocate.activePill, '#1', `${ui} 点击 #5 后当前上下文编号仍为 #1`)
-  assert.equal(afterPillLocate.card1Ctx, true, `${ui} 点击 #5 后卡片 #1 仍为当前上下文`)
-  assert.equal(afterPillLocate.ctxVisible, true, `${ui} 卡片横滑后顶部上下文切换器必须始终可见`)
-  assert.equal(await page.locator(userSel).count(), 3, `${ui} 纯浏览定位不得影响下方后续对话`)
+  assert.ok(afterScroll.scrollLeft > 40, `对比区应可横向滚动：${afterScroll.scrollLeft}`)
+  assert.equal(afterScroll.lastInView, true, '最后一张卡片应能滚入可视区')
+  assert.equal(afterScroll.ctxNum, '1/6', '横滑浏览不得改变上下文')
+  assert.equal(afterScroll.card1Ctx, true, '横滑后卡片 #1 仍为当前上下文')
+  assert.equal(afterScroll.ctxVisible, true, '横滑后顶部的上下文切换器必须始终可见')
+  assert.equal(await page.locator(userSel).count(), 3, '横滑浏览不得影响下方后续对话')
 
   // 键盘方向键横向浏览对比区，也不改变上下文
   await firstRail.focus()
@@ -415,9 +418,8 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
   // 3. 顶部上下文切换器左右箭头切换上下文、数字打开版本列表且锚点正确、失败版本可查看
   await firstWrap.locator('button[aria-label="下一上下文版本"]').click()
   assert.equal((await firstWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/6')
-  assert.equal((await firstWrap.locator('.sp-compare-pill[aria-current="true"]').innerText()).trim(), '#2')
   assert.ok(await firstCards.nth(1).evaluate((el) => el.classList.contains('is-context')))
-  assert.equal(await page.locator(userSel).count(), 1, `${ui} 切到无后续的版本 2 后旧分支后续对话应隐藏`)
+  assert.equal(await page.locator(userSel).count(), 1, `切到无后续的版本 2 后旧分支后续对话应隐藏`)
 
   // 点击 2/6 打开版本选择列表，验证锚点贴近右侧触发按钮且未超出视口，选失败版本 #4
   const pagerNumBtn = firstWrap.locator('.sp-compare-pager-num')
@@ -443,18 +445,16 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
       pr,
     }
   })
-  assert.equal(anchorCheck.ok, true, `${ui} 版本列表弹窗应正确锚定在顶部上下文数字旁：${JSON.stringify(anchorCheck)}`)
+  assert.equal(anchorCheck.ok, true, `版本列表弹窗应正确锚定在顶部上下文数字旁：${JSON.stringify(anchorCheck)}`)
   assert.equal(await verDialog.getByRole('option', { name: /版本 2 \/ 6/ }).getAttribute('aria-selected'), 'true')
 
   // 选择失败版本 4：可查看报错内容且状态显示 4/6
   await verDialog.getByRole('option', { name: /版本 4 \/ 6/ }).click()
   await verDialog.waitFor({ state: 'hidden' })
   assert.equal((await firstWrap.locator('.sp-compare-pager-num').innerText()).trim(), '4/6')
-  assert.ok((await firstCards.nth(3).innerText()).includes('HTTP 502'), `${ui} 失败版本应可正常查看`)
+  assert.ok((await firstCards.nth(3).innerText()).includes('HTTP 502'), `失败版本应可正常查看`)
 
   // 切回版本 1（验证卡片内「设为上下文」仍有效并恢复后续对话）
-  await firstWrap.locator('.sp-compare-pill').nth(0).click()
-  await page.waitForTimeout(300)
   await firstCards.nth(0).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
   assert.equal((await firstWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/6')
   assert.equal(await page.locator(userSel).count(), 3)
@@ -468,22 +468,19 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
   })
   await page.waitForTimeout(220)
 
-  // 切换上下文到版本 6 验证多版本编号栏自动把 #6 滚入可视范围，再切回版本 1
+  // 切换上下文到版本 6 时，对应卡片自动滚入可视范围，再切回版本 1
   await firstWrap.locator('.sp-compare-pager-num').click()
   const narrowVerDialog = page.getByRole('dialog', { name: /同级版本列表/ })
   await narrowVerDialog.waitFor({ state: 'visible' })
   await narrowVerDialog.getByRole('option', { name: /版本 6 \/ 6/ }).click()
   await narrowVerDialog.waitFor({ state: 'hidden' })
   await page.waitForTimeout(180)
-  const pill6Visible = await firstWrap.evaluate((wrap) => {
-    const pills = wrap.querySelector('.sp-compare-pills')
-    const p6 = wrap.querySelectorAll('.sp-compare-pill')[5]
-    if (!pills || !p6) return false
-    const pr = pills.getBoundingClientRect()
-    const r6 = p6.getBoundingClientRect()
-    return r6.left >= pr.left - 2 && r6.right <= pr.right + 2
+  const card6Visible = await firstWrap.evaluate((wrap) => {
+    const rail = wrap.querySelector('.sp-compare').getBoundingClientRect()
+    const card = wrap.querySelectorAll('.sp-version')[5].getBoundingClientRect()
+    return card.left >= rail.left - 4 && card.right <= rail.right + 4
   })
-  assert.equal(pill6Visible, true, `${ui} 390px 窄屏切换到 #6 时编号栏应自动滚动露出 #6`)
+  assert.equal(card6Visible, true, '390px 窄屏切换到版本 6 时，卡片 #6 应滚入可视范围')
 
   // 切回版本 1 并定位到卡片 #2 检查超长模型名与操作栏
   await firstWrap.locator('.sp-compare-pager-num').click()
@@ -497,25 +494,25 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
   await page.waitForTimeout(220)
 
   const narrowMetrics = await page.evaluate(
-    ({ viewUi, toolbarSel }) => {
+    ({ toolbarSel }) => {
       const pageOverflow = document.documentElement.scrollWidth - window.innerWidth
       const wrap = document.querySelector('.sp-compare-wrap')
       const head = wrap?.querySelector('.sp-compare-head')
-      const pills = head?.querySelector('.sp-compare-pills')
+      const label = head?.querySelector('.sp-compare-label')
       const ctx = head?.querySelector('.sp-compare-context')
       const headRect = head?.getBoundingClientRect()
-      const pillsRect = pills?.getBoundingClientRect()
+      const labelRect = label?.getBoundingClientRect()
       const ctxRect = ctx?.getBoundingClientRect()
 
       // 卡片 #2 有超长模型名
       const card2 = wrap?.querySelectorAll('.sp-compare .sp-version')[1]
       const card2Rect = card2?.getBoundingClientRect()
-      const idEl = card2?.querySelector(viewUi === 'opus' ? '.op-meta-id' : '.sn-assistant-id')
-      const iconEl = card2?.querySelector(viewUi === 'opus' ? '.op-meta-id .op-sprig' : '.sn-assistant-glyph')
-      const modelEl = card2?.querySelector(viewUi === 'opus' ? '.op-meta-model' : '.sn-assistant-model')
+      const idEl = card2?.querySelector('.ch-meta-id')
+      const numberEl = card2?.querySelector('.ch-meta-no')
+      const modelEl = card2?.querySelector('.ch-meta-model')
       const cacheEl = card2?.querySelector('.sp-message-cache')
       const idRect = idEl?.getBoundingClientRect()
-      const iconRect = iconEl?.getBoundingClientRect()
+      const numberRect = numberEl?.getBoundingClientRect()
       const modelRect = modelEl?.getBoundingClientRect()
       const cacheRect = cacheEl?.getBoundingClientRect()
 
@@ -527,11 +524,10 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
         btns1.length > 0 &&
         btns1.every((b) => Math.abs(b.getBoundingClientRect().top - btns1[0].getBoundingClientRect().top) < 8)
 
-      // 回到底部按钮位置：不得遮挡正文滚动区（Opus 在顶栏，Neon 在输入栏底行空位），且在视口内
-      const toBottomBtn = document.querySelector(viewUi === 'opus' ? '.op-bar-tobottom' : '.sn-scroll-bottom-inline')
-      const floatingToBottom = document.querySelector(viewUi === 'opus' ? '.op-tobottom' : '.sn-scroll-bottom')
-      const scrollerEl = document.querySelector(viewUi === 'opus' ? '.op-scroll' : '.sn-stream')
-      const hostEl = document.querySelector(viewUi === 'opus' ? 'header.op-bar' : '.sn-composer-foot')
+      // 回到底部按钮在输入框底行，不遮挡正文
+      const toBottomBtn = document.querySelector('.ch-tobottom')
+      const scrollerEl = document.querySelector('.ch-scroll')
+      const hostEl = document.querySelector('.ch-compose-foot')
       const tbRect = toBottomBtn?.getBoundingClientRect()
       const scrollerRect = scrollerEl?.getBoundingClientRect()
       const hostRect = hostEl?.getBoundingClientRect()
@@ -553,41 +549,39 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
         pageOverflow,
         headerFits: Boolean(
           headRect &&
-            pillsRect &&
+            labelRect &&
             ctxRect &&
             ctxRect.right <= window.innerWidth + 1 &&
-            pillsRect.right <= ctxRect.left + 1,
+            labelRect.right <= ctxRect.left + 1,
         ),
         card2LongModelFits: Boolean(
           card2Rect &&
             idRect &&
-            iconRect &&
+            numberRect &&
             modelRect &&
             cacheRect &&
             idRect.right <= card2Rect.right + 1 &&
             modelRect.right <= card2Rect.right + 1 &&
             cacheRect.right <= card2Rect.right + 1 &&
-            Math.abs(iconRect.top - modelRect.top) < 12,
+            Math.abs(numberRect.top - modelRect.top) < 12,
         ),
         singleRowToolbar,
         toBottomVisible: Boolean(tbRect && tbRect.width > 0 && tbRect.height > 0),
-        noFloatingOnNarrow: !floatingToBottom,
         noOverlapWithStream,
         insideHost,
         streamHeightBefore: scrollerRect?.height ?? 0,
       }
     },
-    { viewUi: ui, toolbarSel },
+    { toolbarSel },
   )
 
-  assert.ok(narrowMetrics.pageOverflow <= 1, `${ui} 390px 窄屏不得横向溢出：${narrowMetrics.pageOverflow}`)
-  assert.equal(narrowMetrics.headerFits, true, `${ui} 390px 窄屏顶部编号区与上下文切换器不得重叠或挤出屏幕`)
-  assert.equal(narrowMetrics.card2LongModelFits, true, `${ui} 390px 窄屏超长模型名不得溢出或导致图标单独换行`)
-  assert.equal(narrowMetrics.singleRowToolbar, true, `${ui} 390px 窄屏卡片操作栏应单行排布`)
-  assert.equal(narrowMetrics.toBottomVisible, true, `${ui} 390px 窄屏滚离底部时应显示回到底部按钮`)
-  assert.equal(narrowMetrics.noFloatingOnNarrow, true, `${ui} 390px 窄屏不得渲染悬浮在正文上的回到底部浮层`)
-  assert.equal(narrowMetrics.noOverlapWithStream, true, `${ui} 390px 窄屏回到底部按钮不得遮挡正文区域`)
-  assert.equal(narrowMetrics.insideHost, true, `${ui} 390px 窄屏回到底部按钮应位于预留栏位内`)
+  assert.ok(narrowMetrics.pageOverflow <= 1, `390px 窄屏不得横向溢出：${narrowMetrics.pageOverflow}`)
+  assert.equal(narrowMetrics.headerFits, true, `390px 窄屏顶部文字与上下文切换器不得重叠或挤出屏幕`)
+  assert.equal(narrowMetrics.card2LongModelFits, true, `390px 窄屏超长模型名不得溢出或导致编号单独换行`)
+  assert.equal(narrowMetrics.singleRowToolbar, true, `390px 窄屏卡片操作栏应单行排布`)
+  assert.equal(narrowMetrics.toBottomVisible, true, `390px 窄屏滚离底部时应显示回到底部按钮`)
+  assert.equal(narrowMetrics.noOverlapWithStream, true, `390px 窄屏回到底部按钮不得遮挡正文区域`)
+  assert.equal(narrowMetrics.insideHost, true, `390px 窄屏回到底部按钮应位于预留栏位内`)
 
   // 悬停拍下 390px 窄屏预览图（展示顶部上下文切换器、单行卡片操作栏与不遮挡正文的回到底部按钮）
   await page.locator(userSel).first().hover()
@@ -595,7 +589,7 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
   await maybeShot(page, `${shotPrefix}-compare-narrow-390`)
 
   // 点击窄屏回到底部按钮：确认滚回底部、按钮隐藏且正文容器高度不跳动
-  const narrowToBottomSel = ui === 'opus' ? '.op-bar-tobottom' : '.sn-scroll-bottom-inline'
+  const narrowToBottomSel = '.ch-tobottom'
   await page.locator(narrowToBottomSel).click()
   await page.waitForFunction(
     (sel) => {
@@ -610,14 +604,14 @@ async function verifyCompareToolbarInView(page, ui, shotPrefix) {
     distance: el.scrollHeight - el.scrollTop - el.clientHeight,
     height: el.getBoundingClientRect().height,
   }))
-  assert.ok(afterScrollBottom.distance < 12, `${ui} 点击窄屏回到底部应滚动到底部，剩余距离：${afterScrollBottom.distance}`)
+  assert.ok(afterScrollBottom.distance < 12, `点击窄屏回到底部应滚动到底部，剩余距离：${afterScrollBottom.distance}`)
   assert.ok(
     Math.abs(afterScrollBottom.height - narrowMetrics.streamHeightBefore) <= 1,
-    `${ui} 回到底部按钮显隐不得造成正文区域高度跳动：before=${narrowMetrics.streamHeightBefore}, after=${afterScrollBottom.height}`,
+    `回到底部按钮显隐不得造成正文区域高度跳动：before=${narrowMetrics.streamHeightBefore}, after=${afterScrollBottom.height}`,
   )
 }
 
-describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', { concurrency: 1 }, () => {
+describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurrency: 1 }, () => {
   let vite
   let mockA
   let browser
@@ -635,101 +629,53 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
     await mockA?.close()
   })
 
-  // 1. Opus（浅色）：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看、按钮计算样式与 390px 窄屏验收
-  it('1. Opus（浅色）：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看、按钮计算样式与 390px 窄屏验收', async () => {
+  it('1. 浅色主题：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看、按钮计算样式与 390px 窄屏验收', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
-      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { ui: 'opus', theme: 'light' })
+      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { theme: 'light' })
 
-      // 核实 Opus 基础按钮降权后，messages.css 中的字号、当前上下文不透明度和删除弹窗按钮样式均生效
+      // 未选中的卡片可设为上下文，当前卡片的标记不变淡
       await page.locator('.sp-compare-wrap').first().scrollIntoViewIfNeeded()
-      const opusStyles = await page.evaluate(() => {
-        const wrap = document.querySelector('.sp-compare-wrap')
-        const pill = wrap?.querySelector('.sp-compare-pill')
-        const activeCtx = wrap?.querySelector('.sp-version.is-context button.sp-set-context')
-        const inactiveCtx = wrap?.querySelector('.sp-version:not(.is-context) button.sp-set-context')
-        const pagerNum = wrap?.querySelector('.sp-compare-pager-num')
-        const disabledPrev = wrap?.querySelector('button[aria-label="上一上下文版本"]:disabled')
-        return {
-          pillFontSize: pill ? getComputedStyle(pill).fontSize : '',
-          activeCtxOpacity: activeCtx ? getComputedStyle(activeCtx).opacity : '',
-          activeCtxFontSize: activeCtx ? getComputedStyle(activeCtx).fontSize : '',
-          activeCtxFontWeight: activeCtx ? getComputedStyle(activeCtx).fontWeight : '',
-          inactiveCtxFontSize: inactiveCtx ? getComputedStyle(inactiveCtx).fontSize : '',
-          inactiveCtxFontWeight: inactiveCtx ? getComputedStyle(inactiveCtx).fontWeight : '',
-          pagerNumFontSize: pagerNum ? getComputedStyle(pagerNum).fontSize : '',
-          pagerNumFontWeight: pagerNum ? getComputedStyle(pagerNum).fontWeight : '',
-          disabledPrevOpacity: disabledPrev ? getComputedStyle(disabledPrev).opacity : '',
-        }
-      })
-      assert.equal(opusStyles.pillFontSize, '11.5px', `Opus 编号按钮字号应为 11.5px，实际：${opusStyles.pillFontSize}`)
-      assert.equal(opusStyles.activeCtxOpacity, '1', `Opus 当前上下文按钮（disabled）opacity 应为 1，实际：${opusStyles.activeCtxOpacity}`)
-      assert.equal(opusStyles.activeCtxFontSize, '12px', `Opus 当前上下文按钮字号应为 12px，实际：${opusStyles.activeCtxFontSize}`)
-      assert.equal(opusStyles.activeCtxFontWeight, '600', `Opus 当前上下文按钮字重应为 600，实际：${opusStyles.activeCtxFontWeight}`)
-      assert.equal(opusStyles.inactiveCtxFontSize, '12px', `Opus 设为上下文按钮字号应为 12px，实际：${opusStyles.inactiveCtxFontSize}`)
-      assert.equal(opusStyles.inactiveCtxFontWeight, '500', `Opus 设为上下文按钮字重应为 500，实际：${opusStyles.inactiveCtxFontWeight}`)
-      assert.equal(opusStyles.pagerNumFontSize, '12px', `Opus 顶部上下文计数按钮字号应为 12px，实际：${opusStyles.pagerNumFontSize}`)
-      assert.equal(opusStyles.pagerNumFontWeight, '600', `Opus 顶部上下文计数按钮字重应为 600，实际：${opusStyles.pagerNumFontWeight}`)
-      assert.equal(opusStyles.disabledPrevOpacity, '0.36', `Opus 顶部禁用箭头 opacity 应为 0.36，实际：${opusStyles.disabledPrevOpacity}`)
+      const contextOpacity = await page.locator('.sp-version.is-context button.sp-set-context').first().evaluate((el) => getComputedStyle(el).opacity)
+      assert.equal(contextOpacity, '1')
 
-      // 打开删除确认弹窗核实按钮字号、字重和主确认按钮文字色未被 .opus button 重置
-      await page.locator('.sp-compare-wrap').first().locator('.sp-version.is-context button[aria-label="删除消息"]').click()
-      const delDialog = page.locator('dialog.sp-delete-dialog[open]')
-      await delDialog.waitFor({ state: 'visible' })
-      const dialogBtnStyles = await delDialog.evaluate((dlg) => {
-        const cancelBtn = dlg.querySelector('button.sp-delete-cancel')
-        const confirmBtn = dlg.querySelector('button.sp-delete-confirm')
-        return {
-          dialogBg: getComputedStyle(dlg).backgroundColor,
-          dialogColor: getComputedStyle(dlg).color,
-          cancelFontSize: cancelBtn ? getComputedStyle(cancelBtn).fontSize : '',
-          cancelFontWeight: cancelBtn ? getComputedStyle(cancelBtn).fontWeight : '',
-          confirmFontSize: confirmBtn ? getComputedStyle(confirmBtn).fontSize : '',
-          confirmFontWeight: confirmBtn ? getComputedStyle(confirmBtn).fontWeight : '',
-          confirmColor: confirmBtn ? getComputedStyle(confirmBtn).color : '',
-          confirmBg: confirmBtn ? getComputedStyle(confirmBtn).backgroundColor : '',
-        }
+      // 删除按钮用反白文字，与取消按钮区分
+      const delDialog = await askDeleteMessage(page, page.locator('.sp-version.is-context').first())
+      const styles = await delDialog.evaluate((dlg) => {
+        const color = (el) => ({ fg: getComputedStyle(el).color, bg: getComputedStyle(el).backgroundColor })
+        return { dialog: color(dlg), confirm: color(dlg.querySelector('.is-solid')) }
       })
-      assert.equal(dialogBtnStyles.cancelFontSize, '13.5px', `Opus 删除弹窗取消按钮字号应为 13.5px，实际：${dialogBtnStyles.cancelFontSize}`)
-      assert.equal(dialogBtnStyles.cancelFontWeight, '500', `Opus 删除弹窗取消按钮字重应为 500，实际：${dialogBtnStyles.cancelFontWeight}`)
-      assert.equal(dialogBtnStyles.confirmFontSize, '13.5px', `Opus 删除弹窗删除按钮字号应为 13.5px，实际：${dialogBtnStyles.confirmFontSize}`)
-      assert.equal(dialogBtnStyles.confirmFontWeight, '500', `Opus 删除弹窗删除按钮字重应为 500，实际：${dialogBtnStyles.confirmFontWeight}`)
-      assert.equal(
-        dialogBtnStyles.confirmColor,
-        dialogBtnStyles.dialogBg,
-        `Opus 删除弹窗删除按钮文字应为反白表面色而非继承正文色：color=${dialogBtnStyles.confirmColor}, dialogBg=${dialogBtnStyles.dialogBg}`,
-      )
-      assert.notEqual(dialogBtnStyles.confirmColor, dialogBtnStyles.dialogColor)
-      assert.notEqual(dialogBtnStyles.confirmBg, 'rgba(0, 0, 0, 0)')
+      assert.notEqual(styles.confirm.fg, styles.dialog.fg)
+      assert.notEqual(styles.confirm.bg, styles.dialog.bg)
       await delDialog.getByRole('button', { name: '取消' }).click()
       await delDialog.waitFor({ state: 'hidden' })
 
-      await verifyCompareToolbarInView(page, 'opus', 'opus')
+      await verifyCompareToolbarInView(page, 'light')
 
-      // 长话题顶部切到新空话题时，Opus 窄屏与桌面端回底按钮均不应残留
-      await page.locator('.op-scroll').evaluate((el) => {
+      // 长话题顶部切到新空话题时，窄屏与桌面端回底按钮均不应残留
+      await page.locator('.ch-scroll').evaluate((el) => {
         el.scrollTop = 0
       })
-      await page.locator('.op-bar-tobottom').waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.ch-tobottom').waitFor({ state: 'visible', timeout: 5000 })
       await page.locator('button[aria-label="打开话题列表"]').click()
-      await page.locator('button.op-new').click()
-      await page.locator('.op-blank').waitFor({ state: 'visible', timeout: 5000 })
-      assert.equal(await page.locator('.op-bar-tobottom').count(), 0, 'Opus 窄屏从长话题顶部切空话题后顶栏回底按钮不得残留')
+      await page.locator('button.ch-new').click()
+      await page.locator('.ch-blank').waitFor({ state: 'visible', timeout: 5000 })
+      assert.equal(await page.locator('.ch-tobottom').count(), 0, '窄屏从长话题顶部切空话题后顶栏回底按钮不得残留')
 
       // 桌面端同样复现检查：切回长话题滚到顶部，再切回空话题
       await page.setViewportSize({ width: 1440, height: 900 })
-      await page.locator('.op-topic-main', { hasText: '对比区顶部切换器验收' }).click()
+      await page.locator('.ch-topic-main', { hasText: '对比区顶部切换器验收' }).click()
       await page.locator('.sp-compare-wrap').first().waitFor({ state: 'visible', timeout: 5000 })
-      await page.locator('.op-scroll').evaluate((el) => {
+      await page.locator('.ch-scroll').evaluate((el) => {
         el.scrollTop = 0
       })
-      await page.locator('.op-tobottom').waitFor({ state: 'visible', timeout: 5000 })
-      await page.locator('.op-topic-main', { hasText: '新话题' }).click()
-      await page.locator('.op-blank').waitFor({ state: 'visible', timeout: 5000 })
-      assert.equal(await page.locator('.op-tobottom').count(), 0, 'Opus 桌面端从长话题顶部切空话题后回底按钮不得残留')
+      await page.locator('.ch-tobottom').waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.ch-topic-main', { hasText: '新话题' }).click()
+      await page.locator('.ch-blank').waitFor({ state: 'visible', timeout: 5000 })
+      assert.equal(await page.locator('.ch-tobottom').count(), 0, '桌面端从长话题顶部切空话题后回底按钮不得残留')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
@@ -737,35 +683,14 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
     }
   })
 
-  it('2. Neon（深色）：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看与 390px 窄屏验收', async () => {
+  it('2. 深色主题：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看与 390px 窄屏验收', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
-      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { ui: 'neon', theme: 'dark' })
-      await verifyCompareToolbarInView(page, 'neon', 'neon')
-
-      // Neon 从长话题顶部切空话题时，窄屏和桌面端回底按钮均不得残留
-      await page.locator('.sn-stream').evaluate((el) => {
-        el.scrollTop = 0
-      })
-      await page.locator('.sn-scroll-bottom-inline').waitFor({ state: 'visible', timeout: 5000 })
-      await page.locator('button[aria-label="切换话题栏"]').click()
-      await page.locator('button.sn-new-topic-btn').click()
-      await page.locator('.sn-empty-stage').waitFor({ state: 'visible', timeout: 5000 })
-      assert.equal(await page.locator('.sn-scroll-bottom-inline').count(), 0, 'Neon 窄屏从长话题顶部切空话题后回底按钮不得残留')
-
-      await page.setViewportSize({ width: 1440, height: 900 })
-      await page.locator('.sn-topic-select', { hasText: '对比区顶部切换器验收' }).click()
-      await page.locator('.sp-compare-wrap').first().waitFor({ state: 'visible', timeout: 5000 })
-      await page.locator('.sn-stream').evaluate((el) => {
-        el.scrollTop = 0
-      })
-      await page.locator('.sn-scroll-bottom').waitFor({ state: 'visible', timeout: 5000 })
-      await page.locator('.sn-topic-select', { hasText: '新话题' }).click()
-      await page.locator('.sn-empty-stage').waitFor({ state: 'visible', timeout: 5000 })
-      assert.equal(await page.locator('.sn-scroll-bottom').count(), 0, 'Neon 桌面端从长话题顶部切空话题后回底按钮不得残留')
+      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { theme: 'dark' })
+      await verifyCompareToolbarInView(page, 'dark')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
@@ -773,7 +698,7 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
     }
   })
 
-  it('3. 双界面：流式等待中禁用顶部上下文切换，定位编号可用，生成中卡片不渲染空操作栏，停止后恢复可切换', async () => {
+  it('3. 流式等待中禁用顶部上下文切换，生成中卡片不渲染空操作栏，停止后恢复可切换', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
@@ -808,70 +733,39 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
       await dialog.waitFor({ state: 'hidden' })
 
       mockA.enqueueStreamText(['第一版完整回答。'], 10)
-      await page.locator('form.op-compose textarea[aria-label="消息"]').fill('验证生成中禁用切换')
-      await page.locator('button.op-send[aria-label="发送"]').click()
-      await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.locator('form.ch-compose textarea[aria-label="消息"]').fill('验证生成中禁用切换')
+      await page.locator('button.ch-send[aria-label="发送"]').click()
+      await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
 
-      // 触发重试并保持挂起流，检查 Opus 等待态
-      const hungOpus = mockA.enqueueHungStream('正在流式输出的第二版片段…')
-      await page.locator('article.op-msg.is-assistant').first().locator('button[aria-label="重试"]').click()
+      // 触发重试并保持挂起流，检查 等待态
+      const hung = mockA.enqueueHungStream('正在流式输出的第二版片段…')
+      await page.locator('article.ch-msg.is-assistant').first().locator('button[aria-label="重试"]').click()
       await page.locator('.sp-compare .sp-version.is-pending').waitFor({ state: 'visible', timeout: 10_000 })
 
-      const opusWrap = page.locator('.sp-compare-wrap').first()
-      assert.equal(await opusWrap.locator('button[aria-label="上一上下文版本"]').isDisabled(), true)
-      assert.equal(await opusWrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), true)
-      assert.equal(await opusWrap.locator('.sp-compare-pill').nth(1).isDisabled(), false, '生成中编号定位按钮应仍可点击')
+      const wrap = page.locator('.sp-compare-wrap').first()
+      assert.equal(await wrap.locator('button[aria-label="上一上下文版本"]').isDisabled(), true)
+      assert.equal(await wrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), true)
       assert.equal(
-        await opusWrap.locator('.sp-version.is-pending .op-tools').count(),
+        await wrap.locator('.sp-version.is-pending .ch-tools').count(),
         0,
-        'Opus 生成中对比卡片不应渲染空操作栏',
+        '生成中对比卡片不应渲染空操作栏',
       )
 
       // 打开版本列表时，非当前项应禁用
-      await opusWrap.locator('.sp-compare-pager-num').click()
-      const opusVerDialog = page.getByRole('dialog', { name: /同级版本列表/ })
-      await opusVerDialog.waitFor({ state: 'visible' })
-      assert.equal(await opusVerDialog.getByRole('option', { name: /版本 2/ }).isDisabled(), true)
+      await wrap.locator('.sp-compare-pager-num').click()
+      const versions = page.getByRole('dialog', { name: /同级版本列表/ })
+      await versions.waitFor({ state: 'visible' })
+      assert.equal(await versions.getByRole('option', { name: /版本 2/ }).isDisabled(), true)
       await page.keyboard.press('Escape')
-      await opusVerDialog.waitFor({ state: 'hidden' })
+      await versions.waitFor({ state: 'hidden' })
 
       // 停止生成后恢复可切换
-      await page.locator('button.op-send.is-stop').click()
-      await hungOpus.abortedPromise
+      await page.locator('button.ch-send.is-stop').click()
+      await hung.abortedPromise
       await page.locator('.sp-compare .sp-version.is-pending').waitFor({ state: 'hidden', timeout: 10_000 })
-      assert.equal(await opusWrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), false)
-      await opusWrap.locator('button[aria-label="下一上下文版本"]').click()
-      assert.equal((await opusWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
-
-      // 切到 Neon 同样验证等待态禁用切换与无空操作栏
-      await page.locator('button[aria-label="设置"]').click()
-      const settingsDialog = page.getByRole('dialog', { name: '设置' })
-      await settingsDialog.waitFor({ state: 'visible' })
-      await settingsDialog.getByRole('tab', { name: '外观' }).click()
-      await settingsDialog.locator('.sp-card.is-neon').click()
-      await settingsDialog.locator('button[aria-label="关闭设置"]').click()
-      await settingsDialog.waitFor({ state: 'hidden' })
-      await page.locator('.sprig-neon').waitFor({ state: 'visible' })
-
-      const hungNeon = mockA.enqueueHungStream('霓光生成中第三版片段…')
-      await page.locator('.sp-compare .sp-version').first().locator('button[aria-label="重试生成"]').click()
-      await page.locator('.sp-compare .sp-version.is-pending').waitFor({ state: 'visible', timeout: 10_000 })
-
-      const neonWrap = page.locator('.sp-compare-wrap').first()
-      assert.equal(await neonWrap.locator('button[aria-label="上一上下文版本"]').isDisabled(), true)
-      assert.equal(await neonWrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), true)
-      assert.equal(
-        await neonWrap.locator('.sp-version.is-pending .sn-msg-toolbar').count(),
-        0,
-        'Neon 生成中对比卡片不应渲染空操作栏',
-      )
-
-      await page.locator('button.sn-stop-btn').click()
-      await hungNeon.abortedPromise
-      await page.locator('.sp-compare .sp-version.is-pending').waitFor({ state: 'hidden', timeout: 10_000 })
-      assert.equal(await neonWrap.locator('button[aria-label="上一上下文版本"]').isDisabled(), false)
-      await neonWrap.locator('button[aria-label="上一上下文版本"]').click()
-      assert.equal((await neonWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/3')
+      assert.equal(await wrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), false)
+      await wrap.locator('button[aria-label="下一上下文版本"]').click()
+      assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
@@ -879,17 +773,17 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
     }
   })
 
-  it('4. Neon 桌面与 390px 窄屏：向上滚动约 150px 停止跟随时即显示回底按钮、不遮正文、点击回底后恢复自动跟随', async () => {
+  it('4. 桌面与 390px 窄屏：向上滚动约 150px 停止跟随时即显示回底按钮、不遮正文、点击回底后恢复自动跟随', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
-      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { ui: 'neon', theme: 'light' })
+      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { theme: 'light' })
 
       // 给已有的 prov-a 填上内存 API Key，以便发送真实模拟流式回复验证自动跟随
-      await page.locator('button[aria-label="打开设置"]').click()
+      await page.locator('button[aria-label="设置"]').click()
       const settingsDialog = page.getByRole('dialog', { name: '设置' })
       await settingsDialog.waitFor({ state: 'visible' })
       await settingsDialog.getByRole('tab', { name: '模型服务' }).click()
@@ -899,12 +793,12 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
       await settingsDialog.locator('button[aria-label="关闭设置"]').click()
       await settingsDialog.waitFor({ state: 'hidden' })
 
-      const verifyNeon150 = async ({ viewport, btnSel, label, assertNoOverlap }) => {
+      const verify150 = async ({ viewport, btnSel, label, assertNoOverlap }) => {
         await page.setViewportSize(viewport)
         await page.waitForTimeout(160)
 
         // 先滚到底部确认无回底按钮
-        await page.locator('.sn-stream').evaluate((el) => {
+        await page.locator('.ch-scroll').evaluate((el) => {
           el.scrollTop = el.scrollHeight
         })
         await page.waitForTimeout(120)
@@ -969,13 +863,13 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
           res.end()
         })
 
-        await page.locator('textarea.sn-composer-input[aria-label="输入消息"]').fill(`测试${label} 150px 回底与恢复跟随`)
-        await page.locator('button.sn-send-btn[aria-label="发送消息"]').click()
+        await page.locator('form.ch-compose textarea[aria-label="消息"]').fill(`测试${label} 150px 回底与恢复跟随`)
+        await page.locator('button.ch-send[aria-label="发送"]').click()
         await firstSentPromise
         await page.waitForTimeout(120)
 
         // 流式进行中向上滚动约 150px（处于 96~240px 区间）
-        const scrolled = await page.locator('.sn-stream').evaluate((el) => {
+        const scrolled = await page.locator('.ch-scroll').evaluate((el) => {
           const maxTop = el.scrollHeight - el.clientHeight
           const target = Math.max(0, maxTop - 150)
           el.scrollTop = target
@@ -991,20 +885,17 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
 
         if (assertNoOverlap) {
           const layoutCheck = await page.evaluate(() => {
-            const inlineBtn = document.querySelector('.sn-scroll-bottom-inline')
-            const floatingBtn = document.querySelector('.sn-scroll-bottom')
-            const scroller = document.querySelector('.sn-stream')
-            const foot = document.querySelector('.sn-composer-foot')
-            const br = inlineBtn?.getBoundingClientRect()
+            const btn = document.querySelector('.ch-tobottom')
+            const scroller = document.querySelector('.ch-scroll')
+            const foot = document.querySelector('.ch-compose-foot')
+            const br = btn?.getBoundingClientRect()
             const sr = scroller?.getBoundingClientRect()
             const fr = foot?.getBoundingClientRect()
             return {
-              noFloating: !floatingBtn,
               noOverlap: Boolean(br && sr && br.top >= sr.bottom - 1),
               insideFoot: Boolean(br && fr && br.left >= fr.left - 1 && br.right <= fr.right + 1 && br.top >= fr.top - 1 && br.bottom <= fr.bottom + 1),
             }
           })
-          assert.equal(layoutCheck.noFloating, true, `${label} 窄屏不得渲染悬浮回底按钮`)
           assert.equal(layoutCheck.noOverlap, true, `${label} 窄屏回底按钮不得遮挡正文区`)
           assert.equal(layoutCheck.insideFoot, true, `${label} 窄屏回底按钮应位于输入栏底行内`)
         }
@@ -1013,7 +904,7 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
         releaseMid()
         await midSentPromise
         await page.waitForTimeout(160)
-        const midState = await page.locator('.sn-stream').evaluate((el) => ({
+        const midState = await page.locator('.ch-scroll').evaluate((el) => ({
           scrollTop: el.scrollTop,
           distance: el.scrollHeight - el.scrollTop - el.clientHeight,
         }))
@@ -1027,7 +918,7 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
         await btn.click()
         await page.waitForFunction(
           () => {
-            const el = document.querySelector('.sn-stream')
+            const el = document.querySelector('.ch-scroll')
             return Boolean(el && el.scrollHeight - el.scrollTop - el.clientHeight < 12)
           },
           undefined,
@@ -1037,26 +928,26 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
 
         // 放行末尾流式段落：确认点击回底后已恢复自动跟随到底部
         releaseEnd()
-        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
         await page.waitForTimeout(160)
 
-        const afterFollow = await page.locator('.sn-stream').evaluate((el) => ({
+        const afterFollow = await page.locator('.ch-scroll').evaluate((el) => ({
           distance: el.scrollHeight - el.scrollTop - el.clientHeight,
         }))
         assert.ok(afterFollow.distance < 12, `${label} 点回底后应恢复自动跟随到底部，当前距底：${afterFollow.distance}`)
         assert.equal(await page.locator(btnSel).count(), 0, `${label} 恢复跟随到底部后回底按钮应保持隐藏`)
       }
 
-      await verifyNeon150({
+      await verify150({
         viewport: { width: 1440, height: 900 },
-        btnSel: '.sn-scroll-bottom',
-        label: 'Neon 桌面端',
+        btnSel: '.ch-tobottom',
+        label: '桌面端',
         assertNoOverlap: false,
       })
-      await verifyNeon150({
+      await verify150({
         viewport: { width: 390, height: 844 },
-        btnSel: '.sn-scroll-bottom-inline',
-        label: 'Neon 390px 窄屏',
+        btnSel: '.ch-tobottom',
+        label: '390px 窄屏',
         assertNoOverlap: true,
       })
 
@@ -1066,7 +957,7 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
     }
   })
 
-  it('5. Neon 桌面与 390px 窄屏：顶部删早期消息或切短分支后隐藏回底并恢复跟随，长对话仍不强制跳底', async () => {
+  it('5. 桌面与 390px 窄屏：顶部删早期消息或切短分支后隐藏回底并恢复跟随，长对话仍不强制跳底', async () => {
     mockA.reset()
     const buildShortenScrollSeed = (mockBaseUrl) => {
       const t0 = new Date(2026, 2, 19, 15, 0, 0).getTime()
@@ -1285,13 +1176,13 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
         const page = await context.newPage()
         const guards = attachPageGuards(page)
         await page.setViewportSize(viewport)
-        await seedAndOpen(page, vite.url, buildShortenScrollSeed(mockA.baseUrl), { ui: 'neon', theme: 'light' })
+        await seedAndOpen(page, vite.url, buildShortenScrollSeed(mockA.baseUrl), { theme: 'light' })
 
-        // 给 prov-a 填上内存 API Key，后续通过助手「重试生成」验证自动跟随状态恢复
+        // 给 prov-a 填上内存 API Key，后续通过助手「重试」验证自动跟随状态恢复
         if (isNarrow) {
-          await page.locator('button[aria-label="切换话题栏"]').click()
+          await page.locator('button[aria-label="打开话题列表"]').click()
         }
-        await page.locator('button[aria-label="打开设置"]').click()
+        await page.locator('button[aria-label="设置"]').click()
         const settingsDialog = page.getByRole('dialog', { name: '设置' })
         await settingsDialog.waitFor({ state: 'visible' })
         await settingsDialog.getByRole('tab', { name: '模型服务' }).click()
@@ -1302,14 +1193,14 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
         await settingsDialog.waitFor({ state: 'hidden' })
 
         // 1. 长对话切到另一条仍长的分支：不得强制跳底，且回底按钮保持可见
-        await page.locator('.sn-stream').evaluate((el) => {
+        await page.locator('.ch-scroll').evaluate((el) => {
           el.scrollTop = 0
         })
         await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
-        await page.locator('article.sn-msg-user').first().locator('button[aria-label="下一分支版本"]').click()
-        await page.locator('article.sn-msg-user', { hasText: '分支二提问（仍较长）' }).waitFor({ state: 'visible' })
+        await page.locator('article.ch-msg.is-user').first().locator('button[aria-label="下一版本"]').click()
+        await page.locator('article.ch-msg.is-user', { hasText: '分支二提问（仍较长）' }).waitFor({ state: 'visible' })
         await page.waitForTimeout(160)
-        const stillLongState = await page.locator('.sn-stream').evaluate((el) => ({
+        const stillLongState = await page.locator('.ch-scroll').evaluate((el) => ({
           scrollTop: el.scrollTop,
           distance: el.scrollHeight - el.scrollTop - el.clientHeight,
         }))
@@ -1362,28 +1253,28 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
         })
 
         // 先滚到底部触发分支二末尾回复的受控流式重试，首段到达后再滚回顶部阅读位（scrollTop=120）
-        await page.locator('.sn-stream').evaluate((el) => {
+        await page.locator('.ch-scroll').evaluate((el) => {
           el.scrollTop = el.scrollHeight
         })
         await page.waitForTimeout(100)
-        const ba2TailCard = page.locator('article.sn-msg-assistant').last()
+        const ba2TailCard = page.locator('article.ch-msg.is-assistant').last()
         await ba2TailCard.hover()
-        await ba2TailCard.locator('button[aria-label="重试生成"]').click()
+        await ba2TailCard.locator('button[aria-label="重试"]').click()
         await firstChunkPromise
         await page.waitForTimeout(120)
-        await page.locator('.sn-stream').evaluate((el) => {
+        await page.locator('.ch-scroll').evaluate((el) => {
           el.scrollTop = 120
         })
         await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
-        const beforeLongStream = await page.locator('.sn-stream').evaluate((el) => ({
+        const beforeLongStream = await page.locator('.ch-scroll').evaluate((el) => ({
           scrollTop: el.scrollTop,
           distance: el.scrollHeight - el.scrollTop - el.clientHeight,
         }))
         assert.ok(beforeLongStream.distance >= 200, `${label} 长对话流式前应明显距底：distance=${beforeLongStream.distance}`)
         releaseRest()
-        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
         await page.waitForTimeout(160)
-        const afterLongStream = await page.locator('.sn-stream').evaluate((el) => ({
+        const afterLongStream = await page.locator('.ch-scroll').evaluate((el) => ({
           scrollTop: el.scrollTop,
           distance: el.scrollHeight - el.scrollTop - el.clientHeight,
         }))
@@ -1394,23 +1285,23 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
         assert.equal(await page.locator(btnSel).isVisible(), true, `${label} 长对话未跟随时回底按钮应保持可见`)
 
         // 3. 在顶部切到短分支（2 条消息，不再可滚动，scrollTop 仍为 0 无 scroll 事件）：回底按钮隐藏且后续生成恢复跟随
-        await page.locator('.sn-stream').evaluate((el) => {
+        await page.locator('.ch-scroll').evaluate((el) => {
           el.scrollTop = 0
         })
         await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
         await page.evaluate(() => {
-          const el = document.querySelector('.sn-stream')
+          const el = document.querySelector('.ch-scroll')
           window.__sprigScrollEvents = 0
           window.__sprigScrollListener = () => {
             window.__sprigScrollEvents += 1
           }
           el?.addEventListener('scroll', window.__sprigScrollListener)
         })
-        await page.locator('article.sn-msg-user').first().locator('button[aria-label="下一分支版本"]').click()
-        await page.locator('article.sn-msg-user', { hasText: '分支三提问（短）' }).waitFor({ state: 'visible' })
+        await page.locator('article.ch-msg.is-user').first().locator('button[aria-label="下一版本"]').click()
+        await page.locator('article.ch-msg.is-user', { hasText: '分支三提问（短）' }).waitFor({ state: 'visible' })
         await page.waitForTimeout(160)
         const shortBranchMetrics = await page.evaluate(() => {
-          const el = document.querySelector('.sn-stream')
+          const el = document.querySelector('.ch-scroll')
           if (el && window.__sprigScrollListener) {
             el.removeEventListener('scroll', window.__sprigScrollListener)
           }
@@ -1427,14 +1318,14 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
 
         // 通过编辑提问触发新一轮流式生成（handleEditMessage 不强制重置 isNearBottomRef），验证已恢复自动跟随
         enqueueLongStream(`${label}-短分支`)
-        const shortQuestion = page.locator('article.sn-msg-user').first()
+        const shortQuestion = page.locator('article.ch-msg.is-user').first()
         await shortQuestion.hover()
-        await shortQuestion.locator('button[aria-label="编辑消息"]').click()
-        await shortQuestion.locator('textarea[aria-label="编辑提问内容"]').fill('分支三改写提问（验证恢复自动跟随）')
+        await shortQuestion.locator('button[aria-label="编辑"]').click()
+        await shortQuestion.locator('textarea[aria-label="编辑提问"]').fill('分支三改写提问（验证恢复自动跟随）')
         await shortQuestion.locator('button', { hasText: '保存并发送' }).click()
-        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
         await page.waitForTimeout(160)
-        const afterBranchFollow = await page.locator('.sn-stream').evaluate((el) => ({
+        const afterBranchFollow = await page.locator('.ch-scroll').evaluate((el) => ({
           scrollTop: el.scrollTop,
           overflow: el.scrollHeight - el.clientHeight,
           distance: el.scrollHeight - el.scrollTop - el.clientHeight,
@@ -1445,34 +1336,32 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
 
         // 4. 切换到 topic-delete：滚到顶部后删除早期消息 du2，留下 du1 + da1 两条短消息且不再可滚动（scrollTop 仍为 0 无 scroll 事件）
         if (isNarrow) {
-          await page.locator('button[aria-label="切换话题栏"]').click()
+          await page.locator('button[aria-label="打开话题列表"]').click()
         }
-        await page.locator('.sn-topic-select', { hasText: '顶部删早期消息回归' }).click()
-        await page.locator('article.sn-msg-user', { hasText: '第二条提问（删除后缩短）' }).waitFor({ state: 'visible' })
-        await page.locator('.sn-stream').evaluate((el) => {
+        await page.locator('.ch-topic-main', { hasText: '顶部删早期消息回归' }).click()
+        await page.locator('article.ch-msg.is-user', { hasText: '第二条提问（删除后缩短）' }).waitFor({ state: 'visible' })
+        await page.locator('.ch-scroll').evaluate((el) => {
           el.scrollTop = 0
         })
         await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
 
         await page.evaluate(() => {
-          const el = document.querySelector('.sn-stream')
+          const el = document.querySelector('.ch-scroll')
           window.__sprigScrollEvents = 0
           window.__sprigScrollListener = () => {
             window.__sprigScrollEvents += 1
           }
           el?.addEventListener('scroll', window.__sprigScrollListener)
         })
-        const secondUserMsg = page.locator('article.sn-msg-user', { hasText: '第二条提问（删除后缩短）' })
+        const secondUserMsg = page.locator('article.ch-msg.is-user', { hasText: '第二条提问（删除后缩短）' })
         await secondUserMsg.hover()
-        await secondUserMsg.locator('button[aria-label="删除消息"]').click()
-        const delDialog = page.locator('.sp-delete-dialog[open]')
-        await delDialog.waitFor({ state: 'visible', timeout: 5000 })
-        await delDialog.locator('button.sp-delete-confirm').click()
+        const delDialog = await askDeleteMessage(page, secondUserMsg)
+        await delDialog.getByRole('button', { name: '删除' }).click()
         await secondUserMsg.waitFor({ state: 'hidden', timeout: 5000 })
         await page.waitForTimeout(160)
 
         const afterDeleteMetrics = await page.evaluate(() => {
-          const el = document.querySelector('.sn-stream')
+          const el = document.querySelector('.ch-scroll')
           if (el && window.__sprigScrollListener) {
             el.removeEventListener('scroll', window.__sprigScrollListener)
           }
@@ -1480,7 +1369,7 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
             scrollTop: el?.scrollTop ?? -1,
             overflow: el ? el.scrollHeight - el.clientHeight : -1,
             scrollEvents: window.__sprigScrollEvents ?? -1,
-            msgCount: document.querySelectorAll('article.sn-msg').length,
+            msgCount: document.querySelectorAll('article.ch-msg').length,
           }
         })
         assert.equal(afterDeleteMetrics.msgCount, 2, `${label} 删除早期消息后应仍保留 2 条消息`)
@@ -1491,14 +1380,14 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
 
         // 通过编辑留下的第一条提问触发新一轮流式生成（不走 handleSend 强制置位），验证自动跟随已恢复
         enqueueLongStream(`${label}-删除后`)
-        const remainingQuestion = page.locator('article.sn-msg-user').first()
+        const remainingQuestion = page.locator('article.ch-msg.is-user').first()
         await remainingQuestion.hover()
-        await remainingQuestion.locator('button[aria-label="编辑消息"]').click()
-        await remainingQuestion.locator('textarea[aria-label="编辑提问内容"]').fill('删除早期消息后改写提问（验证恢复自动跟随）')
+        await remainingQuestion.locator('button[aria-label="编辑"]').click()
+        await remainingQuestion.locator('textarea[aria-label="编辑提问"]').fill('删除早期消息后改写提问（验证恢复自动跟随）')
         await remainingQuestion.locator('button', { hasText: '保存并发送' }).click()
-        await page.locator('button.sn-stop-btn').waitFor({ state: 'hidden', timeout: 15_000 })
+        await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
         await page.waitForTimeout(160)
-        const afterDeleteFollow = await page.locator('.sn-stream').evaluate((el) => ({
+        const afterDeleteFollow = await page.locator('.ch-scroll').evaluate((el) => ({
           scrollTop: el.scrollTop,
           overflow: el.scrollHeight - el.clientHeight,
           distance: el.scrollHeight - el.scrollTop - el.clientHeight,
@@ -1515,14 +1404,14 @@ describe('Sprig 双界面对比区顶部上下文切换器与窄屏细节 E2E', 
 
     await verifyShortenAndFollow({
       viewport: { width: 1440, height: 900 },
-      btnSel: '.sn-scroll-bottom',
-      label: 'Neon 桌面端',
+      btnSel: '.ch-tobottom',
+      label: '桌面端',
       isNarrow: false,
     })
     await verifyShortenAndFollow({
       viewport: { width: 390, height: 844 },
-      btnSel: '.sn-scroll-bottom-inline',
-      label: 'Neon 390px 窄屏',
+      btnSel: '.ch-tobottom',
+      label: '390px 窄屏',
       isNarrow: true,
     })
   })

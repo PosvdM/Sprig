@@ -704,3 +704,8 @@
     transform: none;
   }
 }
+
+/* 输入框的焦点由外层的边框表示。 */
+.sp-layer .sp-pop-search input:focus-visible {
+  outline: none;
+}

@@ -5,6 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
+import { sendAndWait, waitIdle } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -237,25 +238,25 @@ function buildSeedLibrary(mockBaseUrl) {
   }
 }
 
-async function seedAndOpen(page, viteUrl, seed, { ui, theme }) {
+async function seedAndOpen(page, viteUrl, seed, { theme }) {
   await page.goto(viteUrl, { waitUntil: 'networkidle' })
   await page.evaluate(
-    ({ library, uiState, viewUi, viewTheme }) => {
+    ({ library, uiState, viewTheme }) => {
       localStorage.clear()
       localStorage.setItem('sprig:library', JSON.stringify(library))
       localStorage.setItem('sprig:ui', JSON.stringify(uiState))
-      localStorage.setItem('sprig:prefs', JSON.stringify({ ui: viewUi, theme: viewTheme, chatWidth: 90 }))
+      localStorage.setItem('sprig:prefs', JSON.stringify({ theme: viewTheme, chatWidth: 90 }))
     },
-    { library: seed.library, uiState: seed.ui, viewUi: ui, viewTheme: theme },
+    { library: seed.library, uiState: seed.ui, viewTheme: theme },
   )
   await page.reload({ waitUntil: 'networkidle' })
-  await page.locator(ui === 'opus' ? '.op-thread' : '.sprig-neon').waitFor({ state: 'visible' })
+  await page.locator('.ch-thread').waitFor({ state: 'visible' })
 }
 
-async function assertViewCacheBehavior(page, ui, shotPrefix) {
-  const articleSel = ui === 'opus' ? 'article.op-msg' : 'article.sn-msg'
-  const userSel = ui === 'opus' ? 'article.op-msg.is-user' : 'article.sn-msg-user'
-  const assistantSel = ui === 'opus' ? 'article.op-msg.is-assistant' : 'article.sn-msg-assistant'
+async function assertViewCacheBehavior(page, shotPrefix) {
+  const articleSel = 'article.ch-msg'
+  const userSel = 'article.ch-msg.is-user'
+  const assistantSel = 'article.ch-msg.is-assistant'
 
   // 1. 核对所有消息的初始隐藏态、用户消息仅时间、助手消息数值与无值
   await page.mouse.move(4, 4)
@@ -290,9 +291,9 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
     { articleSel, userSel, assistantSel },
   )
 
-  assert.equal(before.userTimeCounts.length, 3, `${ui} 应有 3 条用户消息`)
-  for (const c of before.userTimeCounts) assert.equal(c, 1, `${ui} 用户消息应显示时间`)
-  for (const c of before.userCacheCounts) assert.equal(c, 0, `${ui} 用户消息不得显示缓存命中率`)
+  assert.equal(before.userTimeCounts.length, 3, `应有 3 条用户消息`)
+  for (const c of before.userTimeCounts) assert.equal(c, 1, `用户消息应显示时间`)
+  for (const c of before.userCacheCounts) assert.equal(c, 0, `用户消息不得显示缓存命中率`)
 
   const expectedAssistants = [
     { text: '缓存 80%', titleIncludes: '960 / 1,200', state: 'value' },
@@ -304,18 +305,18 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
     { text: '缓存 100%', titleIncludes: '800 / 800', state: 'value' },
     { text: '缓存 —', titleIncludes: '未完成', state: 'none' },
   ]
-  assert.equal(before.assistantItems.length, expectedAssistants.length, `${ui} 助手消息数量应匹配`)
+  assert.equal(before.assistantItems.length, expectedAssistants.length, `助手消息数量应匹配`)
   for (let i = 0; i < expectedAssistants.length; i++) {
     const actual = before.assistantItems[i]
     const expected = expectedAssistants[i]
-    assert.equal(actual.text, expected.text, `${ui} 第 ${i + 1} 条助手消息缓存显示不符`)
-    assert.equal(actual.state, expected.state, `${ui} 第 ${i + 1} 条助手消息缓存状态不符`)
-    assert.ok(actual.title.includes(expected.titleIncludes), `${ui} 第 ${i + 1} 条缓存提示应含 ${expected.titleIncludes}，实际：${actual.title}`)
-    assert.ok(!TOOL_OR_MODE_LEAK.test(actual.title), `${ui} 缓存提示不得暴露工具或模式：${actual.title}`)
+    assert.equal(actual.text, expected.text, `第 ${i + 1} 条助手消息缓存显示不符`)
+    assert.equal(actual.state, expected.state, `第 ${i + 1} 条助手消息缓存状态不符`)
+    assert.ok(actual.title.includes(expected.titleIncludes), `第 ${i + 1} 条缓存提示应含 ${expected.titleIncludes}，实际：${actual.title}`)
+    assert.ok(!TOOL_OR_MODE_LEAK.test(actual.title), `缓存提示不得暴露工具或模式：${actual.title}`)
   }
 
-  for (const op of before.timeOpacities) assert.equal(op, 0, `${ui} 未悬停时时间应隐藏`)
-  for (const op of before.cacheOpacities) assert.equal(op, 0, `${ui} 未悬停时缓存命中率应隐藏`)
+  for (const op of before.timeOpacities) assert.equal(op, 0, `未悬停时时间应隐藏`)
+  for (const op of before.cacheOpacities) assert.equal(op, 0, `未悬停时缓存命中率应隐藏`)
 
   // 2. 悬停第一条用户消息 -> 整段所有时间与缓存命中率同时显现，且零布局跳动
   await page.locator(userSel).first().scrollIntoViewIfNeeded()
@@ -339,15 +340,15 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
     { articleSel },
   )
 
-  for (const op of afterHover.timeOpacities) assert.equal(op, 1, `${ui} 悬停任一消息后所有时间应显现`)
-  for (const op of afterHover.cacheOpacities) assert.equal(op, 1, `${ui} 悬停任一消息后所有缓存命中率应显现`)
+  for (const op of afterHover.timeOpacities) assert.equal(op, 1, `悬停任一消息后所有时间应显现`)
+  for (const op of afterHover.cacheOpacities) assert.equal(op, 1, `悬停任一消息后所有缓存命中率应显现`)
   assert.equal(afterHover.articleRects.length, before.articleRects.length)
   for (let i = 0; i < before.articleRects.length; i++) {
     const a = before.articleRects[i]
     const b = afterHover.articleRects[i]
     assert.ok(
       Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5,
-      `${ui} 悬停显示时间与缓存命中率不得改变消息尺寸：before=${JSON.stringify(a)}, after=${JSON.stringify(b)}`,
+      `悬停显示时间与缓存命中率不得改变消息尺寸：before=${JSON.stringify(a)}, after=${JSON.stringify(b)}`,
     )
   }
 
@@ -359,7 +360,7 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
     cache: Array.from(document.querySelectorAll('.sp-message-cache')).map((el) => Number(getComputedStyle(el).opacity)),
   }))
   for (const op of [...resetOpacities.time, ...resetOpacities.cache]) {
-    assert.equal(op, 0, `${ui} 移开鼠标后时间与缓存命中率应重新隐藏`)
+    assert.equal(op, 0, `移开鼠标后时间与缓存命中率应重新隐藏`)
   }
   await page.locator(articleSel).first().locator('button').first().focus()
   await page.keyboard.press('Tab')
@@ -371,7 +372,7 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
       cache: Array.from(document.querySelectorAll('.sp-message-cache')).map((el) => Number(getComputedStyle(el).opacity)),
     }))
     for (const op of [...focusOpacities.time, ...focusOpacities.cache]) {
-      assert.equal(op, 1, `${ui} 键盘 :focus-visible 聚焦消息内控件时应全局显现时间与缓存命中率`)
+      assert.equal(op, 1, `键盘 :focus-visible 聚焦消息内控件时应全局显现时间与缓存命中率`)
     }
   }
   await page.evaluate(() => {
@@ -390,7 +391,7 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
   const afterSwitchTexts = await firstCompareCards.evaluateAll((cards) =>
     cards.map((c) => c.querySelector('.sp-message-cache')?.textContent?.trim()),
   )
-  assert.deepEqual(afterSwitchTexts, ['缓存 80%', '缓存 33.3%', '缓存 —'], `${ui} 切换并排上下文后各卡片缓存命中率应保持独立`)
+  assert.deepEqual(afterSwitchTexts, ['缓存 80%', '缓存 33.3%', '缓存 —'], `切换并排上下文后各卡片缓存命中率应保持独立`)
   await firstCompareCards.nth(0).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
 
   // 4. 窄屏 390×844 验证：无整页溢出、卡片头部和缓存不溢出、对比卡片「更多」不单独换行、版本切换在操作栏末尾
@@ -400,11 +401,11 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
   await page.locator(userSel).first().hover()
   await page.waitForTimeout(200)
 
-  const narrowCheck = await page.evaluate((viewUi) => {
+  const narrowCheck = await page.evaluate(() => {
     const pageOverflow = document.documentElement.scrollWidth - window.innerWidth
-    const toolbarSel = viewUi === 'opus' ? '.op-tools' : '.sn-msg-toolbar'
-    const pagerSel = viewUi === 'opus' ? '.op-ver' : '.sn-branch-pager'
-    const headSel = viewUi === 'opus' ? '.op-meta' : '.sn-assistant-head'
+    const toolbarSel = '.ch-tools'
+    const pagerSel = '.ch-ver'
+    const headSel = '.ch-meta'
     const firstWrap = document.querySelector('.sp-compare-wrap')
     const head = firstWrap?.querySelector('.sp-compare-head')
     const ctxSwitch = firstWrap?.querySelector('.sp-compare-context')
@@ -425,21 +426,21 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
       const cache = card.querySelector('.sp-message-cache')
       const toolbar = card.querySelector(toolbarSel)
       const moreBtn = toolbar?.querySelector('button[aria-label="更多操作"]')
-      const deleteBtn = toolbar?.querySelector('button[aria-label="删除消息"]')
+      const editBtn = toolbar?.querySelector('button[aria-label="编辑"]')
       const pager = toolbar?.querySelector(pagerSel)
       const children = toolbar ? Array.from(toolbar.children) : []
       const firstAction = children[0]
       const cacheRect = cache?.getBoundingClientRect()
       const cardHeadRect = cardHead?.getBoundingClientRect()
       const moreRect = moreBtn?.getBoundingClientRect()
-      const deleteRect = deleteBtn?.getBoundingClientRect()
+      const editRect = editBtn?.getBoundingClientRect()
       const firstRect = firstAction?.getBoundingClientRect()
       return {
         index: idx,
         isContext: card.classList.contains('is-context'),
         headFits: Boolean(cardHeadRect && cardHeadRect.right <= cardRect.right + 1 && cardHeadRect.left >= cardRect.left - 1),
         cacheFits: Boolean(cacheRect && cacheRect.right <= cardRect.right + 1 && cacheRect.left >= cardRect.left - 1),
-        moreSharesRowWithDelete: Boolean(moreRect && deleteRect && Math.abs(moreRect.top - deleteRect.top) < 8),
+        moreSharesRowWithEdit: Boolean(moreRect && editRect && Math.abs(moreRect.top - editRect.top) < 8),
         moreSharesRowWithFirst: Boolean(moreRect && firstRect && Math.abs(moreRect.top - firstRect.top) < 8),
         moreFits: Boolean(moreRect && moreRect.right <= cardRect.right + 1),
         hasPager: Boolean(pager),
@@ -448,19 +449,19 @@ async function assertViewCacheBehavior(page, ui, shotPrefix) {
     const singleCaches = Array.from(document.querySelectorAll('article:not(.sp-version article) .sp-message-cache'))
     const singleOverflow = singleCaches.some((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
     return { pageOverflow, headerFits, cardChecks, singleOverflow }
-  }, ui)
+  })
 
-  assert.ok(narrowCheck.pageOverflow <= 1, `${ui} 390px 窄屏不得造成整页横向溢出：${narrowCheck.pageOverflow}`)
-  assert.equal(narrowCheck.headerFits, true, `${ui} 390px 窄屏对比区顶部上下文切换器不得溢出视口`)
-  assert.equal(narrowCheck.singleOverflow, false, `${ui} 390px 窄屏普通消息缓存标签不得溢出视口`)
+  assert.ok(narrowCheck.pageOverflow <= 1, `390px 窄屏不得造成整页横向溢出：${narrowCheck.pageOverflow}`)
+  assert.equal(narrowCheck.headerFits, true, `390px 窄屏对比区顶部上下文切换器不得溢出视口`)
+  assert.equal(narrowCheck.singleOverflow, false, `390px 窄屏普通消息缓存标签不得溢出视口`)
   assert.equal(narrowCheck.cardChecks.length, 3)
   for (const card of narrowCheck.cardChecks) {
-    assert.equal(card.headFits, true, `${ui} 390px 卡片 #${card.index + 1} 头部不得溢出卡片`)
-    assert.equal(card.cacheFits, true, `${ui} 390px 卡片 #${card.index + 1} 缓存标签不得溢出卡片`)
-    assert.equal(card.moreSharesRowWithDelete, true, `${ui} 390px 卡片 #${card.index + 1} 「更多」不得单独换行（应与删除同行）`)
-    assert.equal(card.moreSharesRowWithFirst, true, `${ui} 390px 卡片 #${card.index + 1} 「更多」应与首排操作按钮同行`)
-    assert.equal(card.moreFits, true, `${ui} 390px 卡片 #${card.index + 1} 「更多」不得溢出卡片`)
-    assert.equal(card.hasPager, false, `${ui} 390px 卡片 #${card.index + 1} 内部不应保留版本切换器`)
+    assert.equal(card.headFits, true, `390px 卡片 #${card.index + 1} 头部不得溢出卡片`)
+    assert.equal(card.cacheFits, true, `390px 卡片 #${card.index + 1} 缓存标签不得溢出卡片`)
+    assert.equal(card.moreSharesRowWithEdit, true, `390px 卡片 #${card.index + 1} 「更多」不得单独换行（应与编辑同行）`)
+    assert.equal(card.moreSharesRowWithFirst, true, `390px 卡片 #${card.index + 1} 「更多」应与首排操作按钮同行`)
+    assert.equal(card.moreFits, true, `390px 卡片 #${card.index + 1} 「更多」不得溢出卡片`)
+    assert.equal(card.hasPager, false, `390px 卡片 #${card.index + 1} 内部不应保留版本切换器`)
   }
 
   // 拍下 390px 窄屏预览图（悬停态，展示对比卡片缓存命中率与修复后的操作栏）
@@ -497,18 +498,7 @@ async function setupLoopback(page, baseUrl, { mode = 'chat', assistantName = '�
   await dialog.waitFor({ state: 'hidden' })
 }
 
-async function waitOpusIdle(page) {
-  await page.locator('button.op-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
-  await page.locator('article.op-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
-}
-
-async function sendOpus(page, text) {
-  await page.locator('form.op-compose textarea[aria-label="消息"]').fill(text)
-  await page.locator('button.op-send[aria-label="发送"]').click()
-  await waitOpusIdle(page)
-}
-
-/** 读取一条 Opus 助手消息的正文、缓存文字与 title。 */
+/** 读取一条助手消息的正文、缓存文字与 title。 */
 async function readCache(locator) {
   const cache = locator.locator('.sp-message-cache')
   return {
@@ -525,14 +515,14 @@ async function compareCaches(page) {
     .locator('.sp-version')
     .evaluateAll((cards) =>
       cards.map((c) => ({
-        body: c.querySelector('.op-md')?.textContent?.trim() ?? '',
+        body: c.querySelector('.ch-md')?.textContent?.trim() ?? '',
         text: c.querySelector('.sp-message-cache')?.textContent?.trim() ?? '',
         title: c.querySelector('.sp-message-cache')?.getAttribute('title') ?? '',
       })),
     )
 }
 
-describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2E', { concurrency: 1 }, () => {
+describe('Sprig 缓存命中率展示与 390px 对比卡片操作栏 E2E', { concurrency: 1 }, () => {
   let vite
   let mockA
   let browser
@@ -550,28 +540,28 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
     await mockA?.close()
   })
 
-  it('1. Opus（浅色）：验证缓存命中率数值/边界/无值、全局悬停联动、并排独立与 390px 窄屏不溢出', async () => {
+  it('1. 浅色主题：验证缓存命中率数值/边界/无值、全局悬停联动、并排独立与 390px 窄屏不溢出', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
-      await seedAndOpen(page, vite.url, buildSeedLibrary(mockA.baseUrl), { ui: 'opus', theme: 'light' })
-      await assertViewCacheBehavior(page, 'opus', 'opus')
+      await seedAndOpen(page, vite.url, buildSeedLibrary(mockA.baseUrl), { theme: 'light' })
+      await assertViewCacheBehavior(page, 'light')
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       await context.close()
     }
   })
 
-  it('2. Neon（深色）：验证缓存命中率数值/边界/无值、全局悬停联动、并排独立与 390px 窄屏不溢出', async () => {
+  it('2. 深色主题：验证缓存命中率数值/边界/无值、全局悬停联动、并排独立与 390px 窄屏不溢出', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
-      await seedAndOpen(page, vite.url, buildSeedLibrary(mockA.baseUrl), { ui: 'neon', theme: 'dark' })
-      await assertViewCacheBehavior(page, 'neon', 'neon')
+      await seedAndOpen(page, vite.url, buildSeedLibrary(mockA.baseUrl), { theme: 'dark' })
+      await assertViewCacheBehavior(page, 'dark')
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       await context.close()
@@ -593,19 +583,19 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
         usage: { promptTokens: 1000, cachedTokens: 800 },
         requireIncludeUsage: true,
       })
-      await sendOpus(page, '验证回环流式 usage 帧')
+      await sendAndWait(page, '验证回环流式 usage 帧')
       const first = mockA.chatRequests().at(-1)
       assert.equal(first.body.stream, true)
       assert.deepEqual(first.body.stream_options, { include_usage: true }, '流式请求应带 stream_options.include_usage')
 
-      const reply = page.locator('article.op-msg.is-assistant').last()
+      const reply = page.locator('article.ch-msg.is-assistant').last()
       assert.ok((await reply.innerText()).includes('带 usage 尾帧的回环回复。'))
       assert.deepEqual(await readCache(reply), { text: '缓存 80%', title: '缓存命中 800 / 1,000 tokens' })
 
       // 3b. 手工编辑为新版本：新回复没有缓存统计，原版本保持不变
       await reply.locator('button[aria-label="编辑"]').click()
-      await reply.locator('.op-edit textarea').fill('手工编辑后的新版本回复')
-      await reply.locator('.op-edit button', { hasText: '保存为新版本' }).click()
+      await reply.locator('.ch-edit textarea').fill('手工编辑后的新版本回复')
+      await reply.locator('.ch-edit button', { hasText: '保存为新版本' }).click()
       await page.locator('.sp-compare .sp-version').nth(1).waitFor({ state: 'visible' })
       const afterEdit = await compareCaches(page)
       assert.deepEqual(
@@ -621,8 +611,8 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
 
       // 3c. 非流式 JSON 响应，只报告 prompt_cache_hit_tokens
       mockA.enqueueJsonText('非流式 JSON 回复。', { usage: { prompt_tokens: 400, prompt_cache_hit_tokens: 100 } })
-      await sendOpus(page, '验证非流式 JSON 与备用命中字段')
-      const jsonReply = page.locator('article.op-msg.is-assistant').last()
+      await sendAndWait(page, '验证非流式 JSON 与备用命中字段')
+      const jsonReply = page.locator('article.ch-msg.is-assistant').last()
       assert.ok((await jsonReply.innerText()).includes('非流式 JSON 回复。'))
       assert.deepEqual(await readCache(jsonReply), { text: '缓存 25%', title: '缓存命中 100 / 400 tokens' })
 
@@ -631,21 +621,21 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
       const rejecting = { usage: { promptTokens: 900, cachedTokens: 900 }, requireIncludeUsage: true, rejectStreamOptions: true }
       mockA.enqueueStreamText(['旧服务兼容重发后的回复。'], 10, rejecting)
       mockA.enqueueStreamText(['旧服务兼容重发后的回复。'], 10, rejecting)
-      await sendOpus(page, '验证旧服务拒绝 stream_options')
+      await sendAndWait(page, '验证旧服务拒绝 stream_options')
       const rejectRequests = mockA.chatRequests().slice(countBeforeReject)
       assert.equal(rejectRequests.length, 2, '明确拒绝 stream_options 时只重发一次')
       assert.deepEqual(rejectRequests[0].body.stream_options, { include_usage: true })
       assert.equal('stream_options' in rejectRequests[1].body, false, '兼容重发的请求不得带 stream_options')
       const { stream_options: _omitted, ...firstWithout } = rejectRequests[0].body
       assert.deepEqual(rejectRequests[1].body, firstWithout, '兼容重发只去掉 stream_options')
-      const rejectReply = page.locator('article.op-msg.is-assistant').last()
+      const rejectReply = page.locator('article.ch-msg.is-assistant').last()
       assert.ok((await rejectReply.innerText()).includes('旧服务兼容重发后的回复。'))
       assert.deepEqual(await readCache(rejectReply), { text: '缓存 —', title: '暂无可靠的缓存命中统计' })
-      assert.equal(await rejectReply.locator('.op-msg-err').count(), 0, '兼容重发成功后不得显示错误')
+      assert.equal(await rejectReply.locator('.ch-msg-err').count(), 0, '兼容重发成功后不得显示错误')
 
       // 同一服务此后的请求直接省略该字段，不再先被拒绝
       mockA.enqueueStreamText(['省略字段后的回复。'], 10)
-      await sendOpus(page, '再问一次')
+      await sendAndWait(page, '再问一次')
       assert.equal(mockA.chatRequests().length, countBeforeReject + 3)
       assert.equal('stream_options' in mockA.chatRequests().at(-1).body, false)
 
@@ -683,11 +673,11 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
         ],
         requireIncludeUsage: true,
       })
-      await sendOpus(page, '写一段需要加权统计的正文')
+      await sendAndWait(page, '写一段需要加权统计的正文')
       const geminiRequests = mockA.chatRequests()
       assert.equal(geminiRequests.length, 3, '涩涩模式一轮应发出 3 次请求')
       for (const r of geminiRequests) assert.deepEqual(r.body.stream_options, { include_usage: true })
-      const weighted = page.locator('article.op-msg.is-assistant').last()
+      const weighted = page.locator('article.ch-msg.is-assistant').last()
       assert.ok((await weighted.innerText()).includes('加权统计的正文版本。'))
       assert.deepEqual(await readCache(weighted), { text: '缓存 20%', title: '缓存命中 2,000 / 10,000 tokens' })
 
@@ -700,7 +690,7 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
         requireIncludeUsage: true,
       })
       await weighted.locator('button[aria-label="重试"]').click()
-      await waitOpusIdle(page)
+      await waitIdle(page)
 
       // 4c. 再次重答：3001 / 8000 = 37.5125%，显示一位小数
       mockA.enqueueGeminiSuccess({
@@ -715,7 +705,7 @@ describe('Sprig 双界面缓存命中率展示与 390px 对比卡片操作栏 E2
         requireIncludeUsage: true,
       })
       await page.locator('.sp-compare .sp-version').first().locator('button[aria-label="重试"]').click()
-      await waitOpusIdle(page)
+      await waitIdle(page)
       assert.equal(mockA.chatRequests().length, 9)
 
       const expected = [

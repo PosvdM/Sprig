@@ -5,7 +5,7 @@
 :where(.chat) button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 :where(.chat) button:disabled { cursor: default; opacity: .42; }
 .chat :focus-visible { outline: 2px solid var(--c-ring); outline-offset: 1px; }
-.chat h1, .chat h2, .chat p { margin: 0; }
+:where(.chat) :is(h1, h2, p) { margin: 0; }
 .ch-grow { flex: 1; }
 .ch-muted { color: var(--c-muted); }
 .ch-sprig { display: block; flex: none; object-fit: contain; user-select: none; }

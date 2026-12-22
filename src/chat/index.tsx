@@ -257,7 +257,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
 
   return (
     <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')}>
-      <Sidebar state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={settings} sync={sync} syncState={syncState}
+      <Sidebar state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
         open={sideShown} overlay={mobile} onClose={() => setDrawer(false)} />
       {mobile && drawer && <div className="ch-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
 
