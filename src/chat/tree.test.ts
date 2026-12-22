@@ -246,6 +246,16 @@ describe('parseTrace（涩涩模式真实引擎 trace 与兼容）', () => {
   })
 })
 
+describe('成环的 parentId', () => {
+  it('不会死循环，环上的消息只取一次', () => {
+    const state = example()
+    const messages = state.messages.map(m => (m.id === '1' ? { ...m, parentId: '5' } : m))
+    const conv = conversation({ ...state, messages })
+    expect(conv.path.map(m => m.id).sort()).toEqual(['1', '2', '3', '5'])
+    expect(() => layout(conv)).not.toThrow()
+  })
+})
+
 describe('groupTopics', () => {
   const now = new Date(2026, 2, 19, 9, 30).getTime()
   const topic = (id: string, date: Date): Topic => ({ id, updated: date.getTime(), assistantId: 'a', title: id, leafId: null })

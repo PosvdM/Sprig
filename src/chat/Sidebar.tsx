@@ -4,7 +4,7 @@ import { Check, ChevronsUpDown, Cloud, CloudAlert, CloudOff, MoreHorizontal, Pen
 import type { Assistant, Engine, Snapshot, Topic, ViewProps } from '../contracts'
 import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
-import { useDismissLayer, useFloatingPosition, useViewportSheet } from '../shared/useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from '../shared/useFloatingPosition'
 import { useLongPress } from '../shared/useLongPress'
 import { Icon, isImeEnter, Sprig } from './parts'
 import { groupTopics } from './tree'
@@ -18,7 +18,7 @@ const titleOf = (t: Topic) => t.title || '未命名话题'
 const syncLabels: Record<ViewProps['syncState'], string> = { off: '同步未开启', syncing: '正在同步', ok: '已同步', error: '同步失败，点按重试' }
 const syncIcons = { off: CloudOff, syncing: RefreshCw, ok: Cloud, error: CloudAlert }
 
-export function Sidebar({ state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, onClose }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
+export function Sidebar({ state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, onClose, onAct }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
   state: Snapshot
   engine: Engine
   assistants: Assistant[]
@@ -28,6 +28,8 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
   /** 窄屏时侧栏是盖在聊天区上的抽屉。 */
   overlay: boolean
   onClose: () => void
+  /** 操作话题前调用，让上次关掉的错误提示在再次出错时重新显示。 */
+  onAct: () => void
 }) {
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -59,7 +61,7 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
 
   const finishRename = (topic: Topic, value: string) => {
     const title = value.trim()
-    if (title && title !== topic.title) engine.renameTopic(topic.id, title)
+    if (title && title !== topic.title) { onAct(); engine.renameTopic(topic.id, title) }
     setRenaming(null)
   }
 
@@ -89,7 +91,7 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
             <ul>
               {group.topics.map(t => (
                 <li key={t.id} className={'ch-topic' + (t.id === state.topicId ? ' is-on' : '')}
-                  onContextMenu={e => { e.preventDefault(); setTopicMenu({ item: t, point: { x: e.clientX, y: e.clientY } }) }}>
+                  onContextMenu={e => { if (renaming === t.id) return; e.preventDefault(); setTopicMenu({ item: t, point: { x: e.clientX, y: e.clientY } }) }}>
                   {renaming === t.id ? (
                     <input className="ch-rename" defaultValue={t.title} autoFocus aria-label="话题名称" maxLength={120}
                       onFocus={e => e.target.select()}
@@ -138,7 +140,7 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
         items={topicItems} onClose={() => setTopicMenu(null)} />
       {deleting && (
         <ConfirmDialog title="删除这个话题？" body={`「${titleOf(deleting)}」及其中的全部消息将被删除。`} action="删除"
-          disabled={locked(deleting.id)} onConfirm={() => engine.deleteTopic(deleting.id)} onClose={() => setDeleting(null)} />
+          disabled={locked(deleting.id)} onConfirm={() => { onAct(); engine.deleteTopic(deleting.id) }} onClose={() => setDeleting(null)} />
       )}
     </aside>
   )
@@ -156,8 +158,10 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
   const asSheet = useViewportSheet(open)
   const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet })
   useDismissLayer({ open, onClose: () => setOpen(false), popoverRef, triggerRef })
+  useFloatingFocus({ open, popoverRef, anchorEl: triggerRef.current, initial: '.ch-asst.is-on .ch-asst-main' })
 
-  const openMenu = (item: Assistant, point: Point) => { setOpen(false); setMenu({ item, point }) }
+  // 列表留到菜单关闭后再收起。长按时手指还在屏幕上，先收起列表会让后续的点击和 contextmenu 落到下面的话题上。
+  const openMenu = (item: Assistant, point: Point) => setMenu({ item, point })
   const longPress = useLongPress<Assistant>(openMenu)
   const edit = (id?: string) => { setOpen(false); settings('assistants', id) }
 
@@ -167,18 +171,20 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
   return (
     <>
       <button ref={triggerRef} type="button" className={'ch-asst-current' + (open ? ' is-open' : '')} aria-haspopup="dialog" aria-expanded={open}
-        aria-label={`切换助手，当前 ${assistant ? nameOf(assistant) : '未选择'}`} onClick={() => setOpen(o => !o)}
-        onContextMenu={e => { e.preventDefault(); if (assistant) openMenu(assistant, { x: e.clientX, y: e.clientY }) }}>
+        aria-label={`切换助手，当前 ${assistant ? nameOf(assistant) : '未选择'}`}
+        onClick={() => { if (assistant && longPress.consumeSuppressedClick(assistant.id)) return; setOpen(o => !o) }}
+        onContextMenu={e => { e.preventDefault(); if (assistant) openMenu(assistant, { x: e.clientX, y: e.clientY }) }}
+        {...(assistant && longPress.bind(assistant.id, assistant))}>
         <Sprig size={30} />
         <span className="ch-asst-name">{assistant ? nameOf(assistant) : '选择助手'}</span>
         <ChevronsUpDown size={15} aria-hidden="true" />
       </button>
       {open && createPortal(
         <div className="sp-layer">
-          {asSheet && <div className="sp-sheet-scrim" aria-hidden="true" />}
+          {asSheet && <div className="sp-sheet-scrim" onClick={() => setOpen(false)} aria-hidden="true" />}
           <div ref={popoverRef} className={'sp-pop is-assistants' + (asSheet ? ' is-sheet' : '')} style={style} role="dialog" aria-label="切换助手" aria-modal={asSheet || undefined}>
             {asSheet && <div className="sp-sheet-handle" aria-hidden="true" />}
-            <div className="sp-pop-body">
+            <div className="sp-pop-body" onKeyDown={e => moveFocus(e, '.ch-asst-main')}>
               {assistants.map(a => {
                 const on = a.id === assistant?.id
                 return (
@@ -205,7 +211,7 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
         </div>, document.body)}
       <ActionMenuPopover open={Boolean(menu)} label="助手操作菜单" header={menu ? nameOf(menu.item) : undefined} anchorPoint={menu?.point} align="start"
         items={menu ? [{ id: 'edit', label: '编辑助手', icon: <Pencil size={14} />, onSelect: () => edit(menu.item.id) }] : []}
-        onClose={() => setMenu(null)} />
+        onClose={() => { setMenu(null); setOpen(false) }} />
     </>
   )
 }

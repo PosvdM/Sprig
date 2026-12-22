@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Brain, Check, Settings2, X } from 'lucide-react'
 import type { Assistant, ReasoningOverride, Topic, ViewProps } from '../contracts'
 import { effortLabels, resolveReasoning } from '../reasoning'
 import { modelChoiceEquals, type EffectiveModel } from './modelChoice'
-import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
 type Props = Pick<ViewProps, 'engine' | 'settings'> & {
@@ -58,16 +58,6 @@ function Menu({ engine, disabled, settings, assistantId, modelName, resolved }:
   for (const level of levels) options.push({ value: level, label: effortLabels[level], note: level })
   const selected = !canInherit && override === 'default' ? null : override ?? null
 
-  function navigate(e: KeyboardEvent<HTMLDivElement>) {
-    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]'))
-    const i = buttons.indexOf(e.target as HTMLButtonElement)
-    if (i === -1) return
-    const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key]
-    if (next === undefined) return
-    e.preventDefault()
-    buttons[(next + buttons.length) % buttons.length].focus()
-  }
-
   return <>
     <button ref={triggerRef} type="button" disabled={disabled} aria-haspopup="dialog" aria-expanded={open}
       aria-label={`思考等级，当前${current}`} title={disabled ? '正在生成回复，暂不可切换思考等级' : `思考等级 · ${current}`}
@@ -77,7 +67,7 @@ function Menu({ engine, disabled, settings, assistantId, modelName, resolved }:
     </button>
     {open && createPortal(
       <div className="sp-layer">
-        {asSheet && <div className="sp-sheet-scrim" aria-hidden="true" />}
+        {asSheet && <div className="sp-sheet-scrim" onClick={close} aria-hidden="true" />}
         <div ref={popoverRef} role="dialog" aria-label="思考等级" aria-modal={asSheet || undefined}
           className={`sp-pop is-effort${asSheet ? ' is-sheet' : ''}`} style={style}>
           {asSheet && <div className="sp-sheet-handle" aria-hidden="true" />}
@@ -88,7 +78,7 @@ function Menu({ engine, disabled, settings, assistantId, modelName, resolved }:
             </div>
             <button type="button" className="sp-pop-close" aria-label="关闭思考等级" onClick={close}><X size={15} /></button>
           </div>
-          <div className="sp-pop-body" role="menu" aria-label="可选等级" onKeyDown={navigate}>
+          <div className="sp-pop-body" role="menu" aria-label="可选等级" onKeyDown={e => moveFocus(e, '[role="menuitemradio"]')}>
             {options.map(({ value, label, note }) => (
               <button key={value ?? 'inherit'} type="button" role="menuitemradio" aria-checked={selected === value}
                 className={`sp-pop-option${selected === value ? ' is-active' : ''}`}

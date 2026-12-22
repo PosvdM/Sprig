@@ -5,7 +5,7 @@ import type { Message, Provider } from '../contracts'
 import { effortLabels } from '../reasoning'
 import { providerNameFor } from './modelChoice'
 import { replyError } from './MessageActions'
-import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
 export interface VersionListPopoverProps {
@@ -68,6 +68,8 @@ export function VersionListPopover({
     triggerRef,
   })
 
+  useFloatingFocus({ open, popoverRef, anchorEl, initial: '[aria-selected="true"]' })
+
   if (!open || siblings.length === 0) return null
 
   const content = (
@@ -93,7 +95,7 @@ export function VersionListPopover({
           </button>
         </div>
 
-        <div className="sp-pop-body" role="listbox" aria-label="同级版本">
+        <div className="sp-pop-body" role="listbox" aria-label="同级版本" onKeyDown={(e) => moveFocus(e, '[role="option"]')}>
           <div className="sp-ver-list">
             {siblings.map((sib, index) => {
               const active = sib.id === activeId

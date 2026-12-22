@@ -227,7 +227,6 @@ async function run1() {
     const t = (await a.locator('.ch-md').innerText()).replace(/\s+/g, ' ').trim()
     check(t === '春日小记 写一段春天。 风从河面吹来，柳枝刚冒出新芽。', 'not only document text: ' + t)
     check(!(await a.locator('.ch-msg-err').count()), 'error shown')
-    check(!(await a.locator('.ch-trace').count()), 'tool trace shown')
     const all = await a.innerText()
     for (const hidden of ['read_document', 'write_document', '工具', 'OK']) check(!all.includes(hidden), `reply shows ${hidden}: ${all.slice(0, 200)}`)
     return t

@@ -1316,12 +1316,12 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
         assert.equal(shortBranchMetrics.scrollEvents, 0, `${label} 切到短分支场景应复现无 scroll 事件`)
         assert.equal(await page.locator(btnSel).count(), 0, `${label} 顶部切到短分支后回底按钮不得残留`)
 
-        // 通过编辑提问触发新一轮流式生成（handleEditMessage 不强制重置 isNearBottomRef），验证已恢复自动跟随
+        // 编辑提问触发新一轮流式生成，回复完成后应停在底部
         enqueueLongStream(`${label}-短分支`)
         const shortQuestion = page.locator('article.ch-msg.is-user').first()
         await shortQuestion.hover()
         await shortQuestion.locator('button[aria-label="编辑"]').click()
-        await shortQuestion.locator('textarea[aria-label="编辑提问"]').fill('分支三改写提问（验证恢复自动跟随）')
+        await shortQuestion.locator('textarea[aria-label="编辑提问"]').fill('分支三改写提问')
         await shortQuestion.locator('button', { hasText: '保存并发送' }).click()
         await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
         await page.waitForTimeout(160)
@@ -1378,12 +1378,12 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
         assert.equal(afterDeleteMetrics.scrollEvents, 0, `${label} 顶部删除场景应复现无 scroll 事件`)
         assert.equal(await page.locator(btnSel).count(), 0, `${label} 顶部删除早期消息后回底按钮不得残留`)
 
-        // 通过编辑留下的第一条提问触发新一轮流式生成（不走 handleSend 强制置位），验证自动跟随已恢复
+        // 编辑留下的第一条提问触发新一轮流式生成，回复完成后应停在底部
         enqueueLongStream(`${label}-删除后`)
         const remainingQuestion = page.locator('article.ch-msg.is-user').first()
         await remainingQuestion.hover()
         await remainingQuestion.locator('button[aria-label="编辑"]').click()
-        await remainingQuestion.locator('textarea[aria-label="编辑提问"]').fill('删除早期消息后改写提问（验证恢复自动跟随）')
+        await remainingQuestion.locator('textarea[aria-label="编辑提问"]').fill('删除早期消息后改写提问')
         await remainingQuestion.locator('button', { hasText: '保存并发送' }).click()
         await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
         await page.waitForTimeout(160)

@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useDismissLayer, useFloatingPosition } from './useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition } from './useFloatingPosition'
 import './shared.css'
 
 export type ActionMenuItem =
@@ -63,6 +63,8 @@ export function ActionMenuPopover({
     triggerRef,
   })
 
+  useFloatingFocus({ open, popoverRef, anchorEl, initial: '[role="menuitem"]:not(:disabled)' })
+
   if (!open || items.length === 0) return null
 
   const content = (
@@ -73,6 +75,7 @@ export function ActionMenuPopover({
         style={posStyle}
         role="menu"
         aria-label={label}
+        onKeyDown={(e) => moveFocus(e, '[role="menuitem"]')}
       >
         {header && <div className="sp-menu-head">{header}</div>}
         <div className="sp-menu-list">

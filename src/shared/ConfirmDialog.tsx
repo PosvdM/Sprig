@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import './shared.css'
 
+/** 有确认框打开时，外层窗口不处理 Esc。部分浏览器的焦点不在确认框内，只拦截冒泡不够。 */
+export const confirmOpen = () => Boolean(document.querySelector('dialog.sp-confirm[open]'))
+
 export type ConfirmRequest = { title: string; body: ReactNode; action: string; danger?: boolean }
 
 /** 应用内的确认框。打开后焦点在「取消」上，Esc 和点击框外都视为取消。 */
@@ -20,12 +23,14 @@ export function ConfirmDialog({ title, body, action, danger = true, disabled, on
       onClose={onClose}
       onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}
       onClick={e => { if (e.target === ref.current) ref.current?.close() }}>
-      <h2 id={id + 't'}>{title}</h2>
-      <p id={id + 'b'}>{body}</p>
-      <div className="sp-confirm-actions">
-        <button type="button" className="sp-btn" autoFocus onClick={() => ref.current?.close()}>取消</button>
-        <button type="button" className={'sp-btn is-solid' + (danger ? ' is-danger' : '')} disabled={disabled}
-          onClick={() => { onConfirm(); ref.current?.close() }}>{action}</button>
+      <div className="sp-confirm-body">
+        <h2 id={id + 't'}>{title}</h2>
+        <p id={id + 'b'}>{body}</p>
+        <div className="sp-confirm-actions">
+          <button type="button" className="sp-btn" autoFocus onClick={() => ref.current?.close()}>取消</button>
+          <button type="button" className={'sp-btn is-solid' + (danger ? ' is-danger' : '')} disabled={disabled}
+            onClick={() => { onConfirm(); ref.current?.close() }}>{action}</button>
+        </div>
       </div>
     </dialog>
   )

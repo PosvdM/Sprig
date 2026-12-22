@@ -18,7 +18,7 @@
 /* ---------- 侧栏 ---------- */
 .ch-side { flex: none; width: 268px; min-height: 0; display: flex; flex-direction: column; background: var(--c-side); border-right: 1px solid var(--c-line); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .ch-side-top { display: flex; align-items: center; gap: 4px; flex: none; padding: 10px 10px 8px; }
-.ch-asst-current { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 10px 0 8px; border-radius: 14px; text-align: left; color: var(--c-muted); transition: background .12s; }
+.ch-asst-current { user-select: none; -webkit-touch-callout: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 10px 0 8px; border-radius: 14px; text-align: left; color: var(--c-muted); transition: background .12s; }
 .ch-asst-current:hover, .ch-asst-current.is-open { background: var(--c-hover); }
 .ch-asst-current .ch-asst-name { font-size: 15px; font-weight: 600; color: var(--c-ink); }
 .ch-asst-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -251,7 +251,8 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
 }
 @media (max-width: 360px) {
   .ch-model { max-width: 25vw; padding: 0 4px 0 8px; }
-  .ch-model svg { display: none; }
+  .ch-model svg, .ch-gen .sp-effort:not(.is-set) span { display: none; }
+  .ch-tobottom { width: 32px; }
   .ch-mode button { padding: 0 6px; }
 }
 @media (pointer: coarse) {

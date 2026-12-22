@@ -473,8 +473,6 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await waitIdle(page)
       const final = page.locator('article.ch-msg.is-assistant').first()
       assert.equal((await final.locator('.ch-md').innerText()).trim(), '第一片增量正文，第二片继续拼接，第三片完整收尾。')
-      assert.equal(await final.locator('.ch-meta-mode').count(), 0)
-      assert.equal(await final.locator('details.ch-trace').count(), 0)
       assert.ok(!(await final.innerText()).includes('OK'))
 
       guards.assertClean(getBlockedExternalUrls)

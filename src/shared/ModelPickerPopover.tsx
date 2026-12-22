@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Check, RotateCcw, Search, Settings2, X } from 'lucide-react'
 import type { ModelChoice, Provider, Tab } from '../contracts'
 import { modelChoiceEquals } from './modelChoice'
-import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
+import { useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
 export interface ModelPickerPopoverProps {
@@ -73,6 +73,8 @@ export function ModelPickerPopover({
     popoverRef,
     triggerRef,
   })
+
+  useFloatingFocus({ open, popoverRef, anchorEl })
 
   useEffect(() => {
     if (!open) {

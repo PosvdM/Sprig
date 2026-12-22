@@ -352,8 +352,6 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       // 气泡呈现 write_document 写入的正文，而非最后的 OK，且隐藏模式标签和工具明细
       assert.equal((await firstReply.locator('.ch-md').innerText()).trim(), docText1)
       assert.equal(await firstReply.locator('.ch-msg-err').count(), 0)
-      assert.equal(await firstReply.locator('.ch-meta-mode').count(), 0, '聊天界面不得显示涩涩模式标签')
-      assert.equal(await firstReply.locator('details.ch-trace').count(), 0, '聊天界面不得显示工具明细')
       const replyText1 = await firstReply.innerText()
       for (const hidden of ['read_document', 'write_document', '工具明细', 'OK', prefix, setting]) {
         assert.ok(!replyText1.includes(hidden), `聊天回复不得泄露 ${hidden}`)

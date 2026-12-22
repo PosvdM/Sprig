@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
-import type { CSSProperties, RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
 
 export type AnchorRect = {
   top: number
@@ -135,6 +135,8 @@ export function useFloatingPosition({
 /**
  * Dismisses a floating popover on Escape (capturing before outer drawers/modals)
  * and pointerdown outside both the popover and optional trigger element.
+ *
+ * 底部面板的遮罩由自己的 click 关闭。按下时就关闭会让遮罩先消失，随后的点击落到下面的内容上。
  */
 export function useDismissLayer({
   open,
@@ -158,21 +160,55 @@ export function useDismissLayer({
       }
     }
 
-    const onPointerDown = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null
-      if (!target) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null
+      if (!target || target.classList.contains('sp-sheet-scrim')) return
       if (popoverRef.current?.contains(target)) return
       if (triggerRef?.current?.contains(target)) return
       onClose()
     }
 
     window.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('mousedown', onPointerDown, true)
-    document.addEventListener('touchstart', onPointerDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('mousedown', onPointerDown, true)
-      document.removeEventListener('touchstart', onPointerDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
     }
   }, [open, onClose, popoverRef, triggerRef])
+}
+
+/**
+ * 浮层在 body 末尾，打开时把焦点移到 `initial` 匹配的第一个元素，关闭时还给触发按钮。
+ * 关闭时焦点已移到别处（如确认框或重命名输入框）则不抢回。
+ */
+export function useFloatingFocus({ open, popoverRef, anchorEl, initial }: {
+  open: boolean
+  popoverRef: RefObject<HTMLElement | null>
+  anchorEl?: HTMLElement | null
+  /** 省略时不移动焦点，只负责归还。 */
+  initial?: string
+}) {
+  const anchor = useRef(anchorEl)
+  if (open) anchor.current = anchorEl
+  useEffect(() => {
+    if (!open) return
+    const before = document.activeElement
+    const raf = initial ? window.requestAnimationFrame(() => popoverRef.current?.querySelector<HTMLElement>(initial)?.focus({ preventScroll: true })) : 0
+    return () => {
+      window.cancelAnimationFrame(raf)
+      if (document.activeElement && document.activeElement !== document.body) return
+      const target = anchor.current ?? before
+      if (target instanceof HTMLElement && target.isConnected) target.focus({ preventScroll: true })
+    }
+  }, [open, popoverRef, initial])
+}
+
+/** 用上下方向键、Home 和 End 在 `selector` 匹配的可用元素之间循环移动焦点。 */
+export function moveFocus(e: ReactKeyboardEvent<HTMLElement>, selector: string) {
+  const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(selector)).filter(el => !el.matches(':disabled'))
+  const i = items.indexOf(document.activeElement as HTMLElement)
+  const next = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: items.length - 1 }[e.key]
+  if (next === undefined || !items.length) return
+  e.preventDefault()
+  items[(next + items.length) % items.length].focus()
 }

@@ -5,7 +5,7 @@ import { defaultPreset } from '../engine'
 import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reasoning'
 import { follow, isDirty, refreshProviderDraft } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
-import { useConfirm } from '../shared/ConfirmDialog'
+import { confirmOpen, useConfirm } from '../shared/ConfirmDialog'
 import { chatWidth, prefsStore, type Prefs } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
 import { checkSyncAddress, syncAddressInput, syncDirectory, syncInputFromSaved, syncTarget, syncUrlFromInput, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
@@ -52,7 +52,7 @@ function message(error: unknown) {
 
 export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !confirmOpen()) onClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
@@ -120,6 +120,12 @@ function Feedback({ note }: { note: { kind: 'ok' | 'error'; text: string } | nul
 }
 
 type Note = { kind: 'ok' | 'error'; text: string } | null
+
+/** 确认框打开期间，后台同步可能改动或删除这一行。只有与用户确认时看到的版本相同才删除。 */
+const CHANGED_NOTE: Note = { kind: 'error', text: '内容刚被同步更新，没有删除。请核对后重试。' }
+function sameVersion(rows: Row[], source: Row | null): boolean {
+  return Boolean(source && rows.some(row => row.id === source.id && !row.deleted && row.updated === source.updated))
+}
 
 /**
  * Keeps a local draft of the selected row; `fresh` holds a row that is not saved yet.
@@ -390,6 +396,7 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   async function remove() {
     if (!draft || d.isNew) { d.select(providers[0]?.id ?? ''); return }
     if (!await ask({ title: `删除服务商「${draft.name}」？`, body: users.length ? `${users.length} 个助手正在使用它，删除后需要重新选择。` : '它的地址和模型列表会一并删除。', action: '删除' })) return
+    if (!sameVersion(engine.getSnapshot().providers, d.source)) return d.setNote(CHANGED_NOTE)
     engine.saveProvider({ ...draft, ...d.source, deleted: true })
   }
 
@@ -483,6 +490,7 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
     if (!draft || d.isNew) { d.select(assistants[0]?.id ?? ''); return }
     if (assistants.length <= 1) return d.setNote({ kind: 'error', text: '至少保留一个助手' })
     if (!await ask({ title: `删除助手「${draft.name}」？`, body: '它的话题也将无法从列表打开。', action: '删除' })) return
+    if (!sameVersion(engine.getSnapshot().assistants, d.source)) return d.setNote(CHANGED_NOTE)
     engine.saveAssistant({ ...draft, ...d.source, deleted: true })
   }
 
@@ -607,13 +615,15 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
       if (key === 'documentPrefix') patch.documentPrefix = base.documentPrefix
       else patch[key] = base[key]
     }
-    update(patch)
+    // 等待确认时草稿可能已随同步更新，补到最新的草稿上。
+    d.setDraft(now => (now?.id === draft.id ? { ...now, ...patch } : now))
     d.setNote({ kind: 'ok', text: '已填入默认内容，保存后生效' })
   }
 
   async function remove() {
     if (!draft || d.isNew) { d.select(presets[0]?.id ?? ''); return }
     if (!await ask({ title: `删除预设「${draft.name}」？`, body: users.length ? `${users.length} 个使用涩涩模式的助手正在使用它，删除后需要重新选择。` : '删除后无法恢复。', action: '删除' })) return
+    if (!sameVersion(engine.getSnapshot().presets, d.source)) return d.setNote(CHANGED_NOTE)
     engine.savePreset({ ...draft, ...d.source, deleted: true })
   }
 

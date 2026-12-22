@@ -18,7 +18,8 @@
 - 宽度不超过 760px 时侧栏是抽屉，不超过 1180px 时分支面板浮在聊天区右侧。
 - 侧栏话题按最近更新的自然日分为「今天」「昨天」「近 7 天」「更早」（`groupTopics`，`src/chat/tree.ts`）。
 - 颜色变量集中在 `src/app/theme.css`，深色主题只覆盖变量。粉色表示可操作和已选中，绿色表示当前对话路径、上下文和同步正常。
-- 删除、清除 Key 和恢复默认使用应用内的确认框 `src/shared/ConfirmDialog.tsx`，不使用浏览器的 `confirm()`。
+- 删除、清除 Key 和恢复默认使用应用内的确认框 `src/shared/ConfirmDialog.tsx`，不使用浏览器的 `confirm()`。确认期间后台同步仍可能改动数据，删除服务商、助手和预设前用 `sameVersion`（`src/app/Settings.tsx`）核对版本，不一致时不删除。
+- 浮层都用 `src/shared/useFloatingPosition.ts` 中的 `useDismissLayer` 关闭，用 `useFloatingFocus` 移入和归还焦点。底部面板的遮罩在 `click` 时关闭，按下时关闭会让点击落到下面的内容上。
 
 ## 启动流程与异常库保护
 
