@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Assistant, Library, Message, Platform, Preset, Provider, Snapshot, Topic } from '../contracts'
 import { createEngine } from '../engine'
 import { canonicalizeBuiltins, defaultPreset, LEGACY_PRESET_NAME, mergeLibrary, normalize } from '../engine/library'
-import { getTopicsForAssistant } from '../neon/tree'
-import { conversation } from '../opus/tree'
+import { conversation, topicsOf } from '../chat/tree'
 import { mergeLibraries } from './merge'
 import { CONFLICT_LABEL, RECOVERED_LABEL, pickRowWinner } from './recovery'
 import { parseRemoteLibraryDocument, serializeLibraryDocument } from './schema'
@@ -72,7 +71,7 @@ describe('deleting a topic while another device keeps chatting', () => {
     expect(byId(merged.messages, 'm4')).toMatchObject({ topicId: 't1~r', parentId: 'm3', text: '离线回复' })
 
     const view = snapshot(merged, 'a1', 't1~r')
-    expect(getTopicsForAssistant(view, 'a1').map((t) => t.id)).toEqual(['t1~r'])
+    expect(topicsOf(view.topics, 'a1').map((t) => t.id)).toEqual(['t1~r'])
     expect(conversation(view).path.map((m) => m.id)).toEqual(['m3', 'm4'])
   })
 
@@ -183,7 +182,7 @@ describe('continuing a conversation whose earlier turns were moved to a recovery
     // The topic A deleted does not come back empty, and the turns A saw stay deleted.
     expect(byId(merged.topics, 't1')!.deleted).toBe(true)
     expect(liveIds(merged.messages)).toEqual(['x1', 'x2', 'y1', 'y2'])
-    expect(getTopicsForAssistant(snapshot(merged, 'a1', 't1~r'), 'a1').map((t) => t.id)).toEqual(['t1~r'])
+    expect(topicsOf(snapshot(merged, 'a1', 't1~r').topics, 'a1').map((t) => t.id)).toEqual(['t1~r'])
   })
 
   it('keeps the branch the writer chose and the other versions of a reply', () => {
@@ -407,7 +406,7 @@ describe('deleting an assistant while another device keeps chatting with it', ()
     const merged = expectLaws(a, chatOn(shared(), 100))
     expect(byId(merged.topics, 't1~r')!.assistantId).toBe('a1~r')
     const view = snapshot(merged, 'a1~r', 't1~r')
-    expect(getTopicsForAssistant(view, 'a1~r').map((t) => t.id)).toEqual(['t1~r'])
+    expect(topicsOf(view.topics, 'a1~r').map((t) => t.id)).toEqual(['t1~r'])
     expect(conversation(view).path.map((m) => m.id)).toEqual(['m3', 'm4'])
   })
 })
@@ -600,7 +599,7 @@ describe('engine applyLibrary', () => {
     const s = engine.getSnapshot()
     const rescue = s.topics.find((t) => t.id === 't1~r')!
     expect(rescue.deleted).toBeUndefined()
-    expect(getTopicsForAssistant(s, 'a1').map((t) => t.id)).toContain('t1~r')
+    expect(topicsOf(s.topics, 'a1').map((t) => t.id)).toContain('t1~r')
     engine.chooseTopic('t1~r')
     expect(conversation(engine.getSnapshot()).path.map((m) => m.text)).toEqual(['离线追问', '离线回复'])
   })

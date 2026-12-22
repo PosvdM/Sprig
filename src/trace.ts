@@ -1,4 +1,4 @@
-// Shared tool-trace redaction, lightweight issue detection, and structured parsing for Opus and Neon views.
+// Shared tool-trace redaction, lightweight issue detection, and structured parsing.
 
 export type TraceTone = 'normal' | 'ok' | 'warn' | 'error'
 

@@ -141,7 +141,7 @@ function running() {
 }
 
 /** Starts the test build and connects over CDP. `ready` is a selector the page shows when started. */
-async function launch(tag, ready = '.opus, .sprig-neon') {
+async function launch(tag, ready = '.chat') {
   check(running() === 0, 'another instance of the test build is running')
   check(!(await portOpen(CDP_PORT)), `port ${CDP_PORT} is in use`)
   const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}` }
@@ -164,11 +164,8 @@ async function launch(tag, ready = '.opus, .sprig-neon') {
     await sleep(300)
   }
   page.on('pageerror', (e) => rec(`${tag} pageerror`, false, e.message))
-  // 「清除 Key」 asks for confirmation.
-  const dialogs = []
-  page.on('dialog', (d) => { dialogs.push(d.message()); d.accept() })
   await page.waitForSelector(ready, { timeout: 20000 })
-  app = { child, browser, page, dialogs }
+  app = { child, browser, page }
   const info = await page.evaluate(() => ({ tauri: '__TAURI_INTERNALS__' in window, href: location.href }))
   check(info.tauri, 'not running inside Tauri')
   return `${Date.now() - t0}ms ${info.href}`
@@ -199,8 +196,7 @@ const field = (dialog, name) => dialog.getByRole('group', { name, exact: true })
 async function openSettings(page, tab) {
   const dialog = dialogOf(page)
   if (!(await dialog.count())) {
-    if (await page.locator('.opus').count()) await page.locator('[aria-label="设置"]').first().click()
-    else await page.locator('[aria-label="打开设置"]').first().click()
+    await page.locator('[aria-label="设置"]').first().click()
     await dialog.waitFor()
   }
   if (tab) await dialog.getByRole('tab', { name: tab }).click()
@@ -236,10 +232,10 @@ async function saveKey(dialog, key) {
 }
 
 async function clearKey(dialog) {
-  const asked = app.dialogs.length
   await dialog.getByRole('button', { name: '清除 Key' }).click()
+  // 清除前必须先在应用内确认。
+  await dialog.locator('dialog.sp-confirm[open]').getByRole('button', { name: '清除', exact: true }).click({ timeout: 10000 })
   await dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor({ timeout: 10000 })
-  check(app.dialogs.length === asked + 1, 'no confirmation before clearing')
   await field(dialog, 'API Key').locator('.sp-hint', { hasText: '未设置' }).waitFor({ timeout: 10000 })
 }
 
@@ -279,7 +275,6 @@ async function openDeviceA(browser, url) {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (err) => errors.push(String(err)))
-  page.on('dialog', (d) => d.accept())
   await page.goto(url, { waitUntil: 'networkidle', timeout: 120_000 })
   const dialog = await openSettings(page)
   return { context, page, dialog, errors, blocked: getBlockedExternalUrls }

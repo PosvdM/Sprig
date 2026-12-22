@@ -6,6 +6,7 @@ import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
+import { acceptConfirm } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const USER = 'e2e-keys-user'
@@ -105,7 +106,6 @@ async function openDevice(browser, url) {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (err) => errors.push(String(err)))
-  page.on('dialog', (dialog) => dialog.accept())
   await page.goto(url, { waitUntil: 'networkidle', timeout: 120_000 })
   await page.locator('button[aria-label="设置"]').click()
   const dialog = page.getByRole('dialog', { name: '设置' })
@@ -234,6 +234,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await b.dialog.getByRole('button', { name: '打开「模型服务」' }).click()
       await openProvider(b.dialog, MOVED, '属于原来的服务地址')
       await b.dialog.getByRole('button', { name: '清除 Key' }).click()
+      await acceptConfirm(b.page, '清除')
       await b.dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor()
       await keyHint(b.dialog, '未设置')
       assert.equal(await b.dialog.getByRole('button', { name: '清除 Key' }).count(), 0)
@@ -341,6 +342,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
 
       // 阶段 3：清除旧 Key，填入同步密码后回到「模型服务」保持打开，由后台自动同步取回云端 NEW_KEY，提示实时刷新为「已保存在本机」。
       await b.dialog.getByRole('button', { name: '清除 Key' }).click()
+      await acceptConfirm(b.page, '清除')
       await b.dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor()
       await keyHint(b.dialog, '未设置')
 
@@ -499,6 +501,60 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       assert.ok(!newApi.keys.includes(DRAFT_KEY_A))
       assert.ok(!newApi.keys.includes(TEMP_KEY_A))
 
+      a.assertClean()
+      b.assertClean()
+    } finally {
+      await a.context.close()
+      await b.context.close()
+    }
+  })
+
+  it('删除确认框打开时，对象被后台同步修改则不删除，被删除则自动取消确认框，之后不再出现', async () => {
+    const davUrl = `${dav.base}/sprig-e2e-confirm/`
+    const a = await openDevice(browser, vite.url)
+    const b = await openDevice(browser, vite.url)
+    try {
+      await saveAndSync(a.dialog, { url: davUrl })
+      await synced(a.dialog)
+      await saveAndSync(b.dialog, { url: davUrl, auto: true })
+      await synced(b.dialog)
+
+      await b.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      const remove = b.dialog.getByRole('button', { name: '删除', exact: true })
+      const confirm = b.page.locator('dialog.sp-confirm')
+      const syncB = () => b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await remove.click()
+      await confirm.waitFor({ state: 'visible' })
+
+      // 设备 A 改名：设备 B 确认的是旧版本，不删除
+      await a.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await a.dialog.getByRole('group', { name: '名称' }).locator('input').fill('远端改过的预设')
+      await a.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+      await syncB()
+      const renamed = b.dialog.locator('.sp-list button', { hasText: '远端改过的预设' })
+      await renamed.waitFor()
+      await acceptConfirm(b.page, '删除')
+      await b.dialog.locator('.sp-note.is-error', { hasText: '没有删除' }).waitFor()
+      assert.equal(await renamed.count(), 1)
+
+      // 设备 A 删除：设备 B 的确认框自动取消
+      await remove.click()
+      await confirm.waitFor({ state: 'visible' })
+      await a.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await a.dialog.getByRole('button', { name: '删除', exact: true }).click()
+      await acceptConfirm(a.page, '删除')
+      await saveAndSync(a.dialog)
+      await synced(a.dialog)
+
+      await syncB()
+      await b.dialog.getByText('还没有涩涩预设').waitFor()
+      assert.equal(await confirm.count(), 0)
+      await b.dialog.getByRole('button', { name: /添加预设/ }).click()
+      await b.dialog.getByRole('group', { name: '名称' }).locator('input').waitFor()
+      await b.page.waitForTimeout(200)
+      assert.equal(await confirm.count(), 0)
       a.assertClean()
       b.assertClean()
     } finally {

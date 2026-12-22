@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Brain, Check, ChevronDown, Settings2, X } from 'lucide-react'
+import { Brain, Check, Settings2, X } from 'lucide-react'
 import type { Assistant, ReasoningOverride, Topic, ViewProps } from '../contracts'
 import { effortLabels, resolveReasoning } from '../reasoning'
 import { modelChoiceEquals, type EffectiveModel } from './modelChoice'
-import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
-type Props = Pick<ViewProps, 'engine' | 'theme' | 'settings'> & {
-  ui: 'opus' | 'neon'
+type Props = Pick<ViewProps, 'engine' | 'settings'> & {
   assistant: Assistant | null | undefined
   topic: Topic | null | undefined
   model: EffectiveModel
@@ -27,7 +26,7 @@ export function ReasoningPicker({ assistant, topic, model, ...props }: Props) {
 
 type Selection = ReasoningOverride['effort'] | null
 
-function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, resolved }:
+function Menu({ engine, disabled, settings, assistantId, modelName, resolved }:
   Omit<Props, 'assistant' | 'topic' | 'model'> & {
     assistantId?: string
     modelName: string
@@ -37,7 +36,7 @@ function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, r
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const asSheet = useViewportSheet(open)
-  const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet, align: 'end' })
+  const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet, preferredPlacement: 'top' })
   const close = () => {
     setOpen(false)
     triggerRef.current?.focus({ preventScroll: true })
@@ -59,27 +58,16 @@ function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, r
   for (const level of levels) options.push({ value: level, label: effortLabels[level], note: level })
   const selected = !canInherit && override === 'default' ? null : override ?? null
 
-  function navigate(e: KeyboardEvent<HTMLDivElement>) {
-    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]'))
-    const i = buttons.indexOf(e.target as HTMLButtonElement)
-    if (i === -1) return
-    const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 }[e.key]
-    if (next === undefined) return
-    e.preventDefault()
-    buttons[(next + buttons.length) % buttons.length].focus()
-  }
-
   return <>
     <button ref={triggerRef} type="button" disabled={disabled} aria-haspopup="dialog" aria-expanded={open}
       aria-label={`思考等级，当前${current}`} title={disabled ? '正在生成回复，暂不可切换思考等级' : `思考等级 · ${current}`}
       className={`sp-effort${effort ? ' is-set' : ''}`} onClick={() => setOpen(!open)}>
       <Brain size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{effort ? <><span className="sp-effort-prefix">思考 · </span>{current}</> : '思考'}</span>
-      <ChevronDown className="sp-effort-chevron" size={13} aria-hidden="true" />
+      <span>{effort ? current : '思考'}</span>
     </button>
     {open && createPortal(
-      <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
-        {asSheet && <div className="sp-sheet-scrim" aria-hidden="true" />}
+      <div className="sp-layer">
+        {asSheet && <div className="sp-sheet-scrim" onClick={close} aria-hidden="true" />}
         <div ref={popoverRef} role="dialog" aria-label="思考等级" aria-modal={asSheet || undefined}
           className={`sp-pop is-effort${asSheet ? ' is-sheet' : ''}`} style={style}>
           {asSheet && <div className="sp-sheet-handle" aria-hidden="true" />}
@@ -90,7 +78,7 @@ function Menu({ engine, theme, ui, disabled, settings, assistantId, modelName, r
             </div>
             <button type="button" className="sp-pop-close" aria-label="关闭思考等级" onClick={close}><X size={15} /></button>
           </div>
-          <div className="sp-pop-body" role="menu" aria-label="可选等级" onKeyDown={navigate}>
+          <div className="sp-pop-body" role="menu" aria-label="可选等级" onKeyDown={e => moveFocus(e, '[role="menuitemradio"]')}>
             {options.map(({ value, label, note }) => (
               <button key={value ?? 'inherit'} type="button" role="menuitemradio" aria-checked={selected === value}
                 className={`sp-pop-option${selected === value ? ' is-active' : ''}`}

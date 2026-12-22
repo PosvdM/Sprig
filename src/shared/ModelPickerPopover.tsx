@@ -3,13 +3,11 @@ import { createPortal } from 'react-dom'
 import { Check, RotateCcw, Search, Settings2, X } from 'lucide-react'
 import type { ModelChoice, Provider, Tab } from '../contracts'
 import { modelChoiceEquals } from './modelChoice'
-import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
+import { useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
 export interface ModelPickerPopoverProps {
   open: boolean
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   mode: 'topic' | 'retry'
   anchorEl: HTMLElement | null
   triggerRef?: React.RefObject<HTMLElement | null>
@@ -39,8 +37,6 @@ type ProviderGroup = {
 
 export function ModelPickerPopover({
   open,
-  ui,
-  theme,
   mode,
   anchorEl,
   triggerRef,
@@ -76,7 +72,10 @@ export function ModelPickerPopover({
     onClose,
     popoverRef,
     triggerRef,
+    anchorEl,
   })
+
+  useFloatingFocus({ open, popoverRef, anchorEl })
 
   useEffect(() => {
     if (!open) {
@@ -167,7 +166,7 @@ export function ModelPickerPopover({
       : '跨服务商选用模型，仅作用于当前话题'
 
   const content = (
-    <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
+    <div className="sp-layer">
       {asSheet && <div className="sp-sheet-scrim" onClick={onClose} aria-hidden="true" />}
       <div
         ref={popoverRef}

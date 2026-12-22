@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useDismissLayer, useFloatingPosition } from './useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition } from './useFloatingPosition'
 import './shared.css'
 
 export type ActionMenuItem =
@@ -21,8 +21,6 @@ export type ActionMenuItem =
 
 export interface ActionMenuPopoverProps {
   open: boolean
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   label: string
   header?: string
   anchorEl?: HTMLElement | null
@@ -36,8 +34,6 @@ export interface ActionMenuPopoverProps {
 
 export function ActionMenuPopover({
   open,
-  ui,
-  theme,
   label,
   header,
   anchorEl,
@@ -65,18 +61,22 @@ export function ActionMenuPopover({
     onClose,
     popoverRef,
     triggerRef,
+    anchorEl,
   })
+
+  useFloatingFocus({ open, popoverRef, anchorEl, initial: '[role="menuitem"]:not(:disabled)' })
 
   if (!open || items.length === 0) return null
 
   const content = (
-    <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
+    <div className="sp-layer">
       <div
         ref={popoverRef}
         className="sp-pop is-action-menu"
         style={posStyle}
         role="menu"
         aria-label={label}
+        onKeyDown={(e) => moveFocus(e, '[role="menuitem"]')}
       >
         {header && <div className="sp-menu-head">{header}</div>}
         <div className="sp-menu-list">

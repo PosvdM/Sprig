@@ -1,0 +1,338 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { CopyPlus, GitBranch, Menu, PanelLeft, Trash2, X } from 'lucide-react'
+import type { Message, ModelChoice, ViewProps } from '../contracts'
+import { subtreeIds } from '../engine/messageTree'
+import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
+import { ConfirmDialog, confirmOpen } from '../shared/ConfirmDialog'
+import { deleteMessageRequest, MessageGroup } from '../shared/MessageActions'
+import { providerNameFor, resolveEffectiveModel } from '../shared/modelChoice'
+import { ModelPickerPopover } from '../shared/ModelPickerPopover'
+import { VersionListPopover } from '../shared/VersionListPopover'
+import { BranchPanel, treeScroll } from './BranchPanel'
+import { Composer } from './Composer'
+import { MessageItem, type MessageActions } from './MessageItem'
+import { Icon, Sprig } from './parts'
+import { Sidebar } from './Sidebar'
+import { conversation, leafCount, redactText, topicsOf } from './tree'
+import './chat.css'
+
+function useMedia(query: string) {
+  const [on, setOn] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const fn = () => setOn(mq.matches)
+    fn()
+    mq.addEventListener('change', fn)
+    return () => mq.removeEventListener('change', fn)
+  }, [query])
+  return on
+}
+
+/**
+ * 软键盘只缩小可视区域时（iOS、Android Chrome 默认行为），把整个界面压到可视区域内，
+ * 输入框贴在键盘上方，顶栏不被推出屏幕。布局本身会随键盘缩小时（Android WebView
+ * adjustResize）差值为 0，不做处理；双指缩放时也不处理。
+ */
+function useKeyboardFit(ref: { current: HTMLElement | null }) {
+  useEffect(() => {
+    const vv = window.visualViewport
+    const el = ref.current
+    if (!vv || !el) return
+    const fit = () => {
+      const full = document.documentElement.clientHeight
+      const shrunk = Math.abs(vv.scale - 1) < 0.01 && full - vv.height > 80
+      el.style.height = shrunk ? vv.height + 'px' : ''
+      el.style.transform = shrunk ? `translateY(${vv.offsetTop}px)` : ''
+    }
+    vv.addEventListener('resize', fit)
+    vv.addEventListener('scroll', fit)
+    fit()
+    return () => {
+      vv.removeEventListener('resize', fit)
+      vv.removeEventListener('scroll', fit)
+      el.style.height = ''
+      el.style.transform = ''
+    }
+  }, [ref])
+}
+
+const flash = (el: HTMLElement) => {
+  el.classList.add('is-flash')
+  window.setTimeout(() => el.classList.remove('is-flash'), 1200)
+}
+const errorText = (e: unknown) => redactText(e instanceof Error ? e.message : String(e), 400)
+
+/** 距底部不超过这个距离时，新内容到达后自动跟随。 */
+const FOLLOW_GAP = 96
+
+type Anchored<T> = (T & { anchorEl: HTMLElement }) | null
+
+export default function ChatView({ state, engine, settings, sync, syncState }: ViewProps) {
+  const assistants = useMemo(() => state.assistants.filter(a => !a.deleted), [state.assistants])
+  const providers = useMemo(() => state.providers.filter(p => !p.deleted), [state.providers])
+  const assistant = assistants.find(a => a.id === state.assistantId)
+  const topics = useMemo(() => topicsOf(state.topics, state.assistantId), [state.topics, state.assistantId])
+  const conv = useMemo(() => conversation(state), [state])
+  const { topic, path } = conv
+  const leaves = useMemo(() => leafCount(conv), [conv])
+  const leafId = topic?.leafId ?? null
+  const model = useMemo(() => resolveEffectiveModel(assistant, topic, providers), [assistant, topic, providers])
+
+  const mobile = useMedia('(max-width: 760px)')
+  const compact = useMedia('(max-width: 1180px)')
+  const coarse = useMedia('(hover: none) and (pointer: coarse)')
+
+  const [sideOpen, setSideOpen] = useState(true)
+  const [drawer, setDrawer] = useState(false)
+  const [treeOpen, setTreeOpen] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+  const [localError, setLocalError] = useState<string | null>(null)
+  const [dismissed, setDismissed] = useState<number | undefined>()
+  const [menu, setMenu] = useState<Anchored<{ message: Message }>>(null)
+  const [retryPicker, setRetryPicker] = useState<Anchored<{ message: Message }>>(null)
+  const [versions, setVersions] = useState<Anchored<{ message: Message; siblings: Message[] }>>(null)
+  const [deleting, setDeleting] = useState<{ message: Message; ids: Set<string> } | null>(null)
+
+  const root = useRef<HTMLDivElement>(null)
+  const branchRef = useRef<HTMLButtonElement>(null)
+  useKeyboardFit(root)
+
+  // 草稿按话题保存在内存中，切换话题后各自保留。
+  const drafts = useRef(new Map<string, string>())
+  const draftKey = state.topicId || 'none:' + state.assistantId
+  const [draft, setDraftState] = useState('')
+  useEffect(() => { setDraftState(drafts.current.get(draftKey) ?? '') }, [draftKey])
+  const setDraft = useCallback((text: string) => {
+    drafts.current.set(draftKey, text)
+    setDraftState(text)
+  }, [draftKey])
+
+  useEffect(() => { setEditing(null) }, [state.topicId])
+  useEffect(() => { if (state.busy) { setPickerOpen(false); setRetryPicker(null) } }, [state.busy])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || confirmOpen()) return
+      if (mobile && drawer) setDrawer(false)
+      else if (treeOpen && compact) setTreeOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [mobile, drawer, treeOpen, compact])
+
+  /* ---------- 滚动跟随 ---------- */
+
+  const scroller = useRef<HTMLDivElement>(null)
+  const stick = useRef(true)
+  const [away, setAway] = useState(false)
+  const last = path[path.length - 1]
+  const streaming = state.generation && state.messages.find(m => m.id === state.generation?.messageId)
+
+  const measure = useCallback(() => {
+    const el = scroller.current
+    if (!el) return
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_GAP
+    setAway(!stick.current)
+  }, [])
+  const follow = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = scroller.current
+    if (!el) return
+    stick.current = true
+    setAway(false)
+    el.scrollTo({ top: el.scrollHeight, behavior })
+  }, [])
+  useLayoutEffect(() => { follow() }, [state.topicId, follow])
+  useLayoutEffect(() => { if (stick.current) follow() }, [path.length, last?.id, last?.text, streaming?.text, follow])
+  // 顶部删除消息或切到短分支时内容变短，但不触发滚动事件，需要重新计算距离。
+  useLayoutEffect(() => { if (!stick.current) measure() }, [conv, measure])
+
+  /* ---------- 操作 ---------- */
+
+  const run = useCallback((start: () => Promise<unknown>) => {
+    setLocalError(null)
+    start().catch(e => setLocalError(errorText(e)))
+  }, [])
+
+  const send = () => {
+    const text = draft.trim()
+    if (!text || state.busy || !assistant) return
+    if (!model.ready) {
+      if (model.hasAnyModels) {
+        setLocalError('请先为当前话题选择模型，草稿已保留')
+        setPickerOpen(true)
+      } else setLocalError('还没有可用模型，草稿已保留，请先前往「设置 → 模型服务」添加模型')
+      return
+    }
+    const key = draftKey
+    setDraft('')
+    setLocalError(null)
+    stick.current = true
+    engine.send(text).catch(e => {
+      setLocalError(errorText(e))
+      if (!drafts.current.get(key)) {
+        drafts.current.set(key, text)
+        setDraftState(now => now || text)
+      }
+    })
+  }
+
+  const retry = (m: Message, choice?: ModelChoice) => {
+    if (state.busy) return
+    if (m.role === 'user') stick.current = true
+    run(() => engine.retry(m.id, choice))
+  }
+
+  const locate = (id: string) => {
+    const el = document.getElementById('ch-m-' + id)
+    if (!el) return
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    flash(el)
+  }
+
+  const pick = (id: string, onPath: boolean) => {
+    if (!onPath) {
+      if (state.busy) return
+      engine.chooseBranch(id)
+    }
+    if (compact) setTreeOpen(false)
+    window.setTimeout(() => locate(id), compact ? 220 : 60)
+  }
+
+  const showInTree = (id: string) => {
+    setTreeOpen(true)
+    window.setTimeout(() => {
+      const el = treeScroll(id, true)
+      if (el) flash(el)
+    }, 260)
+  }
+
+  const choose = (id: string) => { if (!state.busy) { setLocalError(null); engine.chooseBranch(id) } }
+
+  const actions: MessageActions = {
+    copy: m => {
+      if (!navigator.clipboard?.writeText) { setLocalError('无法写入剪贴板'); return }
+      navigator.clipboard.writeText(m.text).then(() => {
+        setCopied(m.id)
+        window.setTimeout(() => setCopied(c => (c === m.id ? null : c)), 1400)
+      }, () => setLocalError('无法写入剪贴板'))
+    },
+    retry: m => retry(m),
+    switchModel: (message, anchorEl) => setRetryPicker(now => (now?.message.id === message.id ? null : { message, anchorEl })),
+    edit: setEditing,
+    save: (m, text) => {
+      setEditing(null)
+      if (m.role === 'user') stick.current = true
+      run(() => engine.edit(m.id, text))
+    },
+    more: (message, anchorEl) => setMenu(now => (now?.message.id === message.id ? null : { message, anchorEl })),
+    versions: (message, siblings, anchorEl) => setVersions(now => (now?.message.id === message.id ? null : { message, siblings, anchorEl })),
+    choose,
+    cancel: () => engine.cancel(),
+  }
+
+  const menuItems: ActionMenuItem[] = menu ? [
+    {
+      id: 'fork', label: '复制至新话题', icon: <CopyPlus size={14} />, disabled: state.busy,
+      onSelect: () => {
+        setLocalError(null)
+        const fork = engine.forkTopic(menu.message.id)
+        if (fork?.draft !== undefined) drafts.current.set(fork.topicId, fork.draft)
+      },
+    },
+    { id: 'tree', label: '在分支树中查看', icon: <GitBranch size={14} />, onSelect: () => showInTree(menu.message.id) },
+    { kind: 'separator', id: 'sep' },
+    {
+      id: 'delete', label: '删除消息', icon: <Trash2 size={14} />, danger: true, disabled: state.busy,
+      onSelect: () => setDeleting({ message: menu.message, ids: subtreeIds(engine.getSnapshot().messages, menu.message) }),
+    },
+  ] : []
+
+  const source = retryPicker?.message
+  const retryChoice = source?.providerId && source.model?.trim() ? { providerId: source.providerId, model: source.model.trim() } : null
+
+  const rawError = localError ?? (state.errorSeq !== dismissed ? state.error : undefined)
+  const sideShown = mobile ? drawer : sideOpen
+  const sideLabel = mobile ? '打开话题列表' : sideOpen ? '收起侧栏' : '展开侧栏'
+
+  return (
+    <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')}>
+      <Sidebar state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
+        open={sideShown} overlay={mobile} covered={compact && treeOpen} onClose={() => setDrawer(false)} />
+      {mobile && drawer && <div className="ch-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
+
+      <main className="ch-main" inert={(mobile && drawer) || (compact && treeOpen)}>
+        <header className="ch-bar">
+          <Icon label={sideLabel} onClick={() => (mobile ? setDrawer(true) : setSideOpen(o => !o))}>{mobile ? <Menu size={19} /> : <PanelLeft size={17} />}</Icon>
+          <h1 className="ch-title" title={topic?.title || undefined}>{topic ? topic.title || '未命名话题' : assistant ? '新话题' : 'Sprig'}</h1>
+          <button ref={branchRef} type="button" className={'ch-branch-btn' + (treeOpen ? ' is-on' : '')} onClick={() => setTreeOpen(o => !o)} aria-expanded={treeOpen}
+            aria-label={(treeOpen ? '收起分支树' : '展开分支树') + (leaves > 1 ? `，共 ${leaves} 条分支` : '')}>
+            <GitBranch size={16} aria-hidden="true" /><span className="ch-branch-label">分支</span>{leaves > 1 && <span className="ch-branch-count">{leaves}</span>}
+          </button>
+        </header>
+
+        <div className="ch-scroll" ref={scroller} onScroll={measure}>
+          <div className="ch-thread">
+            {!path.length && <Blank assistant={assistant?.name || (assistant && '未命名助手')} ready={model.ready} hasModels={model.hasAnyModels}
+              onPick={() => setPickerOpen(true)} settings={settings} />}
+            {path.map((active, i) => (
+              <MessageGroup key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id}
+                active={active} siblings={conv.siblings(active)} providers={providers} busy={state.busy} onSelectVersion={choose} onOpenBranchTree={showInTree}>
+                {(m, siblings, selected, meta) => (
+                  <MessageItem key={m.id} message={m} siblings={siblings} selected={selected} meta={meta}
+                    model={m.model || model.choice?.model || assistant?.name || '助手'} provider={providerNameFor(providers, m.providerId)}
+                    busy={state.busy} editing={editing === m.id} copied={copied === m.id} menuOpen={menu?.message.id === m.id}
+                    startedAt={state.generation?.messageId === m.id ? state.generation.startedAt : undefined}
+                    unanswered={m.role === 'user' && selected && i === path.length - 1 && leafId === m.id && !conv.children(m.id).length}
+                    on={actions} />
+                )}
+              </MessageGroup>
+            ))}
+          </div>
+        </div>
+
+        {rawError && (
+          <div className="ch-error" role="alert">
+            <span>{redactText(rawError, 400)}</span>
+            <Icon label="关闭提示" onClick={() => { setLocalError(null); setDismissed(state.errorSeq) }}><X size={15} /></Icon>
+          </div>
+        )}
+        <Composer engine={engine} assistant={assistant} topic={topic} providers={providers} model={model} busy={state.busy} draft={draft} onDraft={setDraft} onSend={send}
+          pickerOpen={pickerOpen} onPicker={setPickerOpen} onChanged={() => setLocalError(null)} away={away && path.length > 0} onBottom={() => follow('smooth')} touch={mobile || coarse} settings={settings} />
+      </main>
+
+      {treeOpen && compact && <div className="ch-scrim is-tree" onClick={() => setTreeOpen(false)} aria-hidden="true" />}
+      <BranchPanel conv={conv} leaves={leaves} open={treeOpen} overlay={compact} anchorEl={branchRef.current} busy={state.busy} onPick={pick} onLocate={locate} onClose={() => setTreeOpen(false)} />
+
+      <ModelPickerPopover open={Boolean(retryPicker)} mode="retry" anchorEl={retryPicker?.anchorEl ?? null} providers={providers}
+        currentChoice={model.choice} defaultChoice={model.defaultChoice} messageChoice={retryChoice} disabled={state.busy}
+        align={source?.role === 'user' ? 'end' : 'start'} preferredPlacement="top"
+        onSelect={choice => { if (source) retry(source, choice) }} onOpenSettings={settings} onClose={() => setRetryPicker(null)} />
+      <VersionListPopover open={Boolean(versions)} anchorEl={versions?.anchorEl ?? null} siblings={versions?.siblings ?? []} activeId={versions?.message.id ?? ''}
+        providers={providers} busy={state.busy} align={versions?.message.role === 'user' ? 'end' : 'start'}
+        onSelectVersion={choose} onOpenBranchTree={() => { if (versions) showInTree(versions.message.id) }} onClose={() => setVersions(null)} />
+      <ActionMenuPopover open={Boolean(menu)} label="消息更多操作" anchorEl={menu?.anchorEl} align={menu?.message.role === 'user' ? 'end' : 'start'}
+        preferredPlacement="top" items={menuItems} onClose={() => setMenu(null)} />
+      {deleting && (
+        <ConfirmDialog {...deleteMessageRequest(deleting.message, deleting.ids)} disabled={state.busy}
+          onConfirm={() => { setLocalError(null); engine.deleteMessage(deleting.message.id, deleting.ids) }} onClose={() => setDeleting(null)} />
+      )}
+    </div>
+  )
+}
+
+function Blank({ assistant, ready, hasModels, onPick, settings }: Pick<ViewProps, 'settings'> & { assistant?: string; ready: boolean; hasModels: boolean; onPick: () => void }) {
+  const text = !assistant ? '先添加模型服务和助手。'
+    : ready ? '写下第一句话开始。'
+      : hasModels ? '当前话题还没有选择模型。' : '先添加模型服务和模型，也可以先在下方输入草稿。'
+  return (
+    <div className="ch-blank">
+      <Sprig size={56} />
+      <h2>{assistant ?? 'Sprig'}</h2>
+      <p>{text}</p>
+      {!ready && (assistant && hasModels
+        ? <button type="button" className="sp-btn is-primary" onClick={onPick}>选择模型</button>
+        : <button type="button" className="sp-btn is-primary" onClick={() => settings('models')}>添加模型服务</button>)}
+    </div>
+  )
+}

@@ -1,0 +1,56 @@
+/* 全应用共用的颜色和字体变量。粉色表示可操作和已选中，绿色表示当前对话路径和同步正常。 */
+:root {
+  --c-side: #f6f1f1;
+  --c-paper: #fffdfd;
+  --c-raised: #ffffff;
+  --c-sunken: #f7f2f3;
+  --c-hover: rgba(70, 36, 48, .06);
+  --c-ink: #2c2326;
+  --c-ink-2: #5c4f53;
+  --c-muted: #7a6b70;
+  --c-line: #ece3e5;
+  --c-line-2: #dccfd2;
+  --c-accent: #b23f66;
+  --c-accent-ink: #9a3056;
+  --c-accent-soft: #fbe8ee;
+  --c-on-accent: #ffffff;
+  --c-ring: rgba(178, 63, 102, .34);
+  --c-leaf: #5f8c48;
+  --c-leaf-ink: #456d31;
+  --c-leaf-soft: #ebf2e4;
+  --c-user: #f8ecef;
+  --c-danger: #b0371c;
+  --c-danger-soft: rgba(176, 55, 28, .1);
+  --c-shadow: 0 14px 38px rgba(66, 34, 45, .15), 0 2px 6px rgba(66, 34, 45, .07);
+  --c-scrim: rgba(40, 24, 30, .34);
+  --c-font: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  --c-mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --c-side: #191517;
+  --c-paper: #201b1e;
+  --c-raised: #2a2427;
+  --c-sunken: #181416;
+  --c-hover: rgba(244, 226, 232, .07);
+  --c-ink: #eee6e8;
+  --c-ink-2: #c6babe;
+  --c-muted: #a09297;
+  --c-line: #352d31;
+  --c-line-2: #4a3f44;
+  --c-accent: #ef8fb0;
+  --c-accent-ink: #f5abc3;
+  --c-accent-soft: #422833;
+  --c-on-accent: #2b1019;
+  --c-ring: rgba(239, 143, 176, .4);
+  --c-leaf: #93bf7c;
+  --c-leaf-ink: #abd096;
+  --c-leaf-soft: #2b3725;
+  --c-user: #33282d;
+  --c-danger: #f0957b;
+  --c-danger-soft: rgba(240, 149, 123, .14);
+  --c-shadow: 0 16px 42px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3);
+  --c-scrim: rgba(0, 0, 0, .56);
+  color-scheme: dark;
+}
+html, body { background: var(--c-paper); }

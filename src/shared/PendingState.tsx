@@ -53,8 +53,6 @@ const ElapsedSeconds = memo(function ElapsedSeconds({ startedAt }: { startedAt: 
 })
 
 export interface PendingStateProps {
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   /** Engine-recorded `Snapshot.generation.startedAt` when matched by message ID. */
   startedAt?: number
   /** Optional cancel handler for stopping directly from the waiting indicator. */
@@ -63,8 +61,6 @@ export interface PendingStateProps {
 }
 
 export const PendingState = memo(function PendingState({
-  ui,
-  theme,
   startedAt,
   onCancel,
   className,
@@ -74,8 +70,6 @@ export const PendingState = memo(function PendingState({
   return (
     <div
       className={`sp-pending${className ? ` ${className}` : ''}`}
-      data-sp-ui={ui}
-      data-sp-theme={theme}
     >
       <span className="sp-pending-dots" aria-hidden="true">
         <i />

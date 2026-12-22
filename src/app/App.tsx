@@ -1,10 +1,10 @@
-import { Component, Suspense, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Engine, Platform, Tab } from '../contracts'
+import ChatView from '../chat'
 import { createEngine } from '../engine'
 import { prefsStore, resolveTheme, subscribeDark, systemDark } from './prefs'
 import { Settings } from './Settings'
 import { SyncController } from './sync'
-import { loadView } from './views'
 
 type Boot = { engine: Engine; platform: Platform; sync: SyncController; demo: boolean }
 
@@ -56,10 +56,9 @@ function Shell({ boot }: { boot: Boot }) {
   useEffect(() => {
     const root = document.documentElement
     root.dataset.theme = theme
-    root.dataset.ui = prefs.ui
     root.style.colorScheme = theme
     root.style.setProperty('--sp-chat-width', `${prefs.chatWidth}%`)
-  }, [theme, prefs.ui, prefs.chatWidth])
+  }, [theme, prefs.chatWidth])
 
   const settings = useCallback((tab: Tab = 'models', editAssistantId?: string) => {
     setPanel({ tab, editAssistantId })
@@ -69,21 +68,18 @@ function Shell({ boot }: { boot: Boot }) {
     else void sync.sync(true)
   }, [sync, settings])
 
-  const View = loadView(prefs.ui)
   // import.meta.env.DEV keeps the demo bar out of production builds.
   const demo = import.meta.env.DEV && boot.demo
   const view = (
-    <ViewBoundary key={prefs.ui}>
-      <Suspense fallback={<Notice title="正在载入界面…" />}>
-        <View state={state} engine={engine} theme={theme} settings={settings} sync={runSync} syncState={status.state} />
-      </Suspense>
+    <ViewBoundary>
+      <ChatView state={state} engine={engine} settings={settings} sync={runSync} syncState={status.state} />
     </ViewBoundary>
   )
   return (
     <>
       {demo ? (
         <>
-          {/* The view sits below the bar, so the bar never covers a control of either view. */}
+          {/* The view sits below the bar, so the bar never covers a control. */}
           <div className="sp-demo-badge" role="note">演示数据 · 只保存在内存中，刷新后还原</div>
           <div className="sp-demo-frame">{view}</div>
         </>
@@ -101,8 +97,8 @@ class ViewBoundary extends Component<{ children: ReactNode }, { error: string }>
   render() {
     if (!this.state.error) return this.props.children
     return (
-      <Notice title="界面载入失败" detail={this.state.error}>
-        <button className="sp-btn" onClick={() => prefsStore.set({ ui: prefsStore.get().ui === 'opus' ? 'neon' : 'opus' })}>换用另一种界面</button>
+      <Notice title="界面出错了" detail={this.state.error}>
+        <button className="sp-btn" onClick={() => location.reload()}>重新载入</button>
       </Notice>
     )
   }

@@ -172,6 +172,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   let activeTopicId = ''
   let finalizing = ''
   let error: string | undefined
+  let errorSeq = 0
+  const setError = (text: string) => {
+    error = text
+    errorSeq++
+  }
   let controller: AbortController | null = null
   // Counts successful API Key writes and removals on this device; never stored or synced.
   let keyRevision = 0
@@ -206,7 +211,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   const emit = () => {
     // A finished reply is shown as done only after its final state is stored.
     const messages = finalizing ? lib.messages.map((m) => (m.id === finalizing ? { ...m, status: 'pending' as const } : m)) : lib.messages
-    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, ...(generation ? { generation } : {}), ...(error ? { error } : {}) }
+    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, ...(generation ? { generation } : {}), ...(error ? { error, errorSeq } : {}) }
     for (const fn of [...listeners]) fn()
   }
 
@@ -230,13 +235,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         }
       },
       () => {
-        error = '保存失败'
+        setError('保存失败')
         emit()
       },
     )
   }
   const fail = (text: string) => {
-    error = text
+    setError(text)
     emit()
   }
 
@@ -858,7 +863,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     finalizing = ''
     if (!stored) {
       if (ok) patchMessage(reply.id, { status: 'error', error: '回复保存失败，请重试' })
-      error = '保存失败'
+      setError('保存失败')
     }
     busy = false
     generation = undefined

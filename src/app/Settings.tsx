@@ -1,10 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
+import { Bot, Cloud, Palette, Plug, ScrollText, X, type LucideIcon } from 'lucide-react'
 import { defaultPreset } from '../engine'
 import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reasoning'
 import { follow, isDirty, refreshProviderDraft } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
-import { chatWidth, prefsStore, uiNames, type Prefs, type Ui } from './prefs'
+import { confirmOpen, useConfirm } from '../shared/ConfirmDialog'
+import { chatWidth, prefsStore, type Prefs } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
 import { checkSyncAddress, syncAddressInput, syncDirectory, syncInputFromSaved, syncTarget, syncUrlFromInput, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
 
@@ -34,12 +36,12 @@ type Props = {
   demo: boolean
 }
 
-const tabs: { id: Tab; label: string }[] = [
-  { id: 'models', label: '模型服务' },
-  { id: 'assistants', label: '助手' },
-  { id: 'presets', label: '涩涩预设' },
-  { id: 'sync', label: '同步' },
-  { id: 'appearance', label: '外观' },
+const tabs: { id: Tab; label: string; note: string; icon: LucideIcon }[] = [
+  { id: 'models', label: '模型服务', note: '接口地址、API Key 和可用模型', icon: Plug },
+  { id: 'assistants', label: '助手', note: '人设、默认模型和对话模式', icon: Bot },
+  { id: 'presets', label: '涩涩预设', note: '涩涩模式发给模型的提示词和工具说明', icon: ScrollText },
+  { id: 'sync', label: '同步', note: '通过自己的 WebDAV 在设备之间同步', icon: Cloud },
+  { id: 'appearance', label: '外观', note: '只影响这台设备', icon: Palette },
 ]
 
 const modeNames: Record<Mode, string> = { chat: '普通对话', gemini: '涩涩模式' }
@@ -50,23 +52,31 @@ function message(error: unknown) {
 
 export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // 在捕获阶段处理，避免设置窗口下面的抽屉和分支面板被同一次 Esc 关闭。
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || confirmOpen()) return
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
 
+  const current = tabs.find(t => t.id === tab) ?? tabs[0]
   return (
     <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置">
-        <header className="sp-head">
-          <h2>设置</h2>
-          <button className="sp-icon" onClick={onClose} aria-label="关闭设置">×</button>
-        </header>
-        <nav className="sp-tabs" role="tablist">
-          {tabs.map(t => (
-            <button key={t.id} role="tab" aria-selected={t.id === tab} className={t.id === tab ? 'is-on' : ''} onClick={() => onTab(t.id)}>{t.label}</button>
+        <nav className="sp-tabs" role="tablist" aria-label="设置分类">
+          {tabs.map(({ id, label, icon: TabIcon }) => (
+            <button key={id} role="tab" aria-selected={id === tab} className={id === tab ? 'is-on' : ''} onClick={() => onTab(id)}><TabIcon size={16} aria-hidden="true" />{label}</button>
           ))}
         </nav>
+        <header className="sp-head">
+          <h2>{current.label}</h2>
+          <p>{current.note}</p>
+          <button className="sp-icon" onClick={onClose} aria-label="关闭设置"><X size={18} /></button>
+        </header>
         <main className="sp-body">
           {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
           {tab === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
@@ -116,6 +126,12 @@ function Feedback({ note }: { note: { kind: 'ok' | 'error'; text: string } | nul
 }
 
 type Note = { kind: 'ok' | 'error'; text: string } | null
+
+/** 确认框打开期间，后台同步可能改动或删除这一行。只有与用户确认时看到的版本相同才删除。 */
+const CHANGED_NOTE: Note = { kind: 'error', text: '内容刚被同步更新，没有删除。请核对后重试。' }
+function sameVersion(rows: Row[], source: Row | null): boolean {
+  return Boolean(source && rows.some(row => row.id === source.id && !row.deleted && row.updated === source.updated))
+}
 
 /**
  * Keeps a local draft of the selected row; `fresh` holds a row that is not saved yet.
@@ -190,6 +206,7 @@ async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
 function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine; syncAt?: number }) {
   const providers = useMemo(() => live(state.providers), [state.providers])
   const d = useDraft<Provider>(providers, undefined, refreshProviderDraft)
+  const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const [keyDraft, setKeyDraft] = useState<ProviderKeyDraft | null>(null)
   const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [modelInput, setModelInput] = useState('')
@@ -336,7 +353,7 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   }
 
   async function clearKey() {
-    if (!draft || !confirm('清除这台设备保存的 API Key？云端加密保存的 Key 不会删除；填写了同步密码时，下次同步会从云端取回。')) return
+    if (!draft || !await ask({ title: '清除本机的 API Key？', body: '云端加密保存的 Key 不会删除。填写了同步密码时，下次同步会从云端取回。', action: '清除' })) return
     setBusy(true)
     try {
       await engine.setKey(draft.id, '')
@@ -382,14 +399,15 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
 
-  function remove() {
+  async function remove() {
     if (!draft || d.isNew) { d.select(providers[0]?.id ?? ''); return }
-    const extra = users.length ? `，${users.length} 个助手正在使用它` : ''
-    if (!confirm(`删除服务商「${draft.name}」${extra}？`)) return
+    if (!await ask({ title: `删除服务商「${draft.name}」？`, body: users.length ? `${users.length} 个助手正在使用它，删除后需要重新选择。` : '它的地址和模型列表会一并删除。', action: '删除' })) return
+    if (!sameVersion(engine.getSnapshot().providers, d.source)) return d.setNote(CHANGED_NOTE)
     engine.saveProvider({ ...draft, ...d.source, deleted: true })
   }
 
   return (
+    <>
     <Layout items={providers} selected={d.selected} onSelect={d.select} addLabel="添加服务商" empty="还没有模型服务商。添加一个 OpenAI 兼容的服务，填写地址和 API Key。"
       onAdd={() => d.create({ id: uid(), updated: 0, name: '新服务商', baseUrl: 'https://', models: [] })}>
       {draft && (
@@ -426,6 +444,8 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
         </div>
       )}
     </Layout>
+    {confirmDialog}
+    </>
   )
 }
 
@@ -443,6 +463,7 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
   const presets = useMemo(() => live(state.presets), [state.presets])
   const d = useDraft<Assistant>(assistants, initialId)
   const listId = useId()
+  const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const draft = d.draft
   const provider = providers.find(p => p.id === draft?.providerId)
   const model = draft?.model.trim()
@@ -473,14 +494,19 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) }
   }
 
-  function remove() {
+  async function remove() {
     if (!draft || d.isNew) { d.select(assistants[0]?.id ?? ''); return }
-    if (assistants.length <= 1) return d.setNote({ kind: 'error', text: '至少保留一个助手' })
-    if (!confirm(`删除助手「${draft.name}」？它的话题也将无法从列表打开。`)) return
+    const isLast = () => live(engine.getSnapshot().assistants).length <= 1
+    const lastNote: Note = { kind: 'error', text: '至少保留一个助手' }
+    if (isLast()) return d.setNote(lastNote)
+    if (!await ask({ title: `删除助手「${draft.name}」？`, body: '它的话题也将无法从列表打开。', action: '删除' })) return
+    if (isLast()) return d.setNote(lastNote)
+    if (!sameVersion(engine.getSnapshot().assistants, d.source)) return d.setNote(CHANGED_NOTE)
     engine.saveAssistant({ ...draft, ...d.source, deleted: true })
   }
 
   return (
+    <>
     <Layout items={assistants} selected={d.selected} onSelect={d.select} addLabel="添加助手" empty="还没有助手。" onAdd={() => d.create(blank())}
       badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">涩涩</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
       {draft && (
@@ -501,8 +527,8 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
                 {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </Field>
-            <Field label="默认模型" hint="话题未单独切换模型时使用；留空可在聊天顶部直接选。可从列表选择或直接输入。">
-              <input value={draft.model} list={listId} spellCheck={false} placeholder="留空则在聊天顶部按话题选择" onChange={e => update({ model: e.target.value, reasoningEffort: undefined })} />
+            <Field label="默认模型" hint="话题未单独切换模型时使用；留空可在输入框下方直接选。可从列表选择或直接输入。">
+              <input value={draft.model} list={listId} spellCheck={false} placeholder="留空则在聊天时选择" onChange={e => update({ model: e.target.value, reasoningEffort: undefined })} />
               <datalist id={listId}>{provider?.models.map(m => <option key={m} value={m} />)}</datalist>
             </Field>
           </div>
@@ -550,31 +576,39 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
         </div>
       )}
     </Layout>
+    {confirmDialog}
+    </>
   )
 }
 
 /* ---------- 涩涩预设 ---------- */
 
 type PresetText = Exclude<keyof Preset, keyof Row | 'name'>
-const presetFields: { key: PresetText; label: string; hint: string; rows: number }[] = [
+const presetFields: { key: PresetText; label: string; hint: string; rows: number; advanced?: boolean }[] = [
   { key: 'documentPrefix', label: '文档前置提示词', hint: '可选。使用此预设的助手共用这段文字。模型读取文档时会依次看到前置提示词、助手人设和本轮消息。', rows: 5 },
   { key: 'system', label: '系统提示词', hint: '在文档外发送，说明模型应如何调用工具和确认写入。', rows: 6 },
   { key: 'instruction', label: '指令', hint: '每轮附加给模型的工作指令。', rows: 5 },
   { key: 'template', label: '消息模板', hint: '用 {{input}} 代表本轮消息。模板只作用于文档最后的本轮消息。', rows: 5 },
-  { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3 },
-  { key: 'writeDescription', label: '写入工具说明', hint: '告诉模型写入正文的工具做什么、何时调用。', rows: 3 },
-  { key: 'textDescription', label: '正文参数说明', hint: '写入工具中正文参数的说明。', rows: 3 },
-  { key: 'expected', label: '期望输出', hint: '描述模型应当返回的结果。', rows: 3 },
+  { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3, advanced: true },
+  { key: 'writeDescription', label: '写入工具说明', hint: '告诉模型写入正文的工具做什么、何时调用。', rows: 3, advanced: true },
+  { key: 'textDescription', label: '正文参数说明', hint: '写入工具中正文参数的说明。', rows: 3, advanced: true },
+  { key: 'expected', label: '期望输出', hint: '描述模型应当返回的结果。', rows: 3, advanced: true },
 ]
 
 function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
   const presets = useMemo(() => live(state.presets), [state.presets])
   const d = useDraft<Preset>(presets)
+  const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const draft = d.draft
   const dirty = d.dirty
   const users = draft ? live(state.assistants).filter(a => a.mode === 'gemini' && a.presetId === draft.id) : []
 
   function update(patch: Partial<Preset>) { if (draft) d.setDraft({ ...draft, ...patch }) }
+  const field = (f: typeof presetFields[number]) => draft && (
+    <Field key={f.key} label={f.label} hint={f.hint}>
+      <textarea rows={f.rows} spellCheck={false} value={draft[f.key] ?? ''} onChange={e => update({ [f.key]: e.target.value } as Partial<Preset>)} />
+    </Field>
+  )
   function fresh(name: string): Preset { return { ...defaultPreset(), id: uid(), updated: 0, name, deleted: undefined } }
 
   function save() {
@@ -586,35 +620,37 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) }
   }
 
-  function restore() {
-    if (!draft || !confirm('把这个预设的所有字段恢复为默认内容？名称保持不变，保存后生效。')) return
+  async function restore() {
+    if (!draft || !await ask({ title: '恢复默认内容？', body: '这个预设的所有字段都会换成默认内容，名称保持不变，保存后生效。', action: '恢复', danger: false })) return
     const base = defaultPreset()
     const patch: Partial<Preset> = {}
     for (const { key } of presetFields) {
       if (key === 'documentPrefix') patch.documentPrefix = base.documentPrefix
       else patch[key] = base[key]
     }
-    update(patch)
+    // 等待确认时草稿可能已随同步更新，补到最新的草稿上。
+    d.setDraft(now => (now?.id === draft.id ? { ...now, ...patch } : now))
     d.setNote({ kind: 'ok', text: '已填入默认内容，保存后生效' })
   }
 
-  function remove() {
+  async function remove() {
     if (!draft || d.isNew) { d.select(presets[0]?.id ?? ''); return }
-    const extra = users.length ? `，${users.length} 个使用涩涩模式的助手正在使用它` : ''
-    if (!confirm(`删除预设「${draft.name}」${extra}？`)) return
+    if (!await ask({ title: `删除预设「${draft.name}」？`, body: users.length ? `${users.length} 个使用涩涩模式的助手正在使用它，删除后需要重新选择。` : '删除后无法恢复。', action: '删除' })) return
+    if (!sameVersion(engine.getSnapshot().presets, d.source)) return d.setNote(CHANGED_NOTE)
     engine.savePreset({ ...draft, ...d.source, deleted: true })
   }
 
   return (
+    <>
     <Layout items={presets} selected={d.selected} onSelect={d.select} addLabel="添加预设" empty="还没有涩涩预设。添加后可为使用涩涩模式的助手选用。" onAdd={() => d.create(fresh('新预设'))}>
       {draft && (
         <div className="sp-form">
           <Field label="名称" hint={users.length ? `${users.length} 个助手正在使用` : undefined}><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
-          {presetFields.map(f => (
-            <Field key={f.key} label={f.label} hint={<>{f.hint} <code>{f.key}</code></>}>
-              <textarea rows={f.rows} spellCheck={false} value={draft[f.key] ?? ''} onChange={e => update({ [f.key]: e.target.value } as Partial<Preset>)} />
-            </Field>
-          ))}
+          {presetFields.filter(f => !f.advanced).map(field)}
+          <details className="sp-more">
+            <summary>工具说明和期望输出</summary>
+            {presetFields.filter(f => f.advanced).map(field)}
+          </details>
           <Feedback note={d.note} />
           <footer className="sp-actions">
             <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
@@ -625,6 +661,8 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
         </div>
       )}
     </Layout>
+    {confirmDialog}
+    </>
   )
 }
 
@@ -872,7 +910,7 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
         <span><strong>自动同步</strong><br /><small>启动、回到前台、回复生成完毕，以及修改设置、话题、消息、分支或 API Key 后自动同步。同步失败后暂停 1 分钟。</small></span>
       </label>
       <div className="sp-info">
-        <p>同步内容：模型服务商、助手、涩涩预设、话题和消息。界面风格、主题和同步设置只保存在本机。</p>
+        <p>同步内容：模型服务商、助手、涩涩预设、话题和消息。主题、聊天宽度和同步设置只保存在本机。</p>
         <p>API Key 不随普通数据同步。未设置同步密码时同步会跳过 API Key，需要在每台设备的「模型服务」中手动填写；服务商地址被修改后，也需要重新填写 Key。</p>
       </div>
       <Feedback note={note} />
@@ -891,18 +929,14 @@ const themeNames: Record<Theme, string> = { light: '浅色', dark: '深色', sys
 function Appearance({ prefs }: { prefs: Prefs }) {
   return (
     <div className="sp-form is-wide">
-      <Field label="界面风格" hint="只影响这台设备">
-        <div className="sp-cards">
-          {(Object.keys(uiNames) as Ui[]).map(ui => (
-            <button key={ui} className={`sp-card is-${ui}${prefs.ui === ui ? ' is-on' : ''}`} aria-pressed={prefs.ui === ui} onClick={() => prefsStore.set({ ui })}>
-              <span className="sp-swatch" />
-              <strong>{uiNames[ui].name}</strong>
-              <small>{uiNames[ui].note}</small>
-            </button>
+      <Field label="主题">
+        <div className="sp-seg" role="radiogroup">
+          {(Object.keys(themeNames) as Theme[]).map(t => (
+            <button key={t} role="radio" aria-checked={prefs.theme === t} className={prefs.theme === t ? 'is-on' : ''} onClick={() => prefsStore.set({ theme: t })}>{themeNames[t]}</button>
           ))}
         </div>
       </Field>
-      <Field label="横屏聊天宽度" hint="按聊天区可用宽度计算，消息和输入框一起调整。只影响这台设备。">
+      <Field label="横屏聊天宽度" hint="按聊天区可用宽度计算，消息和输入框一起调整。">
         <div className="sp-row sp-width-control">
           <input type="range" aria-label="横屏聊天宽度" aria-valuetext={prefs.chatWidth + '%'}
             min={chatWidth.min} max={chatWidth.max} value={prefs.chatWidth}
@@ -910,13 +944,6 @@ function Appearance({ prefs }: { prefs: Prefs }) {
           <output>{prefs.chatWidth}%</output>
           <button type="button" className="sp-btn" disabled={prefs.chatWidth === chatWidth.initial}
             onClick={() => prefsStore.set({ chatWidth: chatWidth.initial })}>重置</button>
-        </div>
-      </Field>
-      <Field label="主题">
-        <div className="sp-seg" role="radiogroup">
-          {(Object.keys(themeNames) as Theme[]).map(t => (
-            <button key={t} role="radio" aria-checked={prefs.theme === t} className={prefs.theme === t ? 'is-on' : ''} onClick={() => prefsStore.set({ theme: t })}>{themeNames[t]}</button>
-          ))}
         </div>
       </Field>
     </div>

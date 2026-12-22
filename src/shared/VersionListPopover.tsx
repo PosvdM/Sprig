@@ -5,13 +5,11 @@ import type { Message, Provider } from '../contracts'
 import { effortLabels } from '../reasoning'
 import { providerNameFor } from './modelChoice'
 import { replyError } from './MessageActions'
-import { useDismissLayer, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
 export interface VersionListPopoverProps {
   open: boolean
-  ui: 'opus' | 'neon'
-  theme: 'light' | 'dark'
   anchorEl: HTMLElement | null
   triggerRef?: React.RefObject<HTMLElement | null>
   siblings: Message[]
@@ -39,8 +37,6 @@ function summarizePreview(message: Message): string {
 
 export function VersionListPopover({
   open,
-  ui,
-  theme,
   anchorEl,
   triggerRef,
   siblings,
@@ -70,12 +66,15 @@ export function VersionListPopover({
     onClose,
     popoverRef,
     triggerRef,
+    anchorEl,
   })
+
+  useFloatingFocus({ open, popoverRef, anchorEl, initial: '[aria-selected="true"]' })
 
   if (!open || siblings.length === 0) return null
 
   const content = (
-    <div className="sp-layer" data-sp-ui={ui} data-sp-theme={theme}>
+    <div className="sp-layer">
       {asSheet && <div className="sp-sheet-scrim" onClick={onClose} aria-hidden="true" />}
       <div
         ref={popoverRef}
@@ -97,7 +96,7 @@ export function VersionListPopover({
           </button>
         </div>
 
-        <div className="sp-pop-body" role="listbox" aria-label="同级版本">
+        <div className="sp-pop-body" role="listbox" aria-label="同级版本" onKeyDown={(e) => moveFocus(e, '[role="option"]')}>
           <div className="sp-ver-list">
             {siblings.map((sib, index) => {
               const active = sib.id === activeId
