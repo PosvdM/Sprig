@@ -101,7 +101,8 @@ export function Sidebar({ asideRef, state, engine, assistants, assistant, topics
                   onFocus={e => e.target.select()}
                   onKeyDown={e => {
                     if (e.key === 'Escape') { e.stopPropagation(); refocus.current = t.id; setRenaming(null) }
-                    if (e.key === 'Enter' && !isImeEnter(e)) { refocus.current = t.id; finishRename(t, e.currentTarget.value) }
+                    // 焦点随后移到话题按钮，不拦下的话，同一次回车会点中它，切换到这个话题。
+                    if (e.key === 'Enter' && !isImeEnter(e)) { e.preventDefault(); refocus.current = t.id; finishRename(t, e.currentTarget.value) }
                   }}
                   onBlur={e => finishRename(t, e.target.value)} />
               ) : (

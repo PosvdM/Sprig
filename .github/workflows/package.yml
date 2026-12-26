@@ -93,7 +93,7 @@ jobs:
       - name: Install app icons
         run: node scripts/native-icon.mjs --install android
 
-      # 旧版 WebView 上，模板的 MainActivity 不避开系统栏和软键盘，换成 src-tauri/android/ 中的版本。
+      # 模板的 MainActivity 在旧版 WebView 上不避开系统栏和软键盘，系统重建后也收不到返回键，换成 src-tauri/android/ 中的版本。
       - name: Install main activity
         run: node scripts/android-activity.mjs
 

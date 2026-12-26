@@ -35,7 +35,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 - 普通数据和桌面端一样存在应用数据目录的 `sprig.db`，`rusqlite` 的 `bundled` 特性随应用编译 SQLite。
 - 原生 HTTP（`tauri-plugin-http`）和 `capabilities/default.json` 的地址范围在各平台相同。
 - 安卓的系统返回键由 Tauri 的 `back-button` 事件通知页面，监听它的权限在 `capabilities/android.json` 中，只对安卓生效。应用监听期间系统不处理返回键，所以只在有浮层、设置或侧栏打开时监听。没有用 WebView 的后退历史代替：`canGoBack()` 会跳过未经点按就添加的条目，右滑拉出侧栏时没有点按。
-- 没有层打开时按返回，应用退到后台，进程不结束。Android 12 起，从桌面打开的应用由系统这样处理。其他情况下系统会结束 Activity，由 `src-tauri/android/MainActivity.kt` 拦下来：Activity 结束后 Tauri 会退出进程，正在生成的回复随之中断，退出途中重新打开还会闪退。
+- 没有层打开时按返回，应用退到后台，进程不结束。Android 12 起，从桌面打开的应用由系统这样处理，其他情况下系统会结束 Activity。Activity 结束后 Tauri 会退出进程，正在生成的回复随之中断，退出途中重新打开应用还会崩溃，因此 `src-tauri/android/MainActivity.kt` 让这些情况同样退到后台。
 - 换壁纸配色、字号或导航方式后，系统会重建 Activity，网页也重新加载。Tauri 处理返回键的插件只登记在启动时的 Activity 上，`MainActivity.kt` 给重建后的 Activity 再装一次。
 - 安卓上内容铺满全屏，状态栏、导航栏和软键盘都会盖在网页上。139 起的 WebView 用 `safe-area-inset` 和可视区域[告诉网页](https://developer.android.com/develop/ui/views/layout/webapps/understand-window-insets)要避开多少。更早的不处理键盘，136 以前的还只报告刘海，不报告状态栏和导航栏。在 139 以前的 WebView 上，`src-tauri/android/MainActivity.kt` 因此把网页缩到系统栏和键盘以内。
 - `tauri android init` 生成的工程用模板里的 `MainActivity.kt`，init 后要运行 `node scripts/android-activity.mjs` 替换。生成的文件与脚本记下的模板不同时，脚本报错，不替换。
@@ -46,21 +46,25 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 ## 已验证的范围
 
-本仓库的开发机是 Windows，没有安装 Android SDK、NDK，也没有 macOS 和 Xcode，本机只做了单元测试和 Rust 类型检查。用发布密钥签名的 ARM64 APK 和未签名的 IPA 已用 GitHub Actions 出过包并在下载后核对，结果见 [`packaging.md` 的“验证状态”](packaging.md#验证状态)，但没有在设备上安装或运行过。
+本仓库的开发机是 Windows，没有安装 Android SDK、NDK，也没有 macOS 和 Xcode，本机只做了单元测试和 Rust 类型检查。安卓上的行为在 GitHub Actions 的模拟器里检查过，用到的工作流和脚本不在仓库中。用发布密钥签名的 ARM64 APK 和未签名的 IPA 已用 GitHub Actions 出过包并在下载后核对，结果见 [`packaging.md` 的“验证状态”](packaging.md#验证状态)，没有在真机上逐项验证。
 
 | 检查 | 结果 |
 | --- | --- |
 | Windows 上的 `cargo test --manifest-path src-tauri/Cargo.toml`，包括 `sealed_files` 用假 Keystore 的读写测试 | 通过 |
 | `secret.rs` 和 `secret/sealed_files.rs` 单独编译，`#![deny(warnings)]`，目标 `aarch64-linux-android`、`aarch64-apple-ios`、`x86_64-pc-windows-msvc` | 通过 |
 | 整个 `src-tauri` 对 `aarch64-linux-android`、`aarch64-apple-ios` 执行 `cargo check --lib`，C 依赖用 zig 临时代替 | 通过，无警告 |
+| x86_64 调试包在模拟器上运行，API 34、35、36、36.1、37.0 和 37.2，系统自带的 WebView 为 113 到 149：返回键逐层关闭，退到后台后重新打开，系统重建 Activity 后的返回键，右滑拉出话题列表，底部面板往下拖关闭，软键盘弹出时输入框、底部面板和设置窗口的位置，横屏和三键导航，秘密的写入、重启后读取和删除 | 通过 |
+| 同上，手势导航下没有层打开时从屏幕左侧起手右滑 | 从 2dp、20dp 处起手是系统返回，从 40dp 及更靠右处起手拉出话题列表 |
+| x86_64 发布包（经 R8 压缩，用临时密钥签名）在模拟器上运行，API 34 和 37.2：启动，返回键，系统重建 Activity，软键盘，填写 API Key 后重启仍在 | 通过 |
 
 没有 NDK 和 Xcode 时，整包检查用 zig 代替 C 编译器：把 `CC_<目标>`、`CXX_<目标>`、`AR_<目标>` 指向包装脚本，脚本去掉 `--target` 参数后调用 `zig cc`、`zig c++` 和 `zig ar`，Android 用 `-target aarch64-linux-musl`，iOS 用 `-target aarch64-macos`。iOS 还要设置 `CRATE_CC_NO_DEFAULTS=1`，并把 `SDKROOT` 指向任意空目录，否则 `cc` 会调用 `xcrun` 查找 iOS SDK。zig 只是临时代替 NDK 和 Xcode 的 C 编译器，编译出的 C 目标文件不能链接或出包。这项检查只确认 Rust 代码能针对两个平台通过类型检查，不能代替出包和真机验证。`tauri::generate_context!` 要求 `dist/` 存在，检查前先执行 `npm run build`。
 
 以下事项仍需在真机上确认：
 
-- Android：JNI 调用的类名和方法签名、Keystore 密钥生成、加解密和 `noBackupFilesDir` 读写。可在真机上填写 API Key、退出应用后重新打开，确认 Key 仍在；再清除应用数据，确认 Key 消失且应用不报错。
+- Android：硬件 Keystore 的密钥生成和加解密，模拟器的 Keystore 由软件实现。可在真机上填写 API Key、退出应用后重新打开，确认 Key 仍在；再清除应用数据，确认 Key 消失且应用不报错。
 - iOS：钥匙串读写，以及重新签名后读不到旧条目时的表现。
-- 触屏：右滑拉出话题列表时是否跟手，从屏幕左缘起手时与系统返回手势的配合，以及 iOS 上慢速右滑时正文会不会跟着上下滚动。浏览器模拟的触摸不会触发系统手势，也测不出 iOS 的滚动时机。
+- 触屏：右滑拉出话题列表时是否跟手，以及 iOS 上从屏幕左缘起手时与系统手势的配合、慢速右滑时正文会不会跟着上下滚动。浏览器模拟的触摸不会触发系统手势，也测不出 iOS 的滚动时机。
+- iOS：软键盘弹出时输入框、底部面板和设置窗口的位置。
 
 ## 生成 APK
 

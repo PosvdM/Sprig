@@ -299,6 +299,8 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
           const box = await menu.boundingBox()
           assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box))
           if (width === 390) await maybeShot(page, `thinking-${theme}-mobile`)
+          // 手机布局里，弹出后马上又点同一处会算成连点
+          if (width <= 760) await page.waitForTimeout(500)
           await page.keyboard.press('Escape')
         }
         await trigger.click()

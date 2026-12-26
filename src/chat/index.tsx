@@ -137,8 +137,8 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [mobile, drawer, treeOpen, compact])
-  useBack(mobile && drawer, () => setDrawer(false))
-  useBack(compact && treeOpen, () => setTreeOpen(false))
+  useBack(drawer, () => setDrawer(false), mobile)
+  useBack(treeOpen, () => setTreeOpen(false), compact)
 
   /* ---------- 滚动跟随 ---------- */
 
