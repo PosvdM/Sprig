@@ -3,9 +3,12 @@ package com.posvdm.sprig
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat.Type
+import app.tauri.AppPlugin
+import app.tauri.plugin.PluginManager
 
 // 由 scripts/android-activity.mjs 装进 `tauri android init` 生成的工程，代替模板里的同名文件。
 class MainActivity : TauriActivity() {
@@ -13,6 +16,24 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     if ((version.substringBefore('.').toIntOrNull() ?: 0) < 139) makeRoom()
+  }
+
+  /**
+   * 换壁纸配色、字号或导航方式后，系统会重建 Activity 和网页。Tauri 处理返回键的插件只登记在启动时的 Activity 上，
+   * 给新的 Activity 再装一次，否则按返回会直接离开应用，不先关闭打开的浮层。
+   */
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    if (started) PluginManager.load(webView, "app", AppPlugin(this), "{}")
+    started = true
+  }
+
+  /**
+   * 没有层打开时按返回，系统调用这个方法结束 Activity，只有 Android 12 起从桌面打开的应用由系统退到后台。Activity 结束后
+   * Tauri 会退出进程，正在生成的回复随之中断，退出途中重新打开还会闪退，所以一律退到后台。
+   */
+  override fun finishAfterTransition() {
+    if (!moveTaskToBack(true)) super.finishAfterTransition()
   }
 
   /**
@@ -29,5 +50,10 @@ class MainActivity : TauriActivity() {
       content.setPadding(taken.left, taken.top, taken.right, taken.bottom)
       insets.inset(taken)
     }
+  }
+
+  private companion object {
+    /** 这个进程已经创建过网页。 */
+    var started = false
   }
 }
