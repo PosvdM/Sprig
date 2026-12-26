@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
+import { useBack } from './useBack'
+import { useMedia } from './useMedia'
+import { useSheetDrag } from './useSheetDrag'
 
 export type AnchorRect = {
   top: number
@@ -20,24 +23,8 @@ export function rectFromPoint(x: number, y: number): AnchorRect {
   return { top: y, bottom: y, left: x, right: x, width: 0, height: 0 }
 }
 
-const SHEET_BREAKPOINT = 640
-
-export function useViewportSheet(enabled: boolean): boolean {
-  const [sheet, setSheet] = useState(
-    () => enabled && typeof window !== 'undefined' && window.innerWidth <= SHEET_BREAKPOINT,
-  )
-  useEffect(() => {
-    if (!enabled) {
-      setSheet(false)
-      return
-    }
-    const update = () => setSheet(window.innerWidth <= SHEET_BREAKPOINT)
-    update()
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [enabled])
-  return sheet
-}
+/** 手机布局里，浮层都显示为底部面板。 */
+export const useViewportSheet = () => useMedia('(max-width: 760px)')
 
 /**
  * Computes fixed viewport-clamped coordinates for a floating popover/menu.
@@ -152,6 +139,46 @@ function swallowClick() {
   window.addEventListener('pointerdown', stop, true)
 }
 
+/** 正在处理的点击：位置，和当时已经在的遮罩。处理完就清空。 */
+let currentClick: { x: number; y: number; scrims: Element[] } | undefined
+globalThis.addEventListener?.('click', (e) => {
+  if (!e.detail) return
+  const click = { x: e.clientX, y: e.clientY, scrims: [...document.querySelectorAll('.sp-sheet-scrim, .ch-scrim')] }
+  currentClick = click
+  setTimeout(() => { if (currentClick === click) currentClick = undefined })
+}, true)
+
+/**
+ * 底部面板、确认框和侧栏弹出或关闭后，手指下的内容换了。连点两下时，第二下会点中换上来的按钮，比如点「删除消息」时
+ * 直接点中确认框里的「删除」。弹出和关闭时各调用一次，要在处理这次点击的同一个任务里。新内容显示出来的 400ms 内，又点
+ * 在同一处的不算，按到的输入框也不获得焦点。一直连点就一直不算，停够 400ms 再点才算。
+ *
+ * 不是点出来的（长按、右键、返回键、往下拖）不处理。关闭后落在原来就有的遮罩上的照常，连点遮罩可以关闭叠着的两层。
+ *
+ * 只看点击自己的时间和位置，不和按下配对。画面卡住时，几次触摸先一起送到，点击随后才来，后几下的 `pointerdown` 可能
+ * 早于弹出。
+ */
+export function ignoreSecondTap(closing = false) {
+  const click = currentClick
+  if (!click) return
+  // 第二个 requestAnimationFrame 执行时，新内容已经画出来。
+  let until = Infinity
+  requestAnimationFrame(() => requestAnimationFrame(() => { until = performance.now() + 400 }))
+  const onMouse = (e: MouseEvent) => {
+    const again = e.detail > 0 && e.timeStamp < until && Math.hypot(e.clientX - click.x, e.clientY - click.y) < 40
+    if (!again) {
+      window.removeEventListener('mousedown', onMouse, true)
+      window.removeEventListener('click', onMouse, true)
+    } else if (!closing || !click.scrims.includes(e.target as Element)) {
+      e.preventDefault()
+      e.stopPropagation()
+      until = Math.max(until, e.timeStamp + 400)
+    }
+  }
+  window.addEventListener('mousedown', onMouse, true)
+  window.addEventListener('click', onMouse, true)
+}
+
 /**
  * Dismisses a floating popover on Escape (capturing before outer drawers/modals)
  * and pointerdown outside both the popover and optional trigger element.
@@ -159,7 +186,10 @@ function swallowClick() {
  * 浮层叠放时只有最上层响应，一次 Esc 或点击只关闭一层。`anchorEl` 与 `triggerRef` 相同，点击它时由按钮自己的
  * click 关闭浮层，否则按下时关闭、松开后又会重新打开。
  *
- * 底部面板的遮罩由自己的 click 关闭。按下时就关闭会让遮罩先消失，随后的点击落到下面的内容上。
+ * 底部面板的遮罩由自己的 click 关闭。按下时就关闭会让遮罩先消失，随后的点击落到下面的内容上。面板也可以往下拖
+ * 来关闭。
+ *
+ * 长按弹出浮层时手指还没抬起，松手产生的点击会落到遮罩或菜单项上。按下时浮层还没打开的点击一律不算。
  */
 export function useDismissLayer({
   open,
@@ -174,11 +204,21 @@ export function useDismissLayer({
   triggerRef?: RefObject<HTMLElement | null>
   anchorEl?: HTMLElement | null
 }) {
+  useBack(open, onClose)
+  useSheetDrag({ open, panelRef: popoverRef, onClose })
+
+  const pressed = useRef(false)
   // 只随 open 登记，重新渲染时不改变叠放顺序。
   useEffect(() => {
     if (!open) return
+    pressed.current = false
     layers.push(popoverRef)
-    return () => { layers.splice(layers.indexOf(popoverRef), 1) }
+    const asSheet = Boolean(popoverRef.current?.parentElement?.querySelector('.sp-sheet-scrim'))
+    if (asSheet) ignoreSecondTap()
+    return () => {
+      layers.splice(layers.indexOf(popoverRef), 1)
+      if (asSheet) ignoreSecondTap(true)
+    }
   }, [open, popoverRef])
 
   useEffect(() => {
@@ -193,8 +233,17 @@ export function useDismissLayer({
       }
     }
 
+    const inLayer = (target: EventTarget | null) => target instanceof Node && Boolean(popoverRef.current?.parentElement?.contains(target))
+    const onClick = (e: MouseEvent) => {
+      // 键盘触发的点击没有按下，`detail` 为 0。
+      if (pressed.current || e.detail === 0 || !inLayer(e.target)) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Element | null
+      if (inLayer(target)) pressed.current = true
       if (!target || !onTop()) return
       const popover = popoverRef.current
       if (popover?.contains(target)) return
@@ -207,9 +256,11 @@ export function useDismissLayer({
     }
 
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('click', onClick, true)
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('click', onClick, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
     }
   }, [open, onClose, popoverRef, triggerRef, anchorEl])

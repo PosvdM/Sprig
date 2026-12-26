@@ -23,7 +23,8 @@ export interface VersionListPopoverProps {
   onClose: () => void
 }
 
-function summarizePreview(message: Message): string {
+/** 消息的开头，没有正文时说明状态。 */
+export function summarizePreview(message: Message): string {
   const clean = message.text.replace(/\s+/g, ' ').trim()
   if (clean) return clean.length > 96 ? `${clean.slice(0, 96)}…` : clean
   if (message.status === 'pending') return '正在生成回复…'
@@ -50,7 +51,7 @@ export function VersionListPopover({
   onClose,
 }: VersionListPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null)
-  const asSheet = useViewportSheet(open)
+  const asSheet = useViewportSheet()
 
   const posStyle = useFloatingPosition({
     open,

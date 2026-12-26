@@ -35,14 +35,17 @@ async function finger(context, page) {
   }
 }
 
-/** 直接在页面里派发触摸事件，不经过浏览器的手势识别，也不花时间。用来检查时机、15px 以内的移动和取消不了的移动。 */
+/**
+ * 直接在页面里派发触摸事件，不经过浏览器的手势识别，也不花时间。用来检查时机、15px 以内的移动、取消不了的移动和
+ * 没送到的移动。没有被页面取消时返回 true。
+ */
 async function installTouch(page) {
   await page.evaluate(() => {
     window.fireTouch = (target, type, x, y, cancelable = true) => {
       if (type === 'touchstart') target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', clientX: x, clientY: y }))
       const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y })
       const touches = type === 'touchend' ? [] : [touch]
-      target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, touches, targetTouches: touches, changedTouches: [touch] }))
+      return target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, touches, targetTouches: touches, changedTouches: [touch] }))
     }
   })
 }
@@ -155,7 +158,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal(await page.locator('article.ch-msg.is-user').count(), 2)
   }))
 
-  it('4. 确认框按 Esc 只关闭确认框，点内边距不关闭；重命名时右键不弹话题菜单', () => withPage({}, async (page) => {
+  it('4. 确认框按 Esc 只关闭确认框，点内边距不关闭；重命名时右键不弹话题菜单，按回车不切换话题', () => withPage({}, async (page) => {
     const dialog = await openSettings(page)
     await dialog.getByRole('tab', { name: '助手' }).click()
     await dialog.getByRole('button', { name: '删除', exact: true }).click()
@@ -181,6 +184,15 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.keyboard.press('Escape')
     assert.equal((await row.locator('.ch-topic-title').innerText()).trim(), '雨夜来信')
     assert.equal(await page.evaluate(() => document.activeElement?.querySelector('.ch-topic-title')?.textContent), '雨夜来信')
+
+    const current = await topicTitle(page)
+    await row.locator('.ch-topic-main').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '重命名' }).click()
+    await input.fill('改过的名称')
+    await page.keyboard.press('Enter')
+    await page.locator('.ch-topic-title', { hasText: '改过的名称' }).waitFor()
+    await page.waitForTimeout(100)
+    assert.equal(await topicTitle(page), current)
   }))
 
   it('5. 再次点击触发按钮关闭浮层', () => withPage({}, async (page) => {
@@ -480,12 +492,12 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       assert.equal(await page.locator('aside.ch-side.is-open').count(), 0)
     }
 
-    // 菜单打开时，这次滑动只用来关闭菜单
     await reply.locator('button[aria-label="更多操作"]').tap()
     const menu = page.getByRole('menu', { name: '消息更多操作' })
     await menu.waitFor()
     await swipeRight()
-    assert.equal(await menu.count(), 0)
+    await page.touchscreen.tap(195, 120)
+    await menu.waitFor({ state: 'hidden' })
 
     const dialog = await askDeleteMessage(page, reply)
     await swipeRight()
@@ -649,5 +661,453 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal(await title(), '模型服务')
     assert.equal(await name.inputValue(), '没保存的名称')
     assert.ok(await name.evaluate((el) => el === document.activeElement))
+
+    // 输入框正好在底部固定的保存栏后面，获得焦点后移到它上面
+    await page.setViewportSize({ width: 390, height: 480 })
+    const last = dialog.locator('.sp-body input').last()
+    const covered = () => last.evaluate((el) => el.getBoundingClientRect().bottom > el.closest('.sp-dialog').querySelector('.sp-actions').getBoundingClientRect().top)
+    await last.evaluate((el) => {
+      const body = el.closest('.sp-body')
+      body.scrollTop += el.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom + 4
+    })
+    assert.equal(await covered(), true)
+    await last.evaluate((el) => el.focus())
+    assert.equal(await covered(), false)
   }))
+
+  it('17. 手机：系统返回键每次关闭最后打开的一层', () => withPage(phone, async (page) => {
+    // 返回键由安卓应用通知页面，这里直接调用收到通知后运行的函数
+    const back = () => page.evaluate(async () => (await import('/src/shared/useBack.ts')).goBack())
+    const dialog = await openSettings(page)
+    const title = () => dialog.locator('h2').first().innerText()
+    await dialog.getByRole('tab', { name: '外观' }).tap()
+    assert.equal(await title(), '外观')
+    await back()
+    assert.equal(await title(), '设置')
+    await back()
+    await dialog.waitFor({ state: 'hidden' })
+
+    await page.locator('button[aria-label="打开话题列表"]').tap()
+    await drawerRests(page, true)
+    const assistants = await openAssistants(page)
+    // 弹出后马上又点同一处会算成连点
+    await page.waitForTimeout(500)
+    await back()
+    await assistants.waitFor({ state: 'hidden' })
+    await drawerRests(page, true)
+    await back()
+    await drawerRests(page, false)
+
+    // 从选择面板进入设置后，面板已经关了，返回只处理设置
+    await page.locator('.ch-model').tap()
+    await page.getByRole('button', { name: '配置模型与服务商' }).tap()
+    assert.equal(await title(), '模型服务')
+    await back()
+    await back()
+    await dialog.waitFor({ state: 'hidden' })
+
+    const confirm = await askDeleteMessage(page, page.locator('article.ch-msg.is-assistant').last())
+    await back()
+    await confirm.waitFor({ state: 'hidden' })
+
+    await page.locator('.ch-branch-btn').tap()
+    const tree = page.locator('.ch-scrim.is-tree')
+    await tree.waitFor()
+    await back()
+    await tree.waitFor({ state: 'detached' })
+
+    // 打开着浮层时旋转屏幕，先后顺序不变。改完尺寸后，页面可能还没切换布局，等侧栏的遮罩出现或消失
+    const landscape = { width: 844, height: 390 }
+    const rotate = async (viewport) => {
+      await page.setViewportSize(viewport)
+      await page.locator('.ch-scrim.is-side').waitFor({ state: viewport === landscape ? 'detached' : 'attached' })
+    }
+    await page.locator('button[aria-label="打开话题列表"]').tap()
+    await drawerRests(page, true)
+    const list = await openAssistants(page)
+    await rotate(landscape)
+    await rotate(phone.viewport)
+    await back()
+    await list.waitFor({ state: 'hidden' })
+    await drawerRests(page, true)
+    await back()
+    await drawerRests(page, false)
+
+    await rotate(landscape)
+    await openSettings(page)
+    await dialog.getByRole('button', { name: '删除', exact: true }).tap()
+    await confirm.waitFor()
+    await rotate(phone.viewport)
+    await back()
+    await confirm.waitFor({ state: 'hidden' })
+    assert.equal(await title(), '模型服务')
+  }))
+
+  it('18. 手机：菜单和确认框也是底部面板，向下拖动关闭，拖得不远时弹回，列表没到顶时先滚动', () => withPage({ ...phone, viewport: { width: 390, height: 560 } }, async (page, context) => {
+    const { down, drag, up } = await finger(context, page)
+    const x = 195
+    const pull = async (y, ...steps) => {
+      await down(x, y)
+      await drag(steps.map((dy) => [x, y + dy]))
+    }
+    const reply = page.locator('article.ch-msg.is-assistant').last()
+    const menu = page.getByRole('menu', { name: '消息更多操作' })
+    const openMenu = async () => {
+      await reply.locator('button[aria-label="更多操作"]').tap()
+      await menu.waitFor()
+      await page.waitForTimeout(300)
+      return menu.boundingBox()
+    }
+    const box = await openMenu()
+    assert.equal(Math.round(box.y + box.height), 560, '面板贴着屏幕底边')
+    assert.ok((await menu.innerText()).startsWith('门口响了两下'), '标题是这条消息的开头')
+
+    // 拖得不远，停住再松手
+    await pull(box.y + 10, 20, 40, 60)
+    assert.ok(Math.abs((await menu.boundingBox()).y - box.y - 40) <= 2, '面板跟着手指')
+    await page.waitForTimeout(160)
+    await up()
+    await page.waitForTimeout(300)
+    assert.equal((await menu.boundingBox()).y, box.y)
+
+    // 很快地往下一划
+    await pull(box.y + 10, 20, 50, 80)
+    await up()
+    await menu.waitFor({ state: 'hidden' })
+
+    // 慢慢拖过三分之一，也可以从遮罩上往下拖
+    const again = await openMenu()
+    await pull(again.y - 60, 20, 60, 20 + Math.ceil(again.height / 3) + 5)
+    await page.waitForTimeout(160)
+    await up()
+    await menu.waitFor({ state: 'hidden' })
+
+    // 列表还能往上滚时，往下拖只滚列表
+    await page.locator('.ch-under .sp-effort').tap()
+    const effort = page.getByRole('dialog', { name: '思考等级' })
+    await effort.waitFor()
+    await page.waitForTimeout(300)
+    const list = effort.locator('.sp-pop-body')
+    const top = () => list.evaluate((el) => el.scrollTop)
+    await list.evaluate((el) => { el.scrollTop = 20 })
+    assert.equal(await top(), 20)
+    const { y } = await list.boundingBox()
+    await pull(y + 40, 30, 60, 90)
+    await page.waitForTimeout(160)
+    await up()
+    await page.waitForTimeout(300)
+    assert.equal(await effort.count(), 1)
+    assert.equal(await top(), 0)
+    await pull(y + 40, 20, 60, 100)
+    await up()
+    await effort.waitFor({ state: 'hidden' })
+
+    // 确认框往下拖等于取消
+    const count = await page.locator('article.ch-msg').count()
+    const confirm = await askDeleteMessage(page, reply)
+    await page.waitForTimeout(300)
+    const ask = await confirm.boundingBox()
+    assert.equal(Math.round(ask.y + ask.height), 560)
+    await pull(ask.y + 10, 20, 60, 100)
+    await up()
+    await confirm.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('article.ch-msg').count(), count)
+
+    // 窗口很矮时，菜单和确认框自己滚动，往下拖也先滚动
+    await openMenu()
+    await page.setViewportSize({ width: 390, height: 200 })
+    await pull(180, -20, -60, -100)
+    await up()
+    await page.waitForTimeout(300)
+    const remove = menu.getByRole('menuitem', { name: '删除消息' })
+    const last = await remove.boundingBox()
+    assert.ok(last.height >= 48 && last.y + last.height <= 200, `最后一项应露出来，实际到 ${last.y + last.height}`)
+    await remove.tap()
+    await confirm.waitFor()
+    await page.setViewportSize({ width: 390, height: 160 })
+    await page.waitForTimeout(300)
+    const scrolled = () => confirm.evaluate((el) => el.scrollTop)
+    await confirm.evaluate((el) => { el.scrollTop = 30 })
+    assert.equal(await scrolled(), 30)
+    await pull(100, 20, 50, 80)
+    await page.waitForTimeout(160)
+    await up()
+    await page.waitForTimeout(300)
+    assert.equal(await confirm.count(), 1)
+    assert.equal(await scrolled(), 0)
+  }))
+
+  it('19. 手机：画面卡顿时丢了几次移动，按松手的位置开合；点按时手指略有移动，点击照常', () => withPage(phone, async (page) => {
+    await installTouch(page)
+    const fire = (selector, ...events) => page.evaluate(async ([selector, events]) => {
+      const target = document.querySelector(selector)
+      let kept
+      for (const [type, x, y] of events) {
+        if (type === 'wait') await new Promise((resolve) => setTimeout(resolve, x))
+        else kept = window.fireTouch(target, type, x, y)
+      }
+      return kept
+    }, [selector, events])
+
+    // 只收到开头的一次移动，露出不到一半，但一直在往右
+    await fire('.ch-scroll', ['touchstart', 150, 400], ['touchmove', 170, 400], ['wait', 150], ['touchend', 290, 400])
+    await drawerRests(page, true)
+    // 一次移动也没收到
+    await fire('.ch-side', ['touchstart', 250, 400], ['wait', 60], ['touchend', 60, 400])
+    await drawerRests(page, false)
+    await fire('.ch-scroll', ['touchstart', 150, 400], ['touchend', 170, 640])
+    await drawerRests(page, false)
+    assert.equal(await fire('.ch-scroll', ['touchstart', 150, 400], ['touchend', 170, 404]), true, '不拦下点击')
+    await drawerRests(page, false)
+
+    await page.locator('.ch-model').tap()
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    await models.waitFor()
+    await page.waitForTimeout(300)
+    assert.equal(await fire('.sp-pop-title', ['touchstart', 150, 600], ['touchend', 150, 620]), true, '不拦下点击')
+    assert.equal(await models.count(), 1)
+
+    // 面板正在弹回时重新按住，从当时的位置接着拖
+    const regrab = await page.evaluate(async () => {
+      const title = document.querySelector('.sp-pop-title')
+      const top = () => title.closest('.sp-pop').getBoundingClientRect().top
+      const rest = top()
+      window.fireTouch(title, 'touchstart', 150, 600)
+      window.fireTouch(title, 'touchmove', 150, 660)
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      window.fireTouch(title, 'touchend', 150, 660)
+      const before = top()
+      window.fireTouch(title, 'touchstart', 150, 660)
+      window.fireTouch(title, 'touchmove', 150, 670)
+      const after = top()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      window.fireTouch(title, 'touchend', 150, 670)
+      return { pulled: Math.round(before - rest), jump: Math.round(after - before) }
+    })
+    assert.deepEqual(regrab, { pulled: 36, jump: 0 })
+    await page.waitForTimeout(300)
+    assert.equal(await models.count(), 1)
+
+    await fire('.sp-pop-title', ['touchstart', 150, 600], ['touchend', 150, 760])
+    await models.waitFor({ state: 'hidden' })
+  }))
+
+  it('20. 手机：弹出键盘时，底部面板和设置窗口留在键盘上方', () => withPage(phone, async (page) => {
+    // 用假的可视区域代替 iOS 的键盘，`top` 是被推出屏幕的高度，`height` 是键盘的高度
+    const keyboard = (top = 0, height = 336) => page.evaluate(([top, height]) => {
+      const vv = window.visualViewport
+      Object.defineProperty(vv, 'height', { configurable: true, value: innerHeight - height })
+      Object.defineProperty(vv, 'offsetTop', { configurable: true, value: top })
+      vv.dispatchEvent(new Event('resize'))
+    }, [top, height])
+    const noKeyboard = () => page.evaluate(() => {
+      delete window.visualViewport.height
+      delete window.visualViewport.offsetTop
+      window.visualViewport.dispatchEvent(new Event('resize'))
+    })
+    const span = async (target) => { const box = await target.boundingBox(); return [Math.round(box.y), Math.round(box.y + box.height)] }
+    await page.locator('.ch-model').tap()
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    await models.waitFor()
+    await page.waitForTimeout(300)
+    assert.equal((await span(models))[1], 844)
+    await keyboard()
+    assert.equal((await span(models))[1], 844 - 336)
+    // 剩下的地方放不下整个列表
+    await keyboard(200, 624)
+    const [above, below] = await span(models)
+    assert.equal(below, 844 - 624 + 200)
+    assert.ok(above >= 200, `面板顶部应在可视区域内，实际 ${above}`)
+    await noKeyboard()
+    assert.equal((await span(models))[1], 844)
+    await page.keyboard.press('Escape')
+    await models.waitFor({ state: 'hidden' })
+
+    const dialog = await openSettings(page)
+    await dialog.getByRole('tab', { name: '模型服务' }).tap()
+    const last = dialog.locator('.sp-body input').last()
+    const shows = async () => {
+      await page.waitForTimeout(100)
+      return last.evaluate((el) => { const { left, top, bottom } = el.getBoundingClientRect(); return [top + 3, bottom - 3].every((y) => document.elementFromPoint(left + 20, y) === el) })
+    }
+    await last.evaluate((el) => { el.focus(); el.scrollIntoView({ block: 'end' }) })
+    await keyboard(200)
+    assert.deepEqual(await span(dialog), [200, 844 - 336 + 200])
+    assert.equal(await shows(), true)
+    await noKeyboard()
+    assert.deepEqual(await span(dialog), [0, 844])
+
+    // 横屏时由原生让出键盘的位置，网页只剩一小条
+    await page.setViewportSize({ width: 667, height: 351 })
+    await page.setViewportSize({ width: 667, height: 160 })
+    assert.equal(await shows(), true)
+    await page.setViewportSize({ width: 914, height: 160 })
+    assert.equal(await shows(), true)
+  }))
+
+  it('21. 手机：连点时，后面几下不会点中刚弹出的面板和确认框，也不会点中关闭后露出来的按钮，画面卡住时也一样', () => withPage(phone, async (page, context) => {
+    const { down, up } = await finger(context, page)
+    /**
+     * 在同一处连点 0.6 秒。和真手机一样，不等页面处理完就点下一次：画面卡住时，几次触摸先一起送到，点击随后才来。
+     * `frozen` 是画面从什么时候开始卡住。
+     */
+    const tapFast = async (x, y, frozen) => {
+      await page.waitForTimeout(600)
+      await page.evaluate((frozen) => {
+        const busy = () => {
+          const end = performance.now() + 600
+          while (performance.now() < end);
+        }
+        if (frozen === '点之前') setTimeout(busy)
+        // 第一下过 600ms 才处理完，再过 600ms 才画出来
+        if (frozen === '点中后') window.addEventListener('click', () => { requestAnimationFrame(busy); busy() }, { capture: true, once: true })
+      }, frozen)
+      const sent = []
+      const tap = () => sent.push(down(x, y), up())
+      for (let i = 0; i < 12; i++) {
+        tap()
+        await page.waitForTimeout(50)
+      }
+      // 等得久了，新内容刚画出来时又点了一下
+      if (frozen === '点中后') {
+        await page.waitForTimeout(650)
+        tap()
+      }
+      await Promise.all(sent)
+      await page.waitForTimeout(300)
+    }
+    /** 上下两层重叠处的高度。不重叠的话，这项检查没有意义。 */
+    const overlap = (a, b) => {
+      const [top, bottom] = [Math.max(a.y, b.y), Math.min(a.y + a.height, b.y + b.height)]
+      assert.ok(bottom > top, `两处应重叠，实际相距 ${top - bottom}`)
+      return (top + bottom) / 2
+    }
+    const messages = page.locator('article.ch-msg')
+    const total = await messages.count()
+    const confirm = page.locator('dialog.sp-confirm[open]')
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    const button = await page.locator('.ch-model').boundingBox()
+    const x = button.x + button.width / 2
+    const menuItem = page.getByRole('menuitem', { name: '删除消息' })
+    const openMenu = async () => {
+      await page.locator('article.ch-msg.is-user').last().locator('button[aria-label="更多操作"]').tap()
+      await page.waitForTimeout(300)
+    }
+
+    // 先慢慢点一遍，记下各个按钮的位置
+    await openMenu()
+    const item = await menuItem.boundingBox()
+    await menuItem.tap()
+    await page.waitForTimeout(600)
+    const cancel = await confirm.getByRole('button', { name: '取消' }).boundingBox()
+    const remove = await confirm.getByRole('button', { name: '删除' }).boundingBox()
+    await confirm.getByRole('button', { name: '取消' }).tap()
+    await page.waitForTimeout(600)
+
+    for (const frozen of ['', '点之前', '点中后']) {
+      const when = frozen ? `画面在${frozen}卡住` : '平时'
+      // 「删除消息」和确认框的「删除」
+      await openMenu()
+      await tapFast(remove.x + remove.width / 2, overlap(item, remove), frozen)
+      assert.deepEqual([await confirm.count(), await messages.count()], [1, total], when)
+      // 「取消」和下面的模型按钮
+      await tapFast(x, overlap(button, cancel), frozen)
+      assert.deepEqual([await confirm.count(), await models.count()], [0, 0], when)
+    }
+
+    // 「在分支树中查看」左端和分支面板左边露出的遮罩
+    await openMenu()
+    const inTree = await page.getByRole('menuitem', { name: '在分支树中查看' }).boundingBox()
+    await tapFast(40, inTree.y + inTree.height / 2)
+    const tree = page.locator('.ch-scrim.is-tree')
+    assert.equal(await tree.count(), 1)
+    await page.waitForTimeout(600)
+    await page.touchscreen.tap(40, inTree.y + inTree.height / 2)
+    await tree.waitFor({ state: 'detached' })
+
+    // 模型按钮和列表末尾的「配置模型与服务商」
+    const settings = page.getByRole('dialog', { name: '设置' })
+    await tapFast(x, button.y + button.height / 2)
+    assert.deepEqual([await models.count(), await settings.count()], [1, 0])
+
+    // 列表里的模型和下面的输入框
+    const input = await page.locator('form.ch-compose textarea').boundingBox()
+    await tapFast(195, overlap(input, await models.getByRole('option').first().boundingBox()))
+    assert.equal(await models.count(), 0)
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', '输入框不获得焦点')
+
+    // 隔开再点照常打开设置
+    for (let i = 0; i < 2; i++) {
+      await page.waitForTimeout(600)
+      await page.touchscreen.tap(x, button.y + button.height / 2)
+    }
+    await settings.waitFor()
+
+    // 设置里的「删除」和确认框的「取消」
+    const removeProvider = await settings.getByRole('button', { name: '删除', exact: true }).boundingBox()
+    await tapFast(removeProvider.x + removeProvider.width / 2, overlap(removeProvider, cancel))
+    assert.equal(await confirm.count(), 1)
+  }))
+
+  it('22. 连点侧栏开关时，后面几下不会点中「新话题」，收起时也不会点中露出来的按钮', async () => {
+    const within = (box, x, y) => x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height
+    const middle = (box) => [box.x + box.width / 2, box.y + box.height / 2]
+
+    await withPage(phone, async (page, context) => {
+      const { down, up } = await finger(context, page)
+      const tapFast = async (x, y) => {
+        const sent = []
+        for (let i = 0; i < 4; i++) {
+          sent.push(down(x, y), up())
+          await page.waitForTimeout(80)
+        }
+        await Promise.all(sent)
+      }
+      const topics = page.locator('.ch-topic')
+      const total = await topics.count()
+      const [x, y] = middle(await page.locator('button[aria-label="打开话题列表"]').boundingBox())
+      await tapFast(x, y)
+      await drawerRests(page, true)
+      assert.equal(await topics.count(), total)
+      const create = page.getByRole('button', { name: '新话题' })
+      assert.ok(within(await create.boundingBox(), x, y), '「新话题」应在开关的位置，否则这项检查没有意义')
+
+      // 抽屉右边遮罩下面的「更多操作」
+      const side = await page.locator('.ch-side').boundingBox()
+      const under = (await page.locator('article button[aria-label="更多操作"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON())))
+        .find((box) => box.x > side.x + side.width && box.y > 60 && box.y + box.height < 700)
+      assert.ok(under, '遮罩下面应有「更多操作」')
+      await page.waitForTimeout(600)
+      await tapFast(...middle(under))
+      await drawerRests(page, false)
+      assert.equal(await page.getByRole('menu').count(), 0)
+
+      // 隔开再点照常新建话题
+      await page.waitForTimeout(600)
+      await page.touchscreen.tap(x, y)
+      await drawerRests(page, true)
+      await page.waitForTimeout(600)
+      await page.touchscreen.tap(x, y)
+      await drawerRests(page, false)
+      assert.equal(await topics.count(), total + 1)
+    })
+
+    // 桌面上双击「展开侧栏」
+    await withPage({}, async (page) => {
+      const topics = page.locator('.ch-topic')
+      const total = await topics.count()
+      await page.getByRole('button', { name: '收起侧栏' }).click()
+      const open = page.getByRole('button', { name: '展开侧栏' })
+      await open.waitFor()
+      await page.waitForTimeout(600)
+      const [x, y] = middle(await open.boundingBox())
+      await page.mouse.dblclick(x, y, { delay: 40 })
+      await page.waitForTimeout(600)
+      assert.ok(within(await page.getByRole('button', { name: '新话题' }).boundingBox(), x, y))
+      assert.equal(await topics.count(), total)
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(300)
+      assert.equal(await topics.count(), total + 1)
+    })
+  })
 })

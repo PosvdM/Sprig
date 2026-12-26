@@ -35,7 +35,7 @@ function Menu({ engine, disabled, settings, assistantId, modelName, resolved }:
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
-  const asSheet = useViewportSheet(open)
+  const asSheet = useViewportSheet()
   const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet, preferredPlacement: 'top' })
   const close = () => {
     setOpen(false)

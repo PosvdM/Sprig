@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition } from './useFloatingPosition'
+import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
 export type ActionMenuItem =
@@ -45,6 +45,7 @@ export function ActionMenuPopover({
   onClose,
 }: ActionMenuPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null)
+  const asSheet = useViewportSheet()
 
   const posStyle = useFloatingPosition({
     open,
@@ -54,6 +55,7 @@ export function ActionMenuPopover({
     align,
     preferredPlacement,
     offset: anchorPoint ? 2 : 6,
+    asSheet,
   })
 
   useDismissLayer({
@@ -70,14 +72,16 @@ export function ActionMenuPopover({
 
   const content = (
     <div className="sp-layer">
+      {asSheet && <div className="sp-sheet-scrim" onClick={onClose} aria-hidden="true" />}
       <div
         ref={popoverRef}
-        className="sp-pop is-action-menu"
+        className={`sp-pop is-action-menu${asSheet ? ' is-sheet' : ''}`}
         style={posStyle}
         role="menu"
         aria-label={label}
         onKeyDown={(e) => moveFocus(e, '[role="menuitem"]')}
       >
+        {asSheet && <div className="sp-sheet-handle" aria-hidden="true" />}
         {header && <div className="sp-menu-head">{header}</div>}
         <div className="sp-menu-list">
           {items.map((item) => {

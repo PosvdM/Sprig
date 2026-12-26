@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useBack } from './useBack'
+import { ignoreSecondTap } from './useFloatingPosition'
+import { useSheetDrag } from './useSheetDrag'
 import './shared.css'
 
 /** 有确认框打开时，外层窗口不处理 Esc。部分浏览器的焦点不在确认框内，只拦截冒泡不够。 */
@@ -6,7 +9,7 @@ export const confirmOpen = () => Boolean(document.querySelector('dialog.sp-confi
 
 export type ConfirmRequest = { title: string; body: ReactNode; action: string; danger?: boolean }
 
-/** 应用内的确认框。打开后焦点在「取消」上，Esc 和点击框外都视为取消。 */
+/** 应用内的确认框，手机布局里是底部面板。打开后焦点在「取消」上，Esc、点击框外和往下拖都视为取消。 */
 export function ConfirmDialog({ title, body, action, danger = true, disabled, onConfirm, onClose }: ConfirmRequest & {
   disabled?: boolean
   onConfirm: () => void
@@ -17,19 +20,27 @@ export function ConfirmDialog({ title, body, action, danger = true, disabled, on
   useEffect(() => {
     const dialog = ref.current
     if (dialog && !dialog.open) dialog.showModal()
+    ignoreSecondTap()
   }, [])
+  const close = () => {
+    ref.current?.close()
+    ignoreSecondTap(true)
+  }
+  useBack(true, close)
+  useSheetDrag({ open: true, panelRef: ref, onClose: close })
   return (
     <dialog ref={ref} className="sp-confirm" aria-labelledby={id + 't'} aria-describedby={id + 'b'}
       onClose={onClose}
       onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}
-      onClick={e => { if (e.target === ref.current) ref.current?.close() }}>
+      onClick={e => { if (e.target === ref.current) close() }}>
       <div className="sp-confirm-body">
+        <div className="sp-sheet-handle" aria-hidden="true" />
         <h2 id={id + 't'}>{title}</h2>
         <p id={id + 'b'}>{body}</p>
         <div className="sp-confirm-actions">
-          <button type="button" className="sp-btn" autoFocus onClick={() => ref.current?.close()}>取消</button>
+          <button type="button" className="sp-btn" autoFocus onClick={close}>取消</button>
           <button type="button" className={'sp-btn is-solid' + (danger ? ' is-danger' : '')} disabled={disabled}
-            onClick={() => { onConfirm(); ref.current?.close() }}>{action}</button>
+            onClick={() => { onConfirm(); close() }}>{action}</button>
         </div>
       </div>
     </dialog>
