@@ -1,7 +1,7 @@
 // 对照：画面卡顿时，input swipe 和真实的触摸事件各能不能拉出侧栏。用法：node tests/android-check/finger.mjs <输出目录>
 import fs from 'node:fs'
 import path from 'node:path'
-import { adb, attach, launch, openFinger, PKG, sh, sleep, start } from './device.mjs'
+import { adb, attach, calm, launch, openFinger, PKG, sh, sleep, start } from './device.mjs'
 
 const out = process.argv[2] ?? 'out'
 fs.mkdirSync(out, { recursive: true })
@@ -25,7 +25,10 @@ for (let round = 0; round < 6; round++) for (const wait of [300, 800, 1500]) for
   await sleep(wait)
   await page.evaluate(() => { window.touches.length = 0 })
   await go(Math.round(150 * scale), Math.round(350 * scale), 1100, 250)
-  await sleep(1200)
+  // 页面卡住时触摸会晚一两秒才处理，等到松手之后再看
+  for (let i = 0; i < 20 && !(await page.evaluate(() => window.touches.some((t) => t[0] === '>end' || t[0] === '>cancel'))); i++) await sleep(250)
+  await calm(page)
+  await sleep(500)
   const opened = await page.evaluate(() => Boolean(document.querySelector('.ch-side.is-open')))
   const touches = await page.evaluate(() => window.touches.filter((t) => t[0][0] === '>'))
   const moves = touches.filter((t) => t[0] === '>move')

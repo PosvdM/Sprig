@@ -1,9 +1,6 @@
 // 用 adb 和 DevTools 协议操作模拟器里的应用。
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
-import net from 'node:net'
-import os from 'node:os'
-import path from 'node:path'
 
 export const PKG = 'com.posvdm.sprig'
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -127,29 +124,50 @@ export const calm = (page) => page.evaluate(() => new Promise((done) => {
 }))
 export const screenshot = async (file) => fs.writeFileSync(file, await adb(['exec-out', 'screencap', '-p'], 30_000))
 
-/** 用模拟器控制台直接发触摸屏的硬件事件，和真手指一样，不等应用处理。 */
+const SYN = 0; const KEY = 1; const ABS = 3
+const packet = (events) => {
+  const buffer = Buffer.alloc(24 * events.length)
+  events.forEach(([type, code, value], i) => { buffer.writeUInt16LE(type, i * 24 + 16); buffer.writeUInt16LE(code, i * 24 + 18); buffer.writeInt32LE(value, i * 24 + 20) })
+  return buffer
+}
+/**
+ * 往触摸屏设备写原始事件，和真手指一样按时间报位置，不等应用处理。`input swipe` 每次移动都要等应用处理完，应用卡住时
+ * 它也停下，少报移动。
+ */
 export const openFinger = async () => {
-  const socket = net.connect(5554, '127.0.0.1')
-  let text = ''
-  socket.on('data', (d) => { text += d })
-  const ok = async () => { for (let i = 0; i < 50 && !/OK\r?\n/.test(text); i++) await sleep(100); const all = text; text = ''; if (!/OK/.test(all)) throw new Error(`模拟器控制台没有响应：${all}`); return all }
-  await ok()
-  socket.write(`auth ${fs.readFileSync(path.join(os.homedir(), '.emulator_console_auth_token'), 'utf8').trim()}\n`)
-  await ok()
-  const put = (x, y, down) => socket.write(`event mouse ${Math.round(x)} ${Math.round(y)} 0 ${down}\n`)
+  if ((await sh('id -u')) !== '0') {
+    await adb(['root'])
+    await sleep(3000)
+    await adb(['wait-for-device'])
+  }
+  const devices = (await sh('getevent -p')).split(/add device \d+: /).slice(1)
+  const touch = devices.filter((d) => /\b0035\s*:/.test(d)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+  const pick = touch.find((d) => /multi_touch_1"/.test(d)) ?? touch[0]
+  if (!pick) throw new Error(`没有找到触摸屏：${devices.map((d) => d.split('\n')[0]).join('、')}`)
+  const file = pick.split('\n')[0].trim()
+  const max = (code) => Number(pick.match(new RegExp(`\\b${code}\\s*:.*?max (\\d+)`))[1])
+  const [maxX, maxY] = [max('0035'), max('0036')]
+  const [width, height] = (await sh('wm size')).match(/(\d+)x(\d+)/).slice(1).map(Number)
+  const pressure = /\b003a\s*:/.test(pick)
+  const button = /\b014a\b/.test(pick)
+  console.log('触摸屏', file, maxX, maxY, width, height, pressure, button, touch.length)
+  const stream = spawn('adb', ['shell', `cat > ${file}`], { stdio: ['pipe', 'ignore', 'inherit'] })
+  await sleep(500)
+  let id = 100
+  const at = (x, y) => [[ABS, 0x35, Math.round(x / width * maxX)], [ABS, 0x36, Math.round(y / height * maxY)]]
   return {
-    /** 匀速滑动，每 8ms 报一次位置。 */
+    /** 匀速滑动，每 8ms 报一次位置，坐标是竖屏的像素。 */
     async swipe(x1, y1, x2, y2, ms) {
+      stream.stdin.write(packet([[ABS, 0x2f, 0], [ABS, 0x39, id++], ...at(x1, y1), ...(pressure ? [[ABS, 0x3a, 800]] : []), ...(button ? [[KEY, 0x14a, 1]] : []), [SYN, 0, 0]]))
       const begin = performance.now()
-      put(x1, y1, 1)
       for (;;) {
         await sleep(8)
-        const at = Math.min(1, (performance.now() - begin) / ms)
-        put(x1 + (x2 - x1) * at, y1 + (y2 - y1) * at, 1)
-        if (at === 1) break
+        const t = Math.min(1, (performance.now() - begin) / ms)
+        stream.stdin.write(packet([[ABS, 0x2f, 0], ...at(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t), [SYN, 0, 0]]))
+        if (t === 1) break
       }
-      put(x2, y2, 0)
+      stream.stdin.write(packet([[ABS, 0x2f, 0], ...(pressure ? [[ABS, 0x3a, 0]] : []), [ABS, 0x39, -1], ...(button ? [[KEY, 0x14a, 0]] : []), [SYN, 0, 0]]))
     },
-    close: () => socket.end(),
+    close: () => stream.stdin.end(),
   }
 }

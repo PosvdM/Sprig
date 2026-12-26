@@ -41,7 +41,14 @@ const calibrate = async () => {
   top = 1000 - y * scale
 }
 const px = (x, y) => `${Math.round(x * scale)} ${Math.round(y * scale + top)}`
-const swipe = async (x1, y1, x2, y2, ms = 250) => { await sh(`input swipe ${px(x1, y1)} ${px(x2, y2)} ${ms}`); await sleep(600) }
+const swipe = async (x1, y1, x2, y2, ms = 250) => {
+  await page.evaluate(() => { window.touches.length = 0 })
+  await finger.swipe(...px(x1, y1).split(' ').map(Number), ...px(x2, y2).split(' ').map(Number), ms)
+  // 页面卡住时触摸会晚一两秒才处理，等到松手之后再看
+  for (let i = 0; i < 20 && !(await page.evaluate(() => window.touches.some((t) => t[0] === '>end' || t[0] === '>cancel'))); i++) await sleep(250)
+  await calm()
+  await sleep(400)
+}
 const tap = async (target) => {
   const box = await (typeof target === 'string' ? page.locator(target).first() : target).boundingBox()
   await sh(`input tap ${px(box.x + box.width / 2, box.y + box.height / 2)}`)
@@ -95,6 +102,7 @@ const about = `系统 ${await sh('getprop ro.build.version.release')}，${(await
 console.log(about)
 results.push(about)
 await sh('settings put secure show_ime_with_hard_keyboard 1')
+const finger = await device.openFinger()
 await launch()
 await attach()
 await page.evaluate(async (seed) => { for (const [name, value] of Object.entries(seed)) await window.__TAURI_INTERNALS__.invoke('kv_set', { name, value }) }, seed)
@@ -113,8 +121,7 @@ for (const wait of [0, 500, 1500, 3000]) {
   await attach()
   await sleep(wait)
   await page.evaluate(() => { window.touches.length = 0; window.touches.push(['info', visualViewport.scale, visualViewport.height, innerWidth, matchMedia('(max-width: 760px)').matches, getSelection()?.type, document.activeElement?.className, Math.round(performance.now())]) })
-  await sh(`input swipe ${px(150, 400)} ${px(350, 400)} 250`)
-  await sleep(900)
+  await swipe(150, 400, 350, 400)
   const line = `冷启动后 ${wait}ms 右滑：侧栏${(await state()).drawer ? '拉出' : '没有拉出'}`
   results.push(line)
   console.log(line, JSON.stringify(await page.evaluate(() => window.touches.filter((t) => /^>/.test(t[0])))))
@@ -408,5 +415,6 @@ await step('应用设为深色，系统是浅色', async () => {
 })
 await shot('结束')
 fs.writeFileSync(path.join(out, 'results.txt'), results.join('\n') + '\n')
+finger.close()
 page.close()
 process.exit(results.some((r) => r.startsWith('失败')) ? 1 : 0)

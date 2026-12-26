@@ -57,20 +57,58 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-linux-android
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npx tauri android init --ci --skip-targets-install
+      - run: node scripts/native-icon.mjs --install android
+      - run: node scripts/android-activity.mjs
+      - run: npx tauri android build --ci --apk --target x86_64
+      - name: Sign with a throwaway key
+        run: |
+          set -euo pipefail
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$JAVA_HOME/bin/keytool" -genkeypair -keystore check.jks -storepass checkcheck -alias check -keyalg RSA -keysize 2048 -validity 30 -dname CN=check
+          "$tools/zipalign" -P 16 -f 4 src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk app-universal-debug.apk
+          "$tools/apksigner" sign --ks check.jks --ks-pass pass:checkcheck app-universal-debug.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-apk
+          path: app-universal-debug.apk
+          if-no-files-found: error
+          retention-days: 1
+
   check:
-    needs: build
-    if: always() && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    needs: [build, release]
+    if: always() && needs.release.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { image: android-36.1, apk: new, run: check }
-          - { image: android-37.2, apk: new, run: check }
-          - { image: android-35, apk: new, run: finger }
           - { image: android-37.0, apk: new, run: finger }
           - { image: android-37.2, apk: new, run: finger }
+          - { image: android-35, apk: new, run: finger }
+          - { image: android-37.2, apk: new, run: check }
+          - { image: android-34, apk: release, run: smoke }
+          - { image: android-37.2, apk: release, run: smoke }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +125,9 @@ jobs:
           set -euo pipefail
           id=${{ github.run_id }}
           if [[ "${{ matrix.apk }}" == old || "${{ needs.build.result }}" == skipped ]]; then id=$(cat tests/android-check/apk-run); fi
-          gh run download "$id" --repo "$GITHUB_REPOSITORY" -n debug-apk -D apk
+          name=debug-apk
+          if [[ "${{ matrix.apk }}" == release ]]; then id=${{ github.run_id }}; name=release-apk; fi
+          gh run download "$id" --repo "$GITHUB_REPOSITORY" -n "$name" -D apk
           ls -la apk
       - name: Start emulator
         timeout-minutes: 12
