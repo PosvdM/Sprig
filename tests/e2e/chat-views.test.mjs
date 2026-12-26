@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { askDeleteMessage, closeSettings, openSettings, sendAndWait, waitIdle } from './ui.mjs'
+import { askDeleteMessage, closeSettings, openSettings, preferSideBySide, sendAndWait, versionNumber, waitIdle } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -73,93 +73,48 @@ async function addAssistant(dialog, { name, providerName, model, mode = 'chat', 
   await dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
 }
 
-async function assertHoverTimestampsStable(page) {
-  // 先移开鼠标确保非悬停态
+/** 时间不用悬停就能看到：提问的在气泡里，回复的在正文下方的操作栏末尾。悬停不改变布局。 */
+async function assertTimes(page) {
   await page.mouse.move(4, 4)
   await page.waitForTimeout(160)
-
-  const articleSel = 'article.ch-msg'
-  const before = await page.evaluate((sel) => {
-    const articles = Array.from(document.querySelectorAll(sel))
-    const times = Array.from(document.querySelectorAll('.sp-message-time'))
-    return {
-      rects: articles.map((el) => {
-        const r = el.getBoundingClientRect()
-        return { top: r.top, height: r.height }
-      }),
-      opacities: times.map((el) => Number(getComputedStyle(el).opacity)),
-      texts: times.map((el) => el.textContent?.trim() ?? ''),
+  const measure = () => page.evaluate(() => {
+    const box = (el) => {
+      const { top, left, right, bottom } = el.getBoundingClientRect()
+      return { top, left, right, bottom }
     }
-  }, articleSel)
-
-  assert.ok(before.texts.length >= 2, `应至少包含 2 个时间戳`)
-  for (const text of before.texts) {
-    assert.match(text, /^\d{2}\/\d{2} \d{2}:\d{2}$/, `时间格式应为 MM/DD HH:mm，实际：${text}`)
+    return Array.from(document.querySelectorAll('article.ch-msg'), (el) => {
+      const time = el.querySelector('.sp-message-time')
+      return {
+        article: box(el),
+        text: time.textContent,
+        opacity: getComputedStyle(time).opacity,
+        time: box(time),
+        bubble: el.matches('.is-user') ? box(el.querySelector('.ch-bubble')) : null,
+        body: box(el.querySelector('.ch-user-text, .ch-md')),
+        lastButton: box(el.querySelector('.ch-tools > button:last-of-type')),
+      }
+    })
+  })
+  const before = await measure()
+  assert.ok(before.length >= 2, '应至少有一条提问和一条回复')
+  for (const { text, opacity, time, bubble, body, lastButton } of before) {
+    assert.match(text, /^\d{2}:\d{2}$/, `当天的时间应显示为 HH:mm，实际：${text}`)
+    assert.equal(opacity, '1')
+    assert.ok(time.top >= body.bottom - 1, '时间应在正文下方')
+    if (bubble) assert.ok(time.bottom <= bubble.bottom && time.right <= bubble.right, '提问的时间应在气泡内')
+    else assert.ok(time.left >= lastButton.right && Math.abs((time.top + time.bottom) - (lastButton.top + lastButton.bottom)) < 8, '回复的时间应与操作按钮同行，排在后面')
   }
-  for (const op of before.opacities) {
-    assert.equal(op, 0, `未悬停时时间戳应透明隐藏`)
-  }
-
-  // 悬停第一条消息，整段所有时间戳同时可见，且消息几何位置无跳动
-  await page.locator(articleSel).first().hover()
+  await page.locator('article.ch-msg').first().hover()
   await page.waitForTimeout(180)
-
-  const after = await page.evaluate((sel) => {
-    const articles = Array.from(document.querySelectorAll(sel))
-    const times = Array.from(document.querySelectorAll('.sp-message-time'))
-    const userMsg = document.querySelector('article.ch-msg.is-user')
-    const userTime = userMsg?.querySelector('.sp-message-time')?.getBoundingClientRect()
-    const userBubble = userMsg?.querySelector('.ch-user-text')?.getBoundingClientRect()
-    const assistantMsg = document.querySelector('article.ch-msg.is-assistant')
-    const modelEl = assistantMsg?.querySelector('.ch-meta-model')?.getBoundingClientRect()
-    const assistantTime = assistantMsg?.querySelector('.sp-message-time')?.getBoundingClientRect()
-    return {
-      rects: articles.map((el) => {
-        const r = el.getBoundingClientRect()
-        return { top: r.top, height: r.height }
-      }),
-      opacities: times.map((el) => Number(getComputedStyle(el).opacity)),
-      userTimeAboveBubble: Boolean(userTime && userBubble && userTime.bottom <= userBubble.top + 2),
-      assistantTimeBesideModel: Boolean(modelEl && assistantTime && Math.abs(modelEl.top - assistantTime.top) < 28),
-    }
-  }, articleSel)
-
-  for (const op of after.opacities) {
-    assert.equal(op, 1, `悬停任一条消息后整段所有时间戳应全部显现`)
-  }
-  assert.equal(after.userTimeAboveBubble, true, `提问时间戳应位于提问气泡上方`)
-  assert.equal(after.assistantTimeBesideModel, true, `助手时间戳应位于模型名旁`)
-  assert.equal(after.rects.length, before.rects.length)
-  for (let i = 0; i < before.rects.length; i++) {
-    assert.ok(
-      Math.abs(after.rects[i].top - before.rects[i].top) <= 0.5 &&
-        Math.abs(after.rects[i].height - before.rects[i].height) <= 0.5,
-      `悬停显示时间戳不得产生布局跳动：before=${JSON.stringify(before.rects[i])}, after=${JSON.stringify(after.rects[i])}`,
-    )
-  }
+  assert.deepEqual((await measure()).map((m) => m.article), before.map((m) => m.article), '悬停不得改变布局')
 }
 
-async function assertCompareContextOutside(wrapLocator, expectedText) {
-  const result = await wrapLocator.evaluate((wrap) => {
-    const head = wrap.querySelector('.sp-compare-head')
-    const ctx = head?.querySelector('.sp-compare-context')
-    const label = ctx?.querySelector('.sp-compare-context-label')?.textContent?.trim() ?? ''
-    const num = ctx?.querySelector('.sp-compare-pager-num')?.textContent?.trim() ?? ''
-    const cards = Array.from(wrap.querySelectorAll('.sp-compare .sp-version'))
-    const inlinePagers = cards.reduce(
-      (sum, card) => sum + card.querySelectorAll('.ch-ver').length,
-      0,
-    )
-    const headRect = head?.getBoundingClientRect()
-    const ctxRect = ctx?.getBoundingClientRect()
-    const atRightEnd = Boolean(headRect && ctxRect && Math.abs(ctxRect.right - headRect.right) <= 4)
-    return { hasCtx: Boolean(ctx), label, num, inlinePagers, atRightEnd }
-  })
-  assert.equal(result.hasCtx, true, `对比区顶部必须显示上下文切换器`)
-  assert.equal(result.label, '上下文', `对比区顶部切换器必须标明「上下文」`)
-  assert.equal(result.num, expectedText, `对比区顶部上下文计数应为 ${expectedText}，实际：${result.num}`)
-  assert.equal(result.inlinePagers, 0, `助手并排卡片内不得保留原版本切换器`)
-  assert.equal(result.atRightEnd, true, `上下文切换器必须位于对比区顶部最右端`)
+/** 对比区的版本切换器在卡片下方，卡片内没有。 */
+async function assertSwitcherBelowCards(wrap, expected) {
+  assert.equal(await versionNumber(wrap.locator('.sp-compare-foot')), expected)
+  assert.equal(await wrap.locator('.sp-version .ch-switch').count(), 0, '对比卡片内不得有版本切换器')
+  const [cards, foot] = await Promise.all([wrap.locator('.sp-compare').boundingBox(), wrap.locator('.sp-compare-foot').boundingBox()])
+  assert.ok(foot.y >= cards.y + cards.height, '版本切换器应在卡片下方')
 }
 
 describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { concurrency: 1 }, () => {
@@ -183,7 +138,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
     await mockB?.close()
   })
 
-  it('1. 悬停整段显示 MM/DD HH:mm 且无布局跳动，编辑助手回复保存为新版本不发请求', async () => {
+  it('1. 提问的时间在气泡内、回复的时间在末尾，编辑助手回复保存为新版本不发请求', async () => {
     mockA.reset()
     mockB.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
@@ -203,10 +158,9 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       mockA.enqueueStreamText(['第二轮延续回答。'], 10)
       await sendAndWait(page, '第二轮追问')
 
-      //  悬停整段时间戳与无跳动校验
-      await assertHoverTimestampsStable(page)
+      await assertTimes(page)
 
-      //  编辑第一轮助手回复：保存为同级新版本，不发网络请求，原文和后续保留
+      // 编辑第一轮助手回复：保存为同级新版本，不发网络请求，原文和后续保留
       const reqCountBeforeEdit = mockA.chatRequests().length
       const editedReply = page.locator('article.ch-msg.is-assistant').nth(0)
       await editedReply.locator('button[aria-label="编辑"]').click()
@@ -214,12 +168,18 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await editedReply.getByRole('button', { name: '保存为新版本' }).click()
 
       assert.equal(mockA.chatRequests().length, reqCountBeforeEdit, '编辑助手回复不得发送网络请求')
+      assert.equal((await editedReply.locator('.ch-md').innerText()).trim(), '第一轮手工润色版回答。')
+      assert.equal(await versionNumber(editedReply), '2/2')
+      assert.equal(await page.locator('article.ch-msg.is-user').count(), 1)
+
+      // 并排查看两个版本
+      await editedReply.getByRole('button', { name: '并排' }).click()
       const wrap = page.locator('.sp-compare-wrap').first()
       const cards = wrap.locator('.sp-compare .sp-version')
       assert.equal(await cards.count(), 2)
       assert.equal((await cards.nth(1).locator('.ch-md').innerText()).trim(), '第一轮手工润色版回答。')
       assert.ok(await cards.nth(1).evaluate((el) => el.classList.contains('is-context')))
-      await assertCompareContextOutside(wrap, '2/2')
+      await assertSwitcherBelowCards(wrap, '2/2')
 
       // 切回原始回答，验证第二轮延续对话完好保留
       await cards.nth(0).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
@@ -236,6 +196,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
     mockA.reset()
     mockB.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    await preferSideBySide(context)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
@@ -304,7 +265,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await maybeShot(page, 'compare-desktop')
 
       // 版本列表只把当前上下文标为选中
-      await wrap.locator('.sp-compare-pager-num').click()
+      await wrap.locator('.ch-ver-num').click()
       const verDialog = page.getByRole('dialog', { name: /同级版本列表/ })
       await verDialog.waitFor({ state: 'visible' })
       assert.equal(await verDialog.getByRole('option', { name: /版本 1/ }).getAttribute('aria-selected'), 'true')
@@ -336,7 +297,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
           const toolbar = card.querySelector('.ch-tools')
           const more = toolbar?.querySelector('button[aria-label="更多操作"]')
           const edit = toolbar?.querySelector('button[aria-label="编辑"]')
-          const pager = toolbar?.querySelector('.ch-ver')
+          const pager = toolbar?.querySelector('.ch-switch')
           return Boolean(
             more &&
               edit &&
@@ -381,6 +342,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
   it('3. 删除消息弹窗显示精确条数、取消保留消息、确认删除该消息及后代并保留同级', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    await preferSideBySide(context)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)

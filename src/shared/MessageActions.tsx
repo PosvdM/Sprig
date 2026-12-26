@@ -1,19 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { Brain, Check, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
-import type { Message, Provider } from '../contracts'
+import { useLayoutEffect, useRef, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { Check, RotateCcw } from 'lucide-react'
+import type { AnswerView, Message } from '../contracts'
 import { effortLabels } from '../reasoning'
 import { messageCacheUsage } from '../sync/schema'
-import { VersionListPopover } from './VersionListPopover'
+import { useToday } from './useClock'
 import './messages.css'
 
 const INTERNAL_GEMINI_ERROR = /文档|工具|read_document|write_document|写入正文|正文保存失败|模型最后的回复|超出轮次/
 
-function EffortTag({ message }: { message: Message }) {
+export function EffortTag({ message }: { message: Message }) {
   const effort = message.reasoningEffort
   if (message.role !== 'assistant' || !effort) return null
-  return <span className="sp-effort-tag" title={`请求的思考等级 · ${effortLabels[effort]}（${effort}）`}>
-    <Brain size={13} aria-hidden="true" />{effortLabels[effort]}
-  </span>
+  return <span className="sp-effort-tag" title={`请求的思考等级 · ${effortLabels[effort]}（${effort}）`}>{effortLabels[effort]}</span>
 }
 
 export type FormattedCacheRate = {
@@ -32,9 +30,9 @@ function formatCachePercent(cachedTokens: number, promptTokens: number): string 
 }
 
 /**
- * The cache hit rate shown beside an assistant reply's time, or null for a user message. Only a
- * done reply with a valid `cacheUsage` gets a number; any other reply shows a dash. `generating`:
- * a request of the reply is still running, which can go on after its text is done.
+ * The cache hit rate shown at the end of a reply, or null for a user message. Only a done reply
+ * with a valid `cacheUsage` gets a number; any other reply shows a dash. `generating`: a request of
+ * the reply is still running, which can go on after its text is done.
  */
 export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }, generating = message.status === 'pending'): FormattedCacheRate | null {
   if (message.role !== 'assistant') return null
@@ -73,12 +71,19 @@ function durationText(seconds: number): string {
 
 const replyEnds = { done: '完成', error: '中断', cancelled: '停止' }
 
+/** `HH:mm` today, `MM/DD HH:mm` on another day of this year, with the year otherwise. */
+function stampText(d: Date, now: Date): string {
+  const clock = clockText(d).slice(0, 5)
+  if (dayText(d) === dayText(now)) return clock
+  return `${d.getFullYear() === now.getFullYear() ? dayText(d).slice(-5) : dayText(d)} ${clock}`
+}
+
 /**
  * The time shown with a message: when a question was sent, or when a reply ended. A reply being
  * generated has none, and a row without the field shows `updated`. The title of a reply also says
  * when it was started and how long it took.
  */
-export function formatMessageTime(message: Pick<Message, 'role' | 'status' | 'sentAt' | 'finishedAt' | 'updated'>): {
+export function formatMessageTime(message: Pick<Message, 'role' | 'status' | 'sentAt' | 'finishedAt' | 'updated'>, now = Date.now()): {
   text: string
   iso: string
   title: string
@@ -96,35 +101,24 @@ export function formatMessageTime(message: Pick<Message, 'role' | 'status' | 'se
     const start = new Date(sentAt)
     if (seconds > 0) title = `${dayText(start)} ${clockText(start)} 发送，${dayText(start) === dayText(date) ? '' : `${dayText(date)} `}${clockText(date)} ${event}，用时 ${durationText(seconds)}`
   }
-  return {
-    text: `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`,
-    iso: date.toISOString(),
-    title,
-  }
+  return { text: stampText(date, new Date(now)), iso: date.toISOString(), title }
 }
 
-export function MessageTime({ message, generating }: { message: Message; generating?: boolean }) {
-  const formatted = formatMessageTime(message)
+/** 一条消息的时间，见 `formatMessageTime`。 */
+export function MessageTime({ message }: { message: Message }) {
+  const formatted = formatMessageTime(message, useToday())
+  return formatted && <time className="sp-message-time" dateTime={formatted.iso} title={formatted.title}>{formatted.text}</time>
+}
+
+/** 回答末尾的说明：时间、模型、思考等级和缓存命中率。对比卡片的模型和思考等级在卡片顶部，省略 `model`。 */
+export function ReplyInfo({ message, generating, model, provider }: { message: Message; generating?: boolean; model?: string; provider?: string }) {
   const cache = formatCacheUsage(message, generating)
-  if (!formatted && !cache) return null
-  if (!cache) {
-    return (
-      <time className="sp-message-time" dateTime={formatted!.iso} title={formatted!.title}>
-        {formatted!.text}
-      </time>
-    )
-  }
   return (
-    <span className="sp-message-stamp">
-      <EffortTag message={message} />
-      {formatted && (
-        <time className="sp-message-time" dateTime={formatted.iso} title={formatted.title}>
-          {formatted.text}
-        </time>
-      )}
-      <span className="sp-message-cache" title={cache.title} data-cache-state={cache.state}>
-        {cache.text}
-      </span>
+    <span className="sp-reply-info">
+      <MessageTime message={message} />
+      {model && <span className="sp-reply-model" title={provider ? `${model} · ${provider}` : model}>{model}</span>}
+      {model && <EffortTag message={message} />}
+      {cache && <span className="sp-message-cache" title={cache.title} data-cache-state={cache.state}>{cache.text}</span>}
     </span>
   )
 }
@@ -141,7 +135,7 @@ export function replyError(message: Pick<Message, 'mode' | 'error' | 'reasoningE
 }
 
 export type MessageGroupMeta = {
-  activeId: string
+  /** 这条消息显示在对比卡片中。 */
   compare: boolean
   index: number
 }
@@ -156,38 +150,23 @@ function scrollCardIntoRail(rail: HTMLDivElement, card: HTMLElement, behavior: S
   rail.scrollTo({ left: Math.max(0, nextLeft), behavior })
 }
 
-export function MessageGroup({
-  active,
-  siblings,
-  providers,
-  busy,
-  onSelectVersion,
-  onOpenBranchTree,
-  children,
-}: {
+/** 路径上的一条消息。`view` 为 `side` 且同一提问有多个回答时，把它们放进可横向滚动的对比卡片。 */
+export function MessageGroup({ active, siblings, view, switcher, children }: {
   active: Message
   siblings: Message[]
-  providers: Provider[]
-  busy: boolean
-  onSelectVersion: (messageId: string) => void
-  onOpenBranchTree: (messageId: string) => void
+  view: AnswerView
+  /** 对比卡片下方的版本切换器。 */
+  switcher: (active: Message, versions: Message[]) => ReactNode
   children: (message: Message, versions: Message[], selected: boolean, meta: MessageGroupMeta) => ReactNode
 }) {
   const rail = useRef<HTMLDivElement>(null)
-  const versionTriggerRef = useRef<HTMLButtonElement>(null)
-  const [versionOpen, setVersionOpen] = useState(false)
   const versions = siblings.filter((m) => m.role === active.role && m.parentId === active.parentId)
-  const compare = active.role === 'assistant' && Boolean(active.parentId) && versions.length > 1
-  const activeIndex = Math.max(0, versions.findIndex((v) => v.id === active.id))
+  const compare = view === 'side' && active.role === 'assistant' && Boolean(active.parentId) && versions.length > 1
   const pending = versions.find((m) => m.status === 'pending')
   const focusId = pending?.id ?? active.id
   const contextKey = `${active.topicId}:${active.parentId ?? ''}`
   const lastContext = useRef<string>(contextKey)
   const lastPending = useRef<string | undefined>(undefined)
-
-  useEffect(() => {
-    if (!compare) setVersionOpen(false)
-  }, [compare])
 
   useLayoutEffect(() => {
     if (lastContext.current !== contextKey) {
@@ -217,7 +196,7 @@ export function MessageGroup({
     const row = rail.current
     if (!row) return
     const firstCard = row.querySelector<HTMLElement>('.sp-version')
-    const gap = Number.parseFloat(getComputedStyle(row).columnGap || '14') || 14
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap || '12') || 12
     const step = firstCard ? firstCard.getBoundingClientRect().width + gap : row.clientWidth * 0.85
     row.scrollBy({ left: dir * step, behavior: 'smooth' })
   }
@@ -249,62 +228,17 @@ export function MessageGroup({
   }
 
   if (!compare) {
-    return children(active, versions, true, { activeId: active.id, compare: false, index: activeIndex })
+    return children(active, versions, true, { compare: false, index: Math.max(0, versions.findIndex((v) => v.id === active.id)) })
   }
-
-  const canPrev = activeIndex > 0
-  const canNext = activeIndex < versions.length - 1
 
   return (
     <div className="sp-compare-wrap">
-      <div className="sp-compare-head">
-        <span className="sp-compare-label">{versions.length} 个回答</span>
-        <div
-          className="sp-compare-context"
-          role="group"
-          aria-label={`当前上下文版本 ${activeIndex + 1}/${versions.length}`}
-        >
-          <span className="sp-compare-context-label">上下文</span>
-          <button
-            type="button"
-            className="sp-compare-pager-btn"
-            aria-label="上一上下文版本"
-            title={busy ? '正在生成回复，暂不可切换上下文' : '切换上一版本为上下文'}
-            disabled={busy || !canPrev}
-            onClick={() => !busy && canPrev && onSelectVersion(versions[activeIndex - 1].id)}
-          >
-            <ChevronLeft size={14} strokeWidth={1.85} />
-          </button>
-          <button
-            ref={versionTriggerRef}
-            type="button"
-            className="sp-compare-pager-num"
-            title="打开同级版本列表"
-            aria-haspopup="dialog"
-            aria-expanded={versionOpen}
-            aria-label={`当前上下文第 ${activeIndex + 1} 个版本，共 ${versions.length} 个，打开版本列表`}
-            onClick={() => setVersionOpen((v) => !v)}
-          >
-            {activeIndex + 1}/{versions.length}
-          </button>
-          <button
-            type="button"
-            className="sp-compare-pager-btn"
-            aria-label="下一上下文版本"
-            title={busy ? '正在生成回复，暂不可切换上下文' : '切换下一版本为上下文'}
-            disabled={busy || !canNext}
-            onClick={() => !busy && canNext && onSelectVersion(versions[activeIndex + 1].id)}
-          >
-            <ChevronRight size={14} strokeWidth={1.85} />
-          </button>
-        </div>
-      </div>
       <div
         className={'sp-compare' + (versions.length > 2 ? ' has-more' : '')}
         ref={rail}
         tabIndex={0}
         role="region"
-        aria-label="对比回答列表，可用左右方向键横向浏览"
+        aria-label={`并排显示的 ${versions.length} 个回答，可用左右方向键横向浏览`}
         onKeyDown={onRailKeyDown}
         onFocusCapture={onRailFocusCapture}
       >
@@ -314,26 +248,11 @@ export function MessageGroup({
             data-version-index={index + 1}
             className={'sp-version' + (m.id === active.id ? ' is-context' : '') + (m.status === 'pending' ? ' is-pending' : '')}
           >
-            {children(m, versions, m.id === active.id, { activeId: active.id, compare: true, index })}
+            {children(m, versions, m.id === active.id, { compare: true, index })}
           </div>
         ))}
       </div>
-      <VersionListPopover
-        open={versionOpen}
-        anchorEl={versionTriggerRef.current}
-        triggerRef={versionTriggerRef}
-        siblings={versions}
-        activeId={active.id}
-        providers={providers}
-        busy={busy}
-        align="end"
-        preferredPlacement="bottom"
-        onSelectVersion={(id) => {
-          if (!busy) onSelectVersion(id)
-        }}
-        onOpenBranchTree={() => onOpenBranchTree(active.id)}
-        onClose={() => setVersionOpen(false)}
-      />
+      <div className="sp-compare-foot">{switcher(active, versions)}</div>
     </div>
   )
 }

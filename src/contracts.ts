@@ -1,6 +1,8 @@
 // Public contract shared by the chat view, local engine, platform and sync adapters.
 export type Mode = 'chat' | 'gemini'
 export type Theme = 'light' | 'dark' | 'system'
+/** How several answers to one question are shown: only the selected one, or all of them side by side. */
+export type AnswerView = 'single' | 'side'
 // `base`: on a tombstone, the `updated` of the version the deleting device saw. Merging keeps edits newer than it.
 export type Row = { id: string; updated: number; deleted?: boolean; base?: number }
 export type ReasoningEffort = 'none' | 'auto' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent'
@@ -83,8 +85,9 @@ export interface Engine {
   setReasoningEffort(effort: ReasoningOverride['effort'] | null): void
   /**
    * With a reply's id, generates a new sibling of the reply. The new reply becomes the selection
-   * only when the question ends the selected path or its selected reply is the failed last turn;
-   * otherwise the selection stays until `chooseBranch`.
+   * with `select`, or when the question ends the selected path or its selected reply is the failed
+   * last turn; otherwise the selection stays until `chooseBranch`. What followed the earlier reply
+   * stays on its branch either way.
    *
    * With a question's id, answers the question once. Accepted only when the question is the
    * topic's selected message and has no live child; the new reply becomes the selection. Any other
@@ -93,7 +96,7 @@ export interface Engine {
    * `choice` applies to this request only and changes neither the topic nor the assistant; an
    * invalid choice is rejected without a request. While a reply is being generated nothing is sent.
    */
-  retry(messageId: string, choice?: ModelChoice): Promise<void>
+  retry(messageId: string, choice?: ModelChoice, options?: { select?: boolean }): Promise<void>
   /** Copies the path and selects the new topic. A final question becomes an unsent draft. */
   forkTopic(messageId: string): { topicId: string; draft?: string } | void
   cancel(): void
@@ -127,4 +130,7 @@ export interface ViewProps {
   settings: (tab?: Tab, editAssistantId?: string) => void
   sync: () => void
   syncState: 'off' | 'syncing' | 'ok' | 'error'
+  /** Device-local, like the theme. */
+  answers: AnswerView
+  onAnswers: (view: AnswerView) => void
 }

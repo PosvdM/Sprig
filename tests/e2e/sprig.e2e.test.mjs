@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { acceptConfirm, closeSettings, openSettings, sendAndWait } from './ui.mjs'
+import { acceptConfirm, closeSettings, openSettings, sendAndWait, versionNumber } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const API_KEY = 'sk-sprig-e2e-key-01'
@@ -207,23 +207,31 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
         { role: 'user', content: 'U2-分支二追问' },
       ])
 
-      // 重试第 2 轮助手回复：已有有效回答时进入并排对比，保留原上下文，点「设为上下文」后再切换
+      // 重试第 2 轮助手回复：直接显示并选中新回答，旧回答留在上一版本
       mock.enqueueStreamText(['分支二', '重试回答B2-v2'], 15)
       const secondAssistantMsg = page.locator('article.ch-msg.is-assistant').nth(1)
       await secondAssistantMsg.locator('button[aria-label="重试"]').click()
       await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
       await page.locator('article.ch-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
 
+      assert.equal(await page.locator('.sp-compare').count(), 0, '默认只显示选中的回答')
+      assert.equal((await assistantBubbles.nth(1).innerText()).trim(), '分支二重试回答B2-v2')
+      assert.equal(await versionNumber(secondAssistantMsg), '2/2')
+      await secondAssistantMsg.locator('button[aria-label="上一版本"]').click()
+      assert.equal((await assistantBubbles.nth(1).innerText()).trim(), '分支二回答B2')
+
+      // 并排显示两个回答，把新回答设为上下文，再单独显示
+      await secondAssistantMsg.getByRole('button', { name: '并排' }).click()
       const compareWrap = page.locator('.sp-compare-wrap').first()
       const compareVersions = compareWrap.locator('.sp-compare .sp-version')
-      assert.equal(await compareVersions.count(), 2, '重试后应并排展示 2 个同级回答')
-      assert.equal((await compareVersions.nth(0).locator('.ch-md').innerText()).trim(), '分支二回答B2')
-      assert.equal((await compareVersions.nth(1).locator('.ch-md').innerText()).trim(), '分支二重试回答B2-v2')
-      assert.ok(await compareVersions.nth(0).evaluate((el) => el.classList.contains('is-context')), '重试完成后默认保留原有效回答为当前上下文')
-      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/2')
+      assert.deepEqual(await compareVersions.locator('.ch-md').allInnerTexts(), ['分支二回答B2', '分支二重试回答B2-v2'])
+      assert.ok(await compareVersions.nth(0).evaluate((el) => el.classList.contains('is-context')))
       await compareVersions.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
       assert.ok(await compareVersions.nth(1).evaluate((el) => el.classList.contains('is-context')), '点击「设为上下文」后应切换当前上下文')
-      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+      assert.equal(await versionNumber(compareWrap), '2/2')
+      await compareWrap.getByRole('button', { name: '单独' }).click()
+      assert.equal(await page.locator('.sp-compare').count(), 0)
+      assert.equal((await assistantBubbles.nth(1).innerText()).trim(), '分支二重试回答B2-v2')
 
       chats = mock.chatRequests()
       assert.equal(chats.length, 5)
@@ -449,23 +457,22 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
         model: 'gpt-test-stream',
       })
 
-      // 完成一次对话与重试，制造双分支数据并设为版本 2 为当前上下文
+      // 完成一次对话与重试，制造双分支数据，并改为并排显示
       mock.enqueueStreamText(['重载前回答-版本1'], 10)
       await sendAndWait(page, '重载持久化问题')
       mock.enqueueStreamText(['重载前回答-版本2'], 10)
       await page.locator('article.ch-msg.is-assistant').nth(0).locator('button[aria-label="重试"]').click()
       await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
       await page.locator('article.ch-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })
-      const compareCards = page.locator('.sp-compare .sp-version')
-      assert.equal(await compareCards.count(), 2)
-      await compareCards.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
+      await page.getByRole('button', { name: '并排' }).click()
+      assert.equal(await page.locator('.sp-compare .sp-version').count(), 2)
       assert.equal((await page.locator('.sp-version.is-context .ch-md').innerText()).trim(), '重载前回答-版本2')
 
-      // 4a. 执行真实页面重载（reload）
+      // 4a. 执行真实页面重载（reload），选中的版本和显示方式都保留
       await page.reload({ waitUntil: 'networkidle' })
       assert.equal((await page.locator('article.ch-msg.is-user .ch-user-text').nth(0).innerText()).trim(), '重载持久化问题')
       assert.equal((await page.locator('.sp-version.is-context .ch-md').innerText()).trim(), '重载前回答-版本2')
-      assert.equal((await page.locator('.sp-compare-wrap .sp-compare-pager-num').innerText()).trim(), '2/2')
+      assert.equal(await versionNumber(page.locator('.sp-compare-wrap')), '2/2')
 
       // 浏览器平台下秘密仅存于内存，重载后直接发消息应明确提示缺少 API Key，而非静默失败
       await sendAndWait(page, '重载后未重填Key发送')
@@ -528,7 +535,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.ok(overflow <= 1, `窄屏出现横向溢出：${overflow}px`)
       await page.locator('button[aria-label="打开话题列表"]').click()
       await page.locator('aside.ch-side.is-open').waitFor({ state: 'visible' })
-      await page.locator('aside.ch-side button[aria-label="关闭"]').click()
+      await page.locator('.ch-scrim.is-side').click({ position: { x: 380, y: 420 } })
       await page.locator('aside.ch-side').waitFor({ state: 'hidden' })
 
       // 窄屏发送消息，打开和关闭分支面板

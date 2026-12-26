@@ -215,7 +215,7 @@ export function useDismissLayer({
 }
 
 /**
- * 浮层在 body 末尾，打开时把焦点移到 `initial` 匹配的第一个元素，关闭时还给触发按钮。
+ * 浮层在 body 末尾，打开时把焦点移到 `initial` 匹配的第一个元素，也可以是浮层本身，关闭时还给触发按钮。
  * 关闭时焦点已移到别处（如确认框或重命名输入框）则不抢回。
  */
 export function useFloatingFocus({ open, popoverRef, anchorEl, initial }: {
@@ -231,7 +231,10 @@ export function useFloatingFocus({ open, popoverRef, anchorEl, initial }: {
     if (!open) return
     const before = document.activeElement
     const panel = popoverRef.current
-    const raf = initial ? window.requestAnimationFrame(() => popoverRef.current?.querySelector<HTMLElement>(initial)?.focus({ preventScroll: true })) : 0
+    const raf = initial ? window.requestAnimationFrame(() => {
+      const target = popoverRef.current?.matches(initial) ? popoverRef.current : popoverRef.current?.querySelector<HTMLElement>(initial)
+      target?.focus({ preventScroll: true })
+    }) : 0
     return () => {
       window.cancelAnimationFrame(raf)
       const active = document.activeElement

@@ -14,6 +14,8 @@ import { MessageItem, type MessageActions } from './MessageItem'
 import { Icon, Sprig } from './parts'
 import { Sidebar } from './Sidebar'
 import { conversation, leafCount, redactText, topicsOf } from './tree'
+import { useDrawerSwipe } from './useDrawerSwipe'
+import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
 
 function useMedia(query: string) {
@@ -31,18 +33,28 @@ function useMedia(query: string) {
 /**
  * 软键盘只缩小可视区域时（iOS、Android Chrome 默认行为），把整个界面压到可视区域内，
  * 输入框贴在键盘上方，顶栏不被推出屏幕。布局本身会随键盘缩小时（Android WebView
- * adjustResize）差值为 0，不做处理；双指缩放时也不处理。
+ * adjustResize）差值为 0，不需要处理。双指缩放时都不处理。
+ *
+ * 在聊天界面里打字时，高度比没有键盘时少很多就算键盘已弹出，标记为 `data-keyboard`。
  */
 function useKeyboardFit(ref: { current: HTMLElement | null }) {
   useEffect(() => {
     const vv = window.visualViewport
     const el = ref.current
     if (!vv || !el) return
+    let width = 0
+    let tallest = 0
     const fit = () => {
-      const full = document.documentElement.clientHeight
-      const shrunk = Math.abs(vv.scale - 1) < 0.01 && full - vv.height > 80
+      const { clientWidth, clientHeight: full } = document.documentElement
+      const still = Math.abs(vv.scale - 1) < 0.01
+      const shrunk = still && full - vv.height > 80
       el.style.height = shrunk ? vv.height + 'px' : ''
       el.style.transform = shrunk ? `translateY(${vv.offsetTop}px)` : ''
+      const active = document.activeElement
+      const typing = el.contains(active) && Boolean(active?.matches('textarea, input'))
+      tallest = typing && clientWidth === width ? Math.max(tallest, full) : full
+      width = clientWidth
+      el.toggleAttribute('data-keyboard', still && tallest - vv.height > 120)
     }
     vv.addEventListener('resize', fit)
     vv.addEventListener('scroll', fit)
@@ -52,6 +64,7 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
       vv.removeEventListener('scroll', fit)
       el.style.height = ''
       el.style.transform = ''
+      el.removeAttribute('data-keyboard')
     }
   }, [ref])
 }
@@ -67,7 +80,7 @@ const FOLLOW_GAP = 96
 
 type Anchored<T> = (T & { anchorEl: HTMLElement }) | null
 
-export default function ChatView({ state, engine, settings, sync, syncState }: ViewProps) {
+export default function ChatView({ state, engine, settings, sync, syncState, answers, onAnswers }: ViewProps) {
   const assistants = useMemo(() => state.assistants.filter(a => !a.deleted), [state.assistants])
   const providers = useMemo(() => state.providers.filter(p => !p.deleted), [state.providers])
   const assistant = assistants.find(a => a.id === state.assistantId)
@@ -96,8 +109,11 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
   const [deleting, setDeleting] = useState<{ message: Message; ids: Set<string> } | null>(null)
 
   const root = useRef<HTMLDivElement>(null)
+  const sideRef = useRef<HTMLElement>(null)
+  const scrimRef = useRef<HTMLDivElement>(null)
   const branchRef = useRef<HTMLButtonElement>(null)
   useKeyboardFit(root)
+  useDrawerSwipe({ enabled: mobile && !treeOpen, open: drawer, onChange: setDrawer, area: root, drawer: sideRef, scrim: scrimRef })
 
   // 草稿按话题保存在内存中，切换话题后各自保留。
   const drafts = useRef(new Map<string, string>())
@@ -142,10 +158,35 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
     setAway(false)
     el.scrollTo({ top: el.scrollHeight, behavior })
   }, [])
+  // 切换版本或显示方式后，版本切换器留在原来的屏幕位置，可以在原处接着点。
+  const held = useRef<{ switcher: string; top: number } | null>(null)
+  const switcherTop = (parentId: string) =>
+    scroller.current?.querySelector(`[data-switch="${CSS.escape(parentId)}"]`)?.getBoundingClientRect().top
+  const holdSwitch = (m: Message) => {
+    const switcher = m.parentId ?? ''
+    const top = switcherTop(switcher)
+    held.current = top === undefined ? null : { switcher, top }
+  }
   useLayoutEffect(() => { follow() }, [state.topicId, follow])
-  useLayoutEffect(() => { if (stick.current) follow() }, [path.length, last?.id, last?.text, streaming?.text, follow])
+  useLayoutEffect(() => {
+    const before = held.current
+    held.current = null
+    const top = before && switcherTop(before.switcher)
+    if (before && scroller.current && typeof top === 'number') {
+      scroller.current.scrollTop += top - before.top
+      measure()
+    } else if (stick.current) follow()
+  }, [path.length, last?.id, last?.text, streaming?.text, answers, follow, measure])
   // 顶部删除消息或切到短分支时内容变短，但不触发滚动事件，需要重新计算距离。
   useLayoutEffect(() => { if (!stick.current) measure() }, [conv, measure])
+  // 键盘弹出、输入框变高或窗口变化时，停在底部的继续停在底部。
+  useEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const observer = new ResizeObserver(() => { if (stick.current) follow(); else measure() })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [follow, measure])
 
   /* ---------- 操作 ---------- */
 
@@ -179,8 +220,10 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
 
   const retry = (m: Message, choice?: ModelChoice) => {
     if (state.busy) return
-    if (m.role === 'user') stick.current = true
-    run(() => engine.retry(m.id, choice))
+    // 单独显示时直接切到新回答，它就是对话的末尾。并排显示时保留原来的上下文，由用户比较后再选。
+    const select = answers === 'single'
+    if (m.role === 'user' || select) stick.current = true
+    run(() => engine.retry(m.id, choice, { select }))
   }
 
   const locate = (id: string) => {
@@ -207,7 +250,13 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
     }, 260)
   }
 
-  const choose = (id: string) => { if (!state.busy) { setLocalError(null); engine.chooseBranch(id) } }
+  /** 换成同级的另一个版本。 */
+  const choose = (m: Message, id: string) => {
+    if (state.busy) return
+    holdSwitch(m)
+    setLocalError(null)
+    engine.chooseBranch(id)
+  }
 
   const actions: MessageActions = {
     copy: m => {
@@ -226,10 +275,15 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
       run(() => engine.edit(m.id, text))
     },
     more: (message, anchorEl) => setMenu(now => (now?.message.id === message.id ? null : { message, anchorEl })),
-    versions: (message, siblings, anchorEl) => setVersions(now => (now?.message.id === message.id ? null : { message, siblings, anchorEl })),
-    choose,
+    choose: m => choose(m, m.id),
     cancel: () => engine.cancel(),
   }
+
+  const switcher = (message: Message, siblings: Message[]) => (
+    <VersionSwitch message={message} versions={siblings} busy={state.busy} view={answers} onStep={id => choose(message, id)}
+      onList={anchorEl => setVersions(now => (now?.message.id === message.id ? null : { message, siblings, anchorEl }))}
+      onView={message.role === 'assistant' ? view => { holdSwitch(message); onAnswers(view) } : undefined} />
+  )
 
   const menuItems: ActionMenuItem[] = menu ? [
     {
@@ -257,9 +311,9 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
 
   return (
     <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')}>
-      <Sidebar state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
+      <Sidebar asideRef={sideRef} state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
         open={sideShown} overlay={mobile} covered={compact && treeOpen} onClose={() => setDrawer(false)} />
-      {mobile && drawer && <div className="ch-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />}
+      {mobile && <div ref={scrimRef} className={'ch-scrim is-side' + (drawer ? ' is-open' : '')} onClick={() => setDrawer(false)} aria-hidden="true" />}
 
       <main className="ch-main" inert={(mobile && drawer) || (compact && treeOpen)}>
         <header className="ch-bar">
@@ -277,9 +331,9 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
               onPick={() => setPickerOpen(true)} settings={settings} />}
             {path.map((active, i) => (
               <MessageGroup key={active.role === 'assistant' ? 'reply:' + (active.parentId ?? active.id) : active.id}
-                active={active} siblings={conv.siblings(active)} providers={providers} busy={state.busy} onSelectVersion={choose} onOpenBranchTree={showInTree}>
+                active={active} siblings={conv.siblings(active)} view={answers} switcher={switcher}>
                 {(m, siblings, selected, meta) => (
-                  <MessageItem key={m.id} message={m} siblings={siblings} selected={selected} meta={meta}
+                  <MessageItem key={m.id} message={m} selected={selected} meta={meta} switcher={!meta.compare && siblings.length > 1 && switcher(m, siblings)}
                     model={m.model || model.choice?.model || assistant?.name || '助手'} provider={providerNameFor(providers, m.providerId)}
                     busy={state.busy} editing={editing === m.id} copied={copied === m.id} menuOpen={menu?.message.id === m.id}
                     generation={state.generation?.messageId === m.id ? state.generation : undefined}
@@ -310,7 +364,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
         onSelect={choice => { if (source) retry(source, choice) }} onOpenSettings={settings} onClose={() => setRetryPicker(null)} />
       <VersionListPopover open={Boolean(versions)} anchorEl={versions?.anchorEl ?? null} siblings={versions?.siblings ?? []} activeId={versions?.message.id ?? ''}
         providers={providers} busy={state.busy} align={versions?.message.role === 'user' ? 'end' : 'start'}
-        onSelectVersion={choose} onOpenBranchTree={() => { if (versions) showInTree(versions.message.id) }} onClose={() => setVersions(null)} />
+        onSelectVersion={id => { if (versions) choose(versions.message, id) }} onOpenBranchTree={() => { if (versions) showInTree(versions.message.id) }} onClose={() => setVersions(null)} />
       <ActionMenuPopover open={Boolean(menu)} label="消息更多操作" anchorEl={menu?.anchorEl} align={menu?.message.role === 'user' ? 'end' : 'start'}
         preferredPlacement="top" items={menuItems} onClose={() => setMenu(null)} />
       {deleting && (

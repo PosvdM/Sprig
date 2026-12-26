@@ -1,47 +1,40 @@
-/* 消息时间、并排对比和未回答提问的样式。颜色变量见 src/app/theme.css。 */
+/* 消息时间、并排对比和未回答提问的样式。颜色和圆角变量见 src/app/theme.css。 */
 
-/* 时间和缓存命中率始终占位，悬停显现时不改变布局。 */
-.sp-message-stamp { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 8px; min-width: 0; max-width: 100%; }
-.sp-effort-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; color: var(--c-muted); user-select: none; }
-.sp-message-time, .sp-message-cache { display: inline-block; min-height: 18px; font-size: 12px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--c-muted); opacity: 0; transition: opacity 120ms ease; user-select: none; }
-.sp-message-cache { max-width: 100%; cursor: default; }
-.ch-msg.is-user > .sp-message-time { margin: 0 6px 4px; }
-.ch-thread:has(article:hover, article :focus-visible) :is(.sp-message-time, .sp-message-cache) { opacity: 1; }
+.sp-message-time, .sp-reply-info { font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--c-muted); user-select: none; }
+/* 回答末尾的时间、模型、思考等级和缓存命中率，用间隔号分开。 */
+.sp-reply-info { display: inline-flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.sp-reply-info > * { min-width: 0; white-space: nowrap; }
+.sp-reply-info > * + *::before { content: "·"; margin: 0 6px; color: var(--c-muted); }
+.sp-reply-info .sp-message-time { color: var(--c-ink-2); }
+.sp-reply-model { overflow: hidden; text-overflow: ellipsis; }
+.sp-effort-tag { white-space: nowrap; color: var(--c-muted); user-select: none; }
 
 /* 并排对比 */
-.sp-compare-wrap { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; margin-bottom: 14px; }
-.sp-compare-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding-left: 4px; }
-.sp-compare-label { font-size: 13px; color: var(--c-muted); white-space: nowrap; }
-.sp-compare-context { display: inline-flex; align-items: center; flex: none; height: 30px; padding: 0 3px 0 10px; border-radius: 11px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--c-leaf-ink); background: var(--c-leaf-soft); }
-.sp-compare-context-label { margin-right: 4px; user-select: none; }
-.sp-compare-context button { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 8px; color: inherit; background: none; cursor: pointer; }
-.sp-compare-context button.sp-compare-pager-num { width: auto; padding: 0 4px; font-size: 12px; font-weight: 600; }
-.sp-compare-context button:hover:not(:disabled) { background: var(--c-hover); }
-.sp-compare-context button:disabled { opacity: .4; cursor: default; }
-
-.sp-compare { display: grid; grid-auto-flow: column; grid-auto-columns: calc(50% - 7px); gap: 14px; min-width: 0; max-width: 100%; padding: 2px 2px 8px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; border-radius: 18px; }
-.sp-compare.has-more { grid-auto-columns: calc(46% - 7px); }
+.sp-compare-wrap { min-width: 0; max-width: 100%; margin-bottom: 32px; }
+.sp-compare-wrap:last-child { margin-bottom: 0; }
+.sp-compare { display: grid; grid-auto-flow: column; grid-auto-columns: calc(50% - 6px); gap: 12px; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; border-radius: var(--r-m); }
+.sp-compare.has-more { grid-auto-columns: calc(46% - 6px); }
 .sp-compare:focus-visible { outline: 2px solid var(--c-ring); outline-offset: 2px; }
-.sp-version { display: flex; flex-direction: column; min-width: 0; max-height: min(68dvh, 620px); padding: 12px 16px 8px; border-radius: 18px; background: var(--c-sunken); box-shadow: inset 0 0 0 1px transparent; scroll-snap-align: start; overflow-wrap: anywhere; }
-.sp-version.is-context { background: var(--c-raised); box-shadow: inset 0 0 0 1.5px var(--c-leaf); }
+.sp-version { display: flex; flex-direction: column; min-width: 0; max-height: min(68dvh, 620px); padding: 8px 14px 6px; border: 1px solid var(--c-line); border-radius: var(--r-m); background: var(--c-sunken); scroll-snap-align: start; overflow-wrap: anywhere; }
+.sp-version.is-context { border-color: var(--c-leaf); background: var(--c-raised); }
 .sp-version:has(.is-editing) { max-height: none; }
 .sp-version > article { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0; }
-/* 第一行是编号、模型和上下文按钮，第二行是服务商、时间和缓存。 */
-.sp-version .ch-meta { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; margin-bottom: 8px; }
-.sp-version .ch-meta-id { min-height: 28px; }
-.sp-version .ch-meta-sub { grid-column: 1 / -1; min-height: 18px; }
+.sp-version .ch-meta { flex: none; }
+.sp-version .sp-set-context { margin-left: auto; }
 .sp-version .ch-md { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
-.sp-version .ch-tools { flex: none; margin-top: 6px; opacity: 1; }
+.sp-version .ch-tools { flex: none; }
+.sp-compare-foot { display: flex; margin-top: 8px; }
+.sp-compare-foot .ch-switch { margin-left: 0; }
 
-button.sp-set-context { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 10px; border: 0; border-radius: 9px; font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--c-leaf-ink); background: var(--c-leaf-soft); cursor: pointer; transition: filter 120ms ease; }
+button.sp-set-context { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 26px; padding: 0 9px; border: 0; border-radius: var(--r-s); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--c-leaf-ink); background: var(--c-leaf-soft); cursor: pointer; transition: filter 120ms ease; }
 button.sp-set-context:hover:not(:disabled) { filter: brightness(.96); }
-button.sp-set-context.is-selected { opacity: 1; padding: 0 4px; font-weight: 600; background: none; cursor: default; }
+button.sp-set-context.is-selected { opacity: 1; padding: 0; font-weight: 600; background: none; cursor: default; }
 
-button.sp-retry-question { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 11px; border: 0; border-radius: 10px; font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--c-accent-ink); background: var(--c-accent-soft); cursor: pointer; }
+button.sp-retry-question { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-s); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--c-accent-ink); background: var(--c-accent-soft); cursor: pointer; }
 button.sp-retry-question:disabled { opacity: .45; cursor: default; }
-.chat .sp-unanswered-hint { margin: 4px 6px 0; font-size: 12.5px; line-height: 1.5; text-align: right; color: var(--c-muted); overflow-wrap: anywhere; }
+.chat .sp-unanswered-hint { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; text-align: right; color: var(--c-muted); overflow-wrap: anywhere; }
 
 @container (max-width: 640px) {
   .sp-compare, .sp-compare.has-more { grid-auto-columns: 88%; gap: 10px; }
-  .sp-version { max-height: min(64dvh, 520px); padding: 10px 13px 6px; }
+  .sp-version { max-height: min(64dvh, 520px); padding: 6px 13px 8px; }
 }

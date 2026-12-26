@@ -1,5 +1,5 @@
-import { useRef } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, Square } from 'lucide-react'
+import { useRef, type MouseEvent } from 'react'
+import { ArrowDown, ArrowUp, Square } from 'lucide-react'
 import type { Assistant, Engine, Mode, Provider, Topic, ViewProps } from '../contracts'
 import type { EffectiveModel } from '../shared/modelChoice'
 import { ModelPickerPopover } from '../shared/ModelPickerPopover'
@@ -8,7 +8,14 @@ import { AutoText, Icon, isImeEnter } from './parts'
 
 const modes: { id: Mode; label: string }[] = [{ id: 'chat', label: '普通' }, { id: 'gemini', label: '涩涩' }]
 
-/** 输入框，以及决定下一条回复怎样生成的全部选项：模型、思考等级和对话模式。 */
+/** 点输入框里的空白处也能开始输入。按下时处理，避免文本框先失去焦点。 */
+function focusText(e: MouseEvent<HTMLElement>) {
+  if ((e.target as Element).closest('textarea, button')) return
+  e.preventDefault()
+  e.currentTarget.querySelector('textarea')?.focus()
+}
+
+/** 输入框，以及下方决定下一条回复怎样生成的选项：模型、思考等级和对话模式。 */
 export function Composer({ engine, assistant, topic, providers, model, busy, draft, onDraft, onSend, pickerOpen, onPicker, onChanged, away, onBottom, touch, settings }: Pick<ViewProps, 'settings'> & {
   engine: Engine
   assistant: Assistant | undefined
@@ -39,33 +46,10 @@ export function Composer({ engine, assistant, topic, providers, model, busy, dra
 
   return (
     <form className="ch-compose" onSubmit={e => { e.preventDefault(); onSend() }}>
-      <div className="ch-compose-box">
+      <div className="ch-compose-box" onMouseDown={focusText}>
         <AutoText value={draft} onChange={onDraft} disabled={!assistant} placeholder={placeholder}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !isImeEnter(e) && !touch) { e.preventDefault(); onSend() } }} />
         <div className="ch-compose-foot">
-          {assistant && (
-            <div className="ch-gen">
-              <button ref={modelRef} type="button" disabled={busy} aria-haspopup="dialog" aria-expanded={pickerOpen}
-                className={'ch-model' + (model.ready ? '' : ' is-setup') + (model.isOverride ? ' is-override' : '')}
-                aria-label={name ? `切换模型，当前 ${name}` : '选择模型'} title={modelTitle} onClick={() => onPicker(!pickerOpen)}>
-                {model.isOverride && <span className="ch-model-dot" aria-hidden="true" />}
-                <span className="ch-model-text"><bdi>{name || '选择模型'}</bdi></span>
-                <ChevronDown size={13} aria-hidden="true" />
-              </button>
-              <ReasoningPicker assistant={assistant} topic={topic} model={model} engine={engine} settings={settings} disabled={busy} />
-            </div>
-          )}
-          {assistant && (
-            <div className="ch-mode" role="radiogroup" aria-label="对话模式">
-              {modes.map(({ id, label }) => (
-                <button key={id} type="button" role="radio" aria-checked={assistant.mode === id} className={assistant.mode === id ? 'is-on' : ''} disabled={busy}
-                  onClick={() => { if (assistant.mode !== id) engine.saveAssistant({ ...assistant, mode: id, updated: Date.now() }) }}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-          <span className="ch-grow" />
           {away && <Icon className="ch-tobottom" label="回到最新消息" onClick={onBottom}><ArrowDown size={16} /></Icon>}
           {busy ? (
             <button key="stop" type="button" className="ch-send is-stop" aria-label="停止生成" title="停止生成" onClick={() => engine.cancel()}><Square size={13} fill="currentColor" /></button>
@@ -74,6 +58,27 @@ export function Composer({ engine, assistant, topic, providers, model, busy, dra
           )}
         </div>
       </div>
+      {assistant && (
+        <div className="ch-under">
+          <button ref={modelRef} type="button" disabled={busy} aria-haspopup="dialog" aria-expanded={pickerOpen}
+            className={'ch-model' + (model.ready ? '' : ' is-setup') + (model.isOverride ? ' is-override' : '')}
+            aria-label={name ? `切换模型，当前 ${name}` : '选择模型'} title={modelTitle} onClick={() => onPicker(!pickerOpen)}>
+            {model.isOverride && <span className="ch-model-dot" aria-hidden="true" />}
+            <span className="ch-model-text"><bdi>{name || '选择模型'}</bdi></span>
+            {name && model.provider && <small>({model.provider.name})</small>}
+          </button>
+          <ReasoningPicker assistant={assistant} topic={topic} model={model} engine={engine} settings={settings} disabled={busy} />
+          <span className="ch-grow" />
+          <div className="ch-mode" role="radiogroup" aria-label="对话模式">
+            {modes.map(({ id, label }) => (
+              <button key={id} type="button" role="radio" aria-checked={assistant.mode === id} className={assistant.mode === id ? 'is-on' : ''} disabled={busy}
+                onClick={() => { if (assistant.mode !== id) engine.saveAssistant({ ...assistant, mode: id, updated: Date.now() }) }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <ModelPickerPopover open={pickerOpen} mode="topic" anchorEl={modelRef.current} triggerRef={modelRef} providers={providers}
         currentChoice={model.choice} defaultChoice={model.defaultChoice} isTopicOverride={model.isOverride} disabled={busy}
         align="start" preferredPlacement="top"

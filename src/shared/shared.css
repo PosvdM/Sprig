@@ -1,4 +1,4 @@
-/* 浮层、模型选择、版本列表、操作菜单和等待状态。颜色变量见 src/app/theme.css。 */
+/* 浮层、模型选择、版本列表、操作菜单和等待状态。颜色和圆角变量见 src/app/theme.css。 */
 
 .sp-layer,
 .sp-pending {
@@ -54,17 +54,13 @@
   flex-direction: column;
   background: var(--c-raised);
   border: 1px solid var(--c-line);
-  border-radius: 18px;
+  border-radius: var(--r-l);
   box-shadow: var(--c-shadow);
   overflow: hidden;
   max-width: calc(100vw - 20px);
   max-height: min(460px, calc(100dvh - 24px));
   animation: sp-pop-rise 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-
-.sp-effort { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 34px; padding: 0 11px 0 9px; border-radius: 12px; font-size: 13px; white-space: nowrap; color: var(--c-ink-2); }
-.sp-effort svg { color: var(--c-muted); }
-.sp-effort.is-set, .sp-effort.is-set svg { color: var(--c-accent-ink); }
 
 .sp-pop.is-effort { width: 258px; }
 .is-effort .sp-pop-sub { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -87,7 +83,7 @@
   width: auto;
   min-width: 184px;
   max-width: min(260px, calc(100vw - 20px));
-  border-radius: 15px;
+  border-radius: var(--r-m);
 }
 
 .sp-pop.is-sheet {
@@ -98,7 +94,7 @@
   width: auto;
   max-width: none;
   max-height: min(76dvh, 520px);
-  border-radius: 22px;
+  border-radius: var(--r-l);
   animation: sp-sheet-rise 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
@@ -156,7 +152,7 @@
 .sp-pop-close {
   width: 28px;
   height: 28px;
-  border-radius: 9px;
+  border-radius: var(--r-s);
   display: grid;
   place-items: center;
   color: var(--c-muted);
@@ -178,7 +174,7 @@
   margin: 0 12px 8px;
   padding: 0 10px;
   height: 36px;
-  border-radius: 12px;
+  border-radius: var(--r-s);
   background: var(--c-sunken);
   border: 1px solid var(--c-line);
   flex: none;
@@ -212,7 +208,7 @@
 .sp-pop-search-clear {
   width: 20px;
   height: 20px;
-  border-radius: 7px;
+  border-radius: var(--r-xs);
   display: grid;
   place-items: center;
   color: var(--c-muted);
@@ -232,7 +228,7 @@
   gap: 8px;
   margin: 0 12px 8px;
   padding: 7px 10px;
-  border-radius: 12px;
+  border-radius: var(--r-s);
   background: var(--c-accent-soft);
   border: 1px solid color-mix(in srgb, var(--c-accent) 22%, transparent);
   flex: none;
@@ -265,7 +261,7 @@
   gap: 4px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: var(--r-s);
   background: var(--c-raised);
   border: 1px solid var(--c-line-2);
   font-size: 12px;
@@ -327,7 +323,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 11px;
+  border-radius: var(--r-s);
   text-align: left;
   font-size: 13px;
   color: var(--c-ink);
@@ -371,7 +367,7 @@
   align-items: center;
   height: 18px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: var(--r-xs);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
@@ -419,7 +415,7 @@
   gap: 6px;
   height: 34px;
   padding: 0 12px;
-  border-radius: 11px;
+  border-radius: var(--r-s);
   font-size: 12.5px;
   font-weight: 500;
   color: var(--c-ink-2);
@@ -444,7 +440,7 @@
   flex-direction: column;
   gap: 5px;
   padding: 9px 11px;
-  border-radius: 13px;
+  border-radius: var(--r-m);
   border: 1px solid var(--c-line);
   background: var(--c-sunken);
   text-align: left;
@@ -530,7 +526,7 @@
   align-items: center;
   gap: 9px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--r-s);
   font-size: 13px;
   color: var(--c-ink);
   text-align: left;
@@ -576,7 +572,7 @@
 }
 
 /* 确认框 */
-.sp-confirm { width: min(380px, 92vw); margin: auto; padding: 0; border: 0; border-radius: 22px; font: 14px/1.65 var(--c-font); text-align: left; color: var(--c-ink); background: var(--c-raised); box-shadow: var(--c-shadow); }
+.sp-confirm { width: min(380px, 92vw); margin: auto; padding: 0; border: 0; border-radius: var(--r-l); font: 14px/1.65 var(--c-font); text-align: left; color: var(--c-ink); background: var(--c-raised); box-shadow: var(--c-shadow); }
 .sp-confirm::backdrop { background: var(--c-scrim); }
 .sp-confirm-body { padding: 24px 24px 20px; }
 .sp-confirm h2 { margin: 0; font-size: 16.5px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
@@ -591,7 +587,7 @@
   gap: 8px;
   max-width: 100%;
   padding: 9px 13px;
-  border-radius: 13px;
+  border-radius: var(--r-s);
   background: var(--c-sunken);
   border: 1px solid var(--c-line);
   font-size: 13px;
@@ -660,7 +656,7 @@
   gap: 4px;
   height: 24px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: var(--r-xs);
   border: 1px solid var(--c-line-2);
   background: var(--c-raised);
   color: var(--c-ink-2);

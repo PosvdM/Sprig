@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Brain, Check, Settings2, X } from 'lucide-react'
+import { Check, Settings2, X } from 'lucide-react'
 import type { Assistant, ReasoningOverride, Topic, ViewProps } from '../contracts'
 import { effortLabels, resolveReasoning } from '../reasoning'
 import { modelChoiceEquals, type EffectiveModel } from './modelChoice'
@@ -61,9 +61,8 @@ function Menu({ engine, disabled, settings, assistantId, modelName, resolved }:
   return <>
     <button ref={triggerRef} type="button" disabled={disabled} aria-haspopup="dialog" aria-expanded={open}
       aria-label={`思考等级，当前${current}`} title={disabled ? '正在生成回复，暂不可切换思考等级' : `思考等级 · ${current}`}
-      className={`sp-effort${effort ? ' is-set' : ''}`} onClick={() => setOpen(!open)}>
-      <Brain size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{effort ? current : '思考'}</span>
+      className="sp-effort" onClick={() => setOpen(!open)}>
+      {effort ? current : '思考'}
     </button>
     {open && createPortal(
       <div className="sp-layer">

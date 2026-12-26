@@ -476,6 +476,24 @@ describe('side-by-side replies', () => {
     await ctx.engine.retry(failed2.id)
     expect(path(ctx).map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2', '', 'Q3', 'A3'])
   })
+
+  it('selects the new reply at once with `select`, and what followed the earlier reply stays on its branch', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => text('A1'), () => text('A2'))
+    await ctx.engine.send('Q1')
+    await ctx.engine.send('Q2')
+    const a1 = path(ctx)[1]
+    ctx.replies.push(() => text('A1b'))
+    const retrying = ctx.engine.retry(a1.id, undefined, { select: true })
+    expect(path(ctx).map((m) => m.status)).toEqual(['done', 'pending'])
+    await retrying
+    expect(path(ctx).map((m) => m.text)).toEqual(['Q1', 'A1b'])
+    ctx.replies.push(() => text('B2'))
+    await ctx.engine.send('Q2b')
+    expect(ctx.calls[3].body.messages.map((m: any) => m.content)).toEqual(['Q1', 'A1b', 'Q2b'])
+    ctx.engine.chooseBranch(a1.id)
+    expect(path(ctx).map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2', 'A2'])
+  })
 })
 
 describe('deleteMessage', () => {

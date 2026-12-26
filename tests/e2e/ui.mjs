@@ -53,6 +53,20 @@ export async function acceptConfirm(page, action) {
   await dialog.waitFor({ state: 'hidden' })
 }
 
+/** 让随后打开的页面并排显示多个回答，相当于之前点过「并排」。 */
+export async function preferSideBySide(context) {
+  await context.addInitScript(() => {
+    if (!location.protocol.startsWith('http')) return
+    const prefs = JSON.parse(localStorage.getItem('sprig:prefs') ?? '{}')
+    if (!prefs.answers) localStorage.setItem('sprig:prefs', JSON.stringify({ ...prefs, answers: 'side' }))
+  })
+}
+
+/** 版本切换器上的数字，如 `2/3`。 */
+export async function versionNumber(scope) {
+  return (await scope.locator('.ch-ver-num').innerText()).replaceAll(/\s/g, '')
+}
+
 export async function waitIdle(page) {
   await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
   await page.locator('article.ch-msg.is-pending').waitFor({ state: 'hidden', timeout: 15_000 })

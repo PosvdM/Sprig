@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { sendAndWait, waitIdle } from './ui.mjs'
+import { preferSideBySide, sendAndWait, waitIdle } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -245,7 +245,7 @@ async function seedAndOpen(page, viteUrl, seed, { theme }) {
       localStorage.clear()
       localStorage.setItem('sprig:library', JSON.stringify(library))
       localStorage.setItem('sprig:ui', JSON.stringify(uiState))
-      localStorage.setItem('sprig:prefs', JSON.stringify({ theme: viewTheme, chatWidth: 90 }))
+      localStorage.setItem('sprig:prefs', JSON.stringify({ theme: viewTheme, chatWidth: 90, answers: 'side' }))
     },
     { library: seed.library, uiState: seed.ui, viewTheme: theme },
   )
@@ -254,26 +254,20 @@ async function seedAndOpen(page, viteUrl, seed, { theme }) {
 }
 
 async function assertViewCacheBehavior(page, shotPrefix) {
-  const articleSel = 'article.ch-msg'
   const userSel = 'article.ch-msg.is-user'
   const assistantSel = 'article.ch-msg.is-assistant'
 
-  // 1. 核对所有消息的初始隐藏态、用户消息仅时间、助手消息数值与无值
+  // 1. 用户消息只显示时间，助手消息另外显示缓存命中率的数值或「缓存 —」，不用悬停就能看到
   await page.mouse.move(4, 4)
   await page.waitForTimeout(180)
 
   const before = await page.evaluate(
-    ({ articleSel, userSel, assistantSel }) => {
-      const articles = Array.from(document.querySelectorAll(articleSel))
+    ({ userSel, assistantSel }) => {
       const users = Array.from(document.querySelectorAll(userSel))
       const assistants = Array.from(document.querySelectorAll(assistantSel))
       const times = Array.from(document.querySelectorAll('.sp-message-time'))
       const caches = Array.from(document.querySelectorAll('.sp-message-cache'))
       return {
-        articleRects: articles.map((el) => {
-          const r = el.getBoundingClientRect()
-          return { top: r.top, left: r.left, width: r.width, height: r.height }
-        }),
         userCacheCounts: users.map((el) => el.querySelectorAll('.sp-message-cache').length),
         userTimeCounts: users.map((el) => el.querySelectorAll('.sp-message-time').length),
         assistantItems: assistants.map((el) => {
@@ -288,7 +282,7 @@ async function assertViewCacheBehavior(page, shotPrefix) {
         cacheOpacities: caches.map((el) => Number(getComputedStyle(el).opacity)),
       }
     },
-    { articleSel, userSel, assistantSel },
+    { userSel, assistantSel },
   )
 
   assert.equal(before.userTimeCounts.length, 3, `应有 3 条用户消息`)
@@ -315,76 +309,10 @@ async function assertViewCacheBehavior(page, shotPrefix) {
     assert.ok(!TOOL_OR_MODE_LEAK.test(actual.title), `缓存提示不得暴露工具或模式：${actual.title}`)
   }
 
-  for (const op of before.timeOpacities) assert.equal(op, 0, `未悬停时时间应隐藏`)
-  for (const op of before.cacheOpacities) assert.equal(op, 0, `未悬停时缓存命中率应隐藏`)
+  for (const op of [...before.timeOpacities, ...before.cacheOpacities]) assert.equal(op, 1, `时间和缓存命中率应一直显示`)
+  await maybeShot(page, `${shotPrefix}-desktop`)
 
-  // 2. 悬停第一条用户消息 -> 整段所有时间与缓存命中率同时显现，且零布局跳动
-  await page.locator(userSel).first().scrollIntoViewIfNeeded()
-  await page.locator(userSel).first().hover()
-  await page.waitForTimeout(200)
-
-  const afterHover = await page.evaluate(
-    ({ articleSel }) => {
-      const articles = Array.from(document.querySelectorAll(articleSel))
-      const times = Array.from(document.querySelectorAll('.sp-message-time'))
-      const caches = Array.from(document.querySelectorAll('.sp-message-cache'))
-      return {
-        articleRects: articles.map((el) => {
-          const r = el.getBoundingClientRect()
-          return { top: r.top, left: r.left, width: r.width, height: r.height }
-        }),
-        timeOpacities: times.map((el) => Number(getComputedStyle(el).opacity)),
-        cacheOpacities: caches.map((el) => Number(getComputedStyle(el).opacity)),
-      }
-    },
-    { articleSel },
-  )
-
-  for (const op of afterHover.timeOpacities) assert.equal(op, 1, `悬停任一消息后所有时间应显现`)
-  for (const op of afterHover.cacheOpacities) assert.equal(op, 1, `悬停任一消息后所有缓存命中率应显现`)
-  assert.equal(afterHover.articleRects.length, before.articleRects.length)
-  for (let i = 0; i < before.articleRects.length; i++) {
-    const a = before.articleRects[i]
-    const b = afterHover.articleRects[i]
-    assert.ok(
-      Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5,
-      `悬停显示时间与缓存命中率不得改变消息尺寸：before=${JSON.stringify(a)}, after=${JSON.stringify(b)}`,
-    )
-  }
-
-  // 2b. 移开鼠标恢复隐藏，再用键盘聚焦消息内按钮验证 :focus-visible 全局联动
-  await page.mouse.move(4, 4)
-  await page.waitForTimeout(180)
-  const resetOpacities = await page.evaluate(() => ({
-    time: Array.from(document.querySelectorAll('.sp-message-time')).map((el) => Number(getComputedStyle(el).opacity)),
-    cache: Array.from(document.querySelectorAll('.sp-message-cache')).map((el) => Number(getComputedStyle(el).opacity)),
-  }))
-  for (const op of [...resetOpacities.time, ...resetOpacities.cache]) {
-    assert.equal(op, 0, `移开鼠标后时间与缓存命中率应重新隐藏`)
-  }
-  await page.locator(articleSel).first().locator('button').first().focus()
-  await page.keyboard.press('Tab')
-  await page.waitForTimeout(180)
-  const focusVisibleActive = await page.evaluate(() => Boolean(document.querySelector('article :focus-visible')))
-  if (focusVisibleActive) {
-    const focusOpacities = await page.evaluate(() => ({
-      time: Array.from(document.querySelectorAll('.sp-message-time')).map((el) => Number(getComputedStyle(el).opacity)),
-      cache: Array.from(document.querySelectorAll('.sp-message-cache')).map((el) => Number(getComputedStyle(el).opacity)),
-    }))
-    for (const op of [...focusOpacities.time, ...focusOpacities.cache]) {
-      assert.equal(op, 1, `键盘 :focus-visible 聚焦消息内控件时应全局显现时间与缓存命中率`)
-    }
-  }
-  await page.evaluate(() => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-  })
-
-  // 拍下桌面端悬停预览图（重新悬停首条消息，展示第一组 3 卡并排对比和单条回复的悬停时间 + 缓存命中率）
-  await page.locator(userSel).first().hover()
-  await page.waitForTimeout(200)
-  await maybeShot(page, `${shotPrefix}-hover-desktop`)
-
-  // 3. 验证并排对比独立性：切换上下文到卡片 #2，3 张卡各自的缓存命中率不变，再切回卡片 #1
+  // 2. 验证并排对比独立性：切换上下文到卡片 #2，3 张卡各自的缓存命中率不变，再切回卡片 #1
   const firstCompareCards = page.locator('.sp-compare').first().locator('.sp-version')
   assert.equal(await firstCompareCards.count(), 3)
   await firstCompareCards.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
@@ -394,32 +322,21 @@ async function assertViewCacheBehavior(page, shotPrefix) {
   assert.deepEqual(afterSwitchTexts, ['缓存 80%', '缓存 33.3%', '缓存 —'], `切换并排上下文后各卡片缓存命中率应保持独立`)
   await firstCompareCards.nth(0).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
 
-  // 4. 窄屏 390×844 验证：无整页溢出、卡片头部和缓存不溢出、对比卡片「更多」不单独换行、版本切换在操作栏末尾
+  // 3. 窄屏 390×844 验证：无整页溢出、卡片头部和缓存不溢出、对比卡片「更多」不单独换行、版本切换器在卡片下方
   await page.setViewportSize({ width: 390, height: 844 })
   await page.waitForTimeout(180)
   await firstCompareCards.first().scrollIntoViewIfNeeded()
-  await page.locator(userSel).first().hover()
-  await page.waitForTimeout(200)
 
   const narrowCheck = await page.evaluate(() => {
     const pageOverflow = document.documentElement.scrollWidth - window.innerWidth
     const toolbarSel = '.ch-tools'
-    const pagerSel = '.ch-ver'
+    const pagerSel = '.ch-switch'
     const headSel = '.ch-meta'
     const firstWrap = document.querySelector('.sp-compare-wrap')
-    const head = firstWrap?.querySelector('.sp-compare-head')
-    const ctxSwitch = firstWrap?.querySelector('.sp-compare-context')
     const firstCompare = firstWrap?.querySelector('.sp-compare')
     const compareCards = firstCompare ? Array.from(firstCompare.querySelectorAll('.sp-version')) : []
-    const headRect = head?.getBoundingClientRect()
-    const ctxRect = ctxSwitch?.getBoundingClientRect()
-    const headerFits = Boolean(
-      headRect &&
-        ctxRect &&
-        ctxRect.right <= headRect.right + 1 &&
-        ctxRect.right <= window.innerWidth + 1 &&
-        ctxRect.left >= headRect.left - 1,
-    )
+    const switchRect = firstWrap?.querySelector('.sp-compare-foot .ch-switch')?.getBoundingClientRect()
+    const switchFits = Boolean(switchRect && switchRect.left >= 0 && switchRect.right <= window.innerWidth + 1)
     const cardChecks = compareCards.map((card, idx) => {
       const cardRect = card.getBoundingClientRect()
       const cardHead = card.querySelector(headSel)
@@ -448,11 +365,11 @@ async function assertViewCacheBehavior(page, shotPrefix) {
     })
     const singleCaches = Array.from(document.querySelectorAll('article:not(.sp-version article) .sp-message-cache'))
     const singleOverflow = singleCaches.some((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
-    return { pageOverflow, headerFits, cardChecks, singleOverflow }
+    return { pageOverflow, switchFits, cardChecks, singleOverflow }
   })
 
   assert.ok(narrowCheck.pageOverflow <= 1, `390px 窄屏不得造成整页横向溢出：${narrowCheck.pageOverflow}`)
-  assert.equal(narrowCheck.headerFits, true, `390px 窄屏对比区顶部上下文切换器不得溢出视口`)
+  assert.equal(narrowCheck.switchFits, true, `390px 窄屏对比区的版本切换器不得溢出视口`)
   assert.equal(narrowCheck.singleOverflow, false, `390px 窄屏普通消息缓存标签不得溢出视口`)
   assert.equal(narrowCheck.cardChecks.length, 3)
   for (const card of narrowCheck.cardChecks) {
@@ -464,7 +381,7 @@ async function assertViewCacheBehavior(page, shotPrefix) {
     assert.equal(card.hasPager, false, `390px 卡片 #${card.index + 1} 内部不应保留版本切换器`)
   }
 
-  // 拍下 390px 窄屏预览图（悬停态，展示对比卡片缓存命中率与修复后的操作栏）
+  // 拍下 390px 窄屏预览图（对比卡片的缓存命中率与操作栏）
   await maybeShot(page, `${shotPrefix}-narrow-390`)
 }
 
@@ -540,7 +457,7 @@ describe('Sprig 缓存命中率展示与 390px 对比卡片操作栏 E2E', { con
     await mockA?.close()
   })
 
-  it('1. 浅色主题：验证缓存命中率数值/边界/无值、全局悬停联动、并排独立与 390px 窄屏不溢出', async () => {
+  it('1. 浅色主题：验证缓存命中率数值/边界/无值、一直显示、并排独立与 390px 窄屏不溢出', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
@@ -554,7 +471,7 @@ describe('Sprig 缓存命中率展示与 390px 对比卡片操作栏 E2E', { con
     }
   })
 
-  it('2. 深色主题：验证缓存命中率数值/边界/无值、全局悬停联动、并排独立与 390px 窄屏不溢出', async () => {
+  it('2. 深色主题：验证缓存命中率数值/边界/无值、一直显示、并排独立与 390px 窄屏不溢出', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
@@ -571,6 +488,7 @@ describe('Sprig 缓存命中率展示与 390px 对比卡片操作栏 E2E', { con
   it('3. 普通对话：SSE usage 尾帧、非流式 JSON 备用字段、拒绝 stream_options 后兼容重发与手工编辑', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    await preferSideBySide(context)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
@@ -653,6 +571,7 @@ describe('Sprig 缓存命中率展示与 390px 对比卡片操作栏 E2E', { con
   it('4. 涩涩模式：三请求按 token 总数加权、缺一次 usage 显示「缓存 —」、重答独立记录、重载后保留', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    await preferSideBySide(context)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)

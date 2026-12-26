@@ -1,10 +1,10 @@
-import { useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, Copy, MoreHorizontal, Pencil, RotateCcw, Shuffle } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { Check, Copy, MoreHorizontal, Pencil, RotateCcw, Shuffle } from 'lucide-react'
 import type { Message, Snapshot } from '../contracts'
-import { ContextButton, MessageTime, replyError, RetryQuestionButton, UnansweredQuestionHint, type MessageGroupMeta } from '../shared/MessageActions'
+import { ContextButton, EffortTag, MessageTime, replyError, ReplyInfo, RetryQuestionButton, UnansweredQuestionHint, type MessageGroupMeta } from '../shared/MessageActions'
 import { PendingState } from '../shared/PendingState'
 import { Markdown } from './Markdown'
-import { AutoText, Icon, isImeEnter, Sprig } from './parts'
+import { AutoText, Icon, isImeEnter } from './parts'
 import { redactText } from './tree'
 
 export type MessageActions = {
@@ -14,17 +14,16 @@ export type MessageActions = {
   edit: (id: string | null) => void
   save: (m: Message, text: string) => void
   more: (m: Message, anchorEl: HTMLElement) => void
-  versions: (m: Message, siblings: Message[], anchorEl: HTMLElement) => void
-  choose: (id: string) => void
+  /** 设为后续对话的上下文。 */
+  choose: (m: Message) => void
   cancel: () => void
 }
 
-export function MessageItem({ message: m, siblings, selected, meta, model, provider, busy, editing, copied, menuOpen, generation, unanswered, on }: {
+export function MessageItem({ message: m, selected, meta, model, provider, busy, editing, copied, menuOpen, generation, unanswered, switcher, on }: {
   message: Message
-  siblings: Message[]
   selected: boolean
   meta: MessageGroupMeta
-  /** 回复上方显示的模型名。 */
+  /** 生成这条回复的模型名。 */
   model: string
   provider?: string
   busy: boolean
@@ -35,29 +34,24 @@ export function MessageItem({ message: m, siblings, selected, meta, model, provi
   generation?: Snapshot['generation']
   /** 当前路径末尾还没有回答的提问。 */
   unanswered: boolean
+  /** 有多个版本时，操作栏末尾的切换器。对比卡片的切换器在整组下方。 */
+  switcher?: ReactNode
   on: MessageActions
 }) {
   const reply = m.role === 'assistant'
   const pending = m.status === 'pending'
   const hasText = Boolean(m.text.trim())
-  const pager = !meta.compare && selected && siblings.length > 1
-  const index = siblings.findIndex(s => s.id === m.id)
 
   return (
     <article id={'ch-m-' + m.id} className={'ch-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing ? ' is-editing' : '')}>
-      {reply ? (
+      {meta.compare && (
         <div className="ch-meta">
-          <span className="ch-meta-id">
-            {meta.compare ? <span className="ch-meta-no">#{meta.index + 1}</span> : <Sprig size={20} />}
-            <span className="ch-meta-model" title={model}>{model}</span>
-          </span>
-          {meta.compare && !pending && (selected || hasText) && <ContextButton selected={selected} busy={busy} onSelect={() => on.choose(m.id)} />}
-          <span className="ch-meta-sub">
-            {provider && <span className="ch-meta-provider" title={provider}>{provider}</span>}
-            <MessageTime message={m} generating={Boolean(generation)} />
-          </span>
+          <span className="ch-meta-no">#{meta.index + 1}</span>
+          <span className="ch-meta-model" title={provider ? `${model} · ${provider}` : model}>{model}</span>
+          <EffortTag message={m} />
+          {!pending && (selected || hasText) && <ContextButton selected={selected} busy={busy} onSelect={() => on.choose(m)} />}
         </div>
-      ) : <MessageTime message={m} />}
+      )}
 
       {editing ? (
         <EditBox isReply={reply} initial={m.text} disabled={busy} onCancel={() => on.edit(null)} onSave={text => on.save(m, text)} />
@@ -67,12 +61,12 @@ export function MessageItem({ message: m, siblings, selected, meta, model, provi
             : pending ? <PendingState startedAt={generation?.startedAt} stage={generation?.stage} onCancel={on.cancel} />
               : m.status !== 'error' && <p className="ch-muted">（没有内容）</p>}
         </div>
-      ) : <div className="ch-user-text">{m.text}</div>}
+      ) : <div className="ch-bubble"><div className="ch-user-text">{m.text}</div><MessageTime message={m} /></div>}
 
       {m.status === 'error' && <p className="ch-msg-err">{redactText(replyError(m), 400)}</p>}
       {m.status === 'cancelled' && <p className="ch-stopped">已停止</p>}
 
-      {!editing && (!pending || pager) && (
+      {!editing && (!pending || switcher) && (
         <div className="ch-tools">
           {!pending && <>
             {hasText && <Icon label={copied ? '已复制' : '复制'} onClick={() => on.copy(m)}>{copied ? <Check size={15} /> : <Copy size={15} />}</Icon>}
@@ -82,16 +76,8 @@ export function MessageItem({ message: m, siblings, selected, meta, model, provi
             {hasText && <Icon label="编辑" disabled={busy} onClick={() => on.edit(m.id)}><Pencil size={15} /></Icon>}
             <Icon label="更多操作" active={menuOpen} onClick={e => on.more(m, e.currentTarget)}><MoreHorizontal size={15} /></Icon>
           </>}
-          {pager && (
-            <span className="ch-ver" role="group" aria-label={`版本 ${index + 1}/${siblings.length}`}>
-              <button type="button" aria-label="上一版本" title="上一版本" disabled={index <= 0 || busy} onClick={() => on.choose(siblings[index - 1].id)}><ChevronLeft size={14} /></button>
-              <button type="button" className="ch-ver-num" title="打开同级版本列表" aria-haspopup="dialog"
-                aria-label={`第 ${index + 1} 个版本，共 ${siblings.length} 个，打开版本列表`} onClick={e => on.versions(m, siblings, e.currentTarget)}>
-                {index + 1} / {siblings.length}
-              </button>
-              <button type="button" aria-label="下一版本" title="下一版本" disabled={index >= siblings.length - 1 || busy} onClick={() => on.choose(siblings[index + 1].id)}><ChevronRight size={14} /></button>
-            </span>
-          )}
+          {switcher}
+          {reply && !pending && <ReplyInfo message={m} generating={Boolean(generation)} model={meta.compare ? undefined : model} provider={provider} />}
         </div>
       )}
       {!editing && unanswered && <UnansweredQuestionHint />}

@@ -1,10 +1,11 @@
-/* 全应用共用的颜色和字体变量。粉色表示可操作和已选中，绿色表示当前对话路径和同步正常。 */
+/* 全应用共用的颜色、圆角和字体变量。粉色表示可操作和已选中，绿色表示当前对话路径和同步正常。 */
 :root {
   --c-side: #f6f1f1;
   --c-paper: #fffdfd;
   --c-raised: #ffffff;
   --c-sunken: #f7f2f3;
   --c-hover: rgba(70, 36, 48, .06);
+  --c-active: rgba(70, 36, 48, .11);
   --c-ink: #2c2326;
   --c-ink-2: #5c4f53;
   --c-muted: #7a6b70;
@@ -24,6 +25,11 @@
   --c-shadow: 0 14px 38px rgba(66, 34, 45, .15), 0 2px 6px rgba(66, 34, 45, .07);
   --c-scrim: rgba(40, 24, 30, .34);
   --c-font: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  /* 标签和小按钮、按钮和列表行、卡片和输入框、浮层和窗口。 */
+  --r-xs: 4px;
+  --r-s: 6px;
+  --r-m: 8px;
+  --r-l: 10px;
   --c-mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
   color-scheme: light;
 }
@@ -33,6 +39,7 @@
   --c-raised: #2a2427;
   --c-sunken: #181416;
   --c-hover: rgba(244, 226, 232, .07);
+  --c-active: rgba(244, 226, 232, .13);
   --c-ink: #eee6e8;
   --c-ink-2: #c6babe;
   --c-muted: #a09297;

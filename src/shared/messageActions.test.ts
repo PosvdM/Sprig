@@ -1,12 +1,13 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '../contracts'
 import {
   formatCacheUsage,
   formatMessageTime,
   MessageTime,
   replyError,
+  ReplyInfo,
   RetryQuestionButton,
   UNANSWERED_QUESTION_HINT,
   UnansweredQuestionHint,
@@ -16,15 +17,23 @@ describe('formatMessageTime', () => {
   const at = (h: number, m: number, s = 0, day = 5) => new Date(2026, 2, day, h, m, s).getTime()
 
   it('shows when a question was sent', () => {
-    const out = formatMessageTime({ role: 'user', status: 'done', sentAt: at(9, 7, 3), updated: at(9, 8) })
-    expect(out?.text).toBe('03/05 09:07')
+    const out = formatMessageTime({ role: 'user', status: 'done', sentAt: at(9, 7, 3), updated: at(9, 8) }, at(12, 0))
+    expect(out?.text).toBe('09:07')
     expect(out?.title).toBe('2026/03/05 09:07:03 发送')
+  })
+
+  it('adds the day on another day and the year in another year', () => {
+    const text = (now: Date) => formatMessageTime({ role: 'user', status: 'done', sentAt: at(23, 59), updated: at(23, 59) }, now.getTime())?.text
+    expect(text(new Date(2026, 2, 5))).toBe('23:59')
+    expect(text(new Date(2026, 2, 6))).toBe('03/05 23:59')
+    expect(text(new Date(2026, 11, 31, 23, 59))).toBe('03/05 23:59')
+    expect(text(new Date(2027, 2, 5))).toBe('2026/03/05 23:59')
   })
 
   it('shows when a reply ended, with its start and duration in the title', () => {
     const reply = { role: 'assistant' as const, sentAt: at(13, 38, 20) + 900, updated: at(15, 0) }
-    const out = formatMessageTime({ ...reply, status: 'done', finishedAt: at(13, 39, 5) + 100 })
-    expect(out?.text).toBe('03/05 13:39')
+    const out = formatMessageTime({ ...reply, status: 'done', finishedAt: at(13, 39, 5) + 100 }, at(16, 0))
+    expect(out?.text).toBe('13:39')
     expect(out?.title).toBe('2026/03/05 13:38:20 发送，13:39:05 完成，用时 45 秒')
     const title = (status: Message['status'], finishedAt: number) => formatMessageTime({ ...reply, status, finishedAt })?.title
     expect(title('error', at(13, 40, 38))).toBe('2026/03/05 13:38:20 发送，13:40:38 中断，用时 2 分 18 秒')
@@ -46,10 +55,10 @@ describe('formatMessageTime', () => {
 
   it('falls back to updated on messages of older versions', () => {
     const stamp = new Date(2026, 10, 19, 21, 35, 0).getTime()
-    const question = formatMessageTime({ role: 'user', status: 'done', updated: stamp })
-    const reply = formatMessageTime({ role: 'assistant', status: 'done', sentAt: stamp - 60_000, updated: stamp })
+    const question = formatMessageTime({ role: 'user', status: 'done', updated: stamp }, stamp)
+    const reply = formatMessageTime({ role: 'assistant', status: 'done', sentAt: stamp - 60_000, updated: stamp }, stamp)
     for (const out of [question, reply]) {
-      expect(out?.text).toBe('11/19 21:35')
+      expect(out?.text).toBe('21:35')
       expect(out?.title).toBe('2026/11/19 21:35:00 更新')
     }
   })
@@ -160,72 +169,36 @@ describe('formatCacheUsage', () => {
   })
 })
 
-describe('MessageTime', () => {
-  const baseTime = new Date(2026, 2, 5, 9, 7, 0).getTime()
-  const baseMessage: Message = {
-    id: 'm1',
-    updated: baseTime,
-    sentAt: baseTime,
-    topicId: 't1',
-    parentId: null,
-    role: 'user',
-    text: '你好',
-    status: 'done',
-    mode: 'chat',
+describe('time and details of a message', () => {
+  const stamp = new Date(2026, 2, 5, 9, 7, 0).getTime()
+  const question: Message = { id: 'm1', updated: stamp, sentAt: stamp, topicId: 't1', parentId: null, role: 'user', text: '你好', status: 'done', mode: 'chat' }
+  const reply: Message = { ...question, role: 'assistant', finishedAt: stamp, reasoningEffort: 'high', cacheUsage: { promptTokens: 1200, cachedTokens: 960 } }
+  /** The text of the rendered element and the titles in it. */
+  const render = (node: ReturnType<typeof createElement>) => {
+    const html = renderToStaticMarkup(node)
+    return { text: [...html.matchAll(/>([^<]+)</g)].map(m => m[1]), titles: [...html.matchAll(/title="([^"]*)"/g)].map(m => m[1]) }
   }
 
-  it('renders only timestamp for user messages', () => {
-    const html = renderToStaticMarkup(
-      createElement(MessageTime, {
-        message: { ...baseMessage, role: 'user', cacheUsage: { promptTokens: 100, cachedTokens: 80 } },
-      }),
-    )
-    expect(html).toContain('sp-message-time')
-    expect(html).toContain('03/05 09:07')
-    expect(html).not.toContain('sp-message-cache')
-    expect(html).not.toContain('缓存')
+  beforeEach(() => { vi.useFakeTimers({ now: new Date(2026, 2, 5, 12) }) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('shows only the time with a question', () => {
+    expect(render(createElement(MessageTime, { message: { ...question, cacheUsage: { promptTokens: 100, cachedTokens: 80 } } })).text).toEqual(['09:07'])
   })
 
-  it('renders timestamp and cache hit rate beside it for assistant messages', () => {
-    const htmlWithValue = renderToStaticMarkup(
-      createElement(MessageTime, {
-        message: {
-          ...baseMessage,
-          role: 'assistant',
-          cacheUsage: { promptTokens: 1200, cachedTokens: 960 },
-        },
-      }),
-    )
-    expect(htmlWithValue).toContain('sp-message-stamp')
-    expect(htmlWithValue).toContain('sp-message-time')
-    expect(htmlWithValue).toContain('03/05 09:07')
-    expect(htmlWithValue).toContain('sp-message-cache')
-    expect(htmlWithValue).toContain('缓存 80%')
-    expect(htmlWithValue).toContain('缓存命中 960 / 1,200 tokens')
-
-    const htmlWithoutValue = renderToStaticMarkup(
-      createElement(MessageTime, {
-        message: { ...baseMessage, role: 'assistant' },
-      }),
-    )
-    expect(htmlWithoutValue).toContain('03/05 09:07')
-    expect(htmlWithoutValue).toContain('缓存 —')
+  it('shows the time, model, effort and cache hit rate at the end of a reply', () => {
+    const { text, titles } = render(createElement(ReplyInfo, { message: reply, model: 'neon', provider: 'Magpie' }))
+    expect(text).toEqual(['09:07', 'neon', '高', '缓存 80%'])
+    expect(titles).toEqual(['2026/03/05 09:07:00 完成', 'neon · Magpie', '请求的思考等级 · 高（high）', '缓存命中 960 / 1,200 tokens'])
+    expect(render(createElement(ReplyInfo, { message: { ...reply, reasoningEffort: undefined, cacheUsage: undefined }, model: 'neon' })).text).toEqual(['09:07', 'neon', '缓存 —'])
   })
 
-  it('keeps rendering cache indicator on assistant messages even if timestamp is invalid', () => {
-    const html = renderToStaticMarkup(
-      createElement(MessageTime, {
-        message: {
-          ...baseMessage,
-          role: 'assistant',
-          sentAt: undefined,
-          updated: Number.NaN,
-          cacheUsage: { promptTokens: 500, cachedTokens: 250 },
-        },
-      }),
-    )
-    expect(html).not.toContain('sp-message-time')
-    expect(html).toContain('缓存 50%')
+  it('leaves out the model and effort of a comparison card, which shows them at the top', () => {
+    expect(render(createElement(ReplyInfo, { message: reply })).text).toEqual(['09:07', '缓存 80%'])
+  })
+
+  it('still shows the cache hit rate when the time is invalid', () => {
+    expect(render(createElement(ReplyInfo, { message: { ...reply, finishedAt: undefined, updated: Number.NaN } })).text).toEqual(['缓存 80%'])
   })
 })
 

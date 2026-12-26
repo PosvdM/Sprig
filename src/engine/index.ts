@@ -1105,7 +1105,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         fail('保存失败')
       }
     },
-    async retry(messageId, choice) {
+    async retry(messageId, choice, options) {
       const m = find('messages', messageId)
       if (!m) return
       const pick = (): ModelChoice | undefined | string => (choice != null ? cleanChoice(choice) : undefined)
@@ -1128,13 +1128,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (!user || user.role !== 'user' || !topic) return
       const picked = pick()
       if (typeof picked === 'string') return fail(picked)
-      // The new reply is selected only when nothing usable is replaced: the question ends the
-      // selected path, or its selected reply is the failed last turn. Otherwise the selected reply
-      // and what follows it stay as the context until chooseBranch selects the new reply.
+      // Without `select` the new reply is selected only when nothing usable is replaced: the
+      // question ends the selected path, or its selected reply is the failed last turn. Otherwise
+      // the selected reply and what follows it stay as the context until chooseBranch selects the
+      // new reply.
       const ix = indexTopic(topic.id)
       const path = pathTo(ix, topic.leafId)
       const selected = path.find((x) => x.parentId === user.id && x.role === 'assistant')
-      const replace = path.some((x) => x.id === user.id) ? !selected || (selected.status !== 'done' && selected.id === topic.leafId) : !path.length
+      const replace = options?.select || (path.some((x) => x.id === user.id) ? !selected || (selected.status !== 'done' && selected.id === topic.leafId) : !path.length)
       await generate(topic, user, picked, !replace, ix)
     },
     setTopicModel(choice) {
