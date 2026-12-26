@@ -223,7 +223,7 @@ const bar = async (type) => {
 /** `target` 在屏幕上的位置（像素）。 */
 const onScreen = async (target) => {
   const web = await place()
-  const r = await target.first().evaluate((el) => { const r = el.getBoundingClientRect(); const vv = window.visualViewport; return [r.left - vv.offsetLeft, r.top - vv.offsetTop, r.right - vv.offsetLeft, r.bottom - vv.offsetTop] })
+  const r = await target.evaluate((el) => { const r = el.getBoundingClientRect(); const vv = window.visualViewport; return [r.left - vv.offsetLeft, r.top - vv.offsetTop, r.right - vv.offsetLeft, r.bottom - vv.offsetTop] })
   const [l, t, r2, b] = r.map((v) => Math.round(v * scale))
   return { 左: l + web.左, 上: t + web.上, 右: r2 + web.左, 下: b + web.上 }
 }
@@ -292,24 +292,65 @@ await step('更多菜单是底部面板，往下划关闭', async () => {
   await swipe(200, box.y + 12, 200, box.y + 150, 150)
   eq([(await state()).layer.length, await foreground()], [0, true], '层数和是否在应用里')
 })
-await step('设置里的输入框在键盘上方', async () => {
+const openSettings = async (tab) => {
   await page.getByRole('button', { name: '打开话题列表' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('tab', { name: '模型服务' }).click()
+  await page.getByRole('tab', { name: tab }).click()
   await sleep(300)
-  const inputs = page.locator('.sp-dialog input[type=text], .sp-dialog input[type=url], .sp-dialog input[type=password], .sp-dialog input:not([type]), .sp-dialog textarea')
-  const last = inputs.last()
-  await last.scrollIntoViewIfNeeded()
-  await tap(last)
-  await sleep(2000)
+}
+const tapScreen = async (box) => { await sh(`input tap ${Math.round((box.左 + box.右) / 2)} ${Math.round((box.上 + box.下) / 2)}`); await sleep(2500) }
+const field = page.locator('.sp-dialog .sp-body input').last()
+const saveButton = page.locator('.sp-dialog .sp-actions .is-primary, .sp-dialog .sp-actions .is-solid')
+/** 设置窗口里 `target` 和键盘、标题栏、保存栏的位置。 */
+const inSettings = async (target) => ({
+  框: await onScreen(target), 标题: await onScreen(page.locator('.sp-dialog h2')), 保存: await onScreen(saveButton), 状态栏下沿: (await bar('statusBars'))?.下, 键盘上沿: await keyboardTop(), 网页: await place(),
+  可视偏移: await page.evaluate(() => Math.round(visualViewport.offsetTop)),
+  露出来: await target.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top + 4, r.bottom - 4].every((y) => document.elementFromPoint(r.left + 20, y) === el) }),
+})
+await step('设置里的输入框在键盘上方，标题栏和保存栏都在', async () => {
+  await openSettings('模型服务')
+  await field.scrollIntoViewIfNeeded()
+  await tapScreen(await onScreen(field))
   await shot('设置键盘')
-  const keyboard = await keyboardTop()
-  const box = await onScreen(last)
-  const note = { 框: box, 键盘上沿: keyboard, 网页: await place() }
-  note.露出来 = await last.evaluate((el) => { const r = el.getBoundingClientRect(); return document.elementFromPoint(r.left + 20, r.bottom - 4) === el && document.elementFromPoint(r.left + 20, r.top + 4) === el })
-  if (keyboard === null || box.下 > keyboard + 2 || !note.露出来) throw new Error(`被键盘或保存栏盖住：${JSON.stringify(note)}`)
+  const now = await inSettings(field)
+  if (now.键盘上沿 === null || now.框.下 > now.键盘上沿 + 2 || !now.露出来) throw new Error(`被键盘或保存栏盖住：${JSON.stringify(now)}`)
+  if (now.标题.上 < now.状态栏下沿 - 2 || now.保存.下 > now.键盘上沿 + 2) throw new Error(`标题栏或保存栏不在屏幕里：${JSON.stringify(now)}`)
   await back()
-  return note
+  const after = await inSettings(field)
+  if (after.键盘上沿 !== null || after.标题.上 < after.状态栏下沿 - 2 || after.保存.下 < 2000) throw new Error(`收起键盘后没有恢复：${JSON.stringify(after)}`)
+  return now
+})
+await step('设置里最高的文本框，点最后一行后完整露在键盘上方', async () => {
+  await openSettings('涩涩预设')
+  const area = page.locator('.sp-dialog textarea').nth(1)
+  await area.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await sleep(300)
+  const box = await onScreen(area)
+  await tapScreen({ ...box, 上: box.下 - 60 })
+  await shot('设置文本框')
+  const now = await inSettings(area)
+  if (now.键盘上沿 === null || now.框.下 > now.保存.上 + 2 || now.保存.下 > now.键盘上沿 + 2 || !now.露出来) throw new Error(`没有完整露出来：${JSON.stringify(now)}`)
+  await back()
+  return now
+})
+await step('横屏：设置里的输入框在键盘上方', async () => {
+  await openSettings('模型服务')
+  await sh('settings put system accelerometer_rotation 0; settings put system user_rotation 1')
+  await sleep(3000)
+  try {
+    await field.scrollIntoViewIfNeeded()
+    await sleep(300)
+    await tapScreen(await onScreen(field))
+    await shot('横屏设置键盘')
+    const now = await inSettings(field)
+    if (now.键盘上沿 === null || now.框.上 < 0 || now.框.下 > now.键盘上沿 + 2 || !now.露出来) throw new Error(`看不到输入框：${JSON.stringify(now)}`)
+    await sh('input keyevent 4')
+    await sleep(800)
+    return now
+  } finally {
+    await sh('settings put system user_rotation 0')
+    await sleep(3000)
+  }
 })
 await step('横屏：顶栏和选项行不和系统栏重叠', async () => {
   await sh('settings put system accelerometer_rotation 0; settings put system user_rotation 1')

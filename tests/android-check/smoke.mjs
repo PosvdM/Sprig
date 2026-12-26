@@ -37,6 +37,16 @@ const tap = async (label) => {
 }
 const back = async () => { await sh('input keyevent 4'); await sleep(1200) }
 const eq = (actual, expected, what) => { if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${what}：应为 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`) }
+/** 无障碍节点比画面更新得晚，反复读到符合为止。 */
+const settle = async (read, expected, what) => {
+  let now
+  for (let i = 0; i < 8; i++) {
+    now = await read()
+    if (JSON.stringify(now) === JSON.stringify(expected)) return
+    await sleep(1000)
+  }
+  eq(now, expected, what)
+}
 const step = async (name, run) => {
   let line
   try { const note = await run(); line = `通过  ${name}${note ? `：${note}` : ''}` } catch (e) { bad++; line = `失败  ${name}：${e.message}`; await shot('失败') }
@@ -56,9 +66,9 @@ await step('启动', async () => { eq(Boolean(await find('打开话题列表', 1
 await step('返回先关侧栏，再退到后台，打开还是同一个进程', async () => {
   const before = await pid()
   await tap('打开话题列表')
-  eq(await drawer(), true, '侧栏')
+  await settle(drawer, true, '侧栏')
   await back()
-  eq([await drawer(), await foreground()], [false, true], '侧栏和是否在应用里')
+  await settle(async () => [await drawer(), await foreground()], [false, true], '侧栏和是否在应用里')
   await back()
   eq(await foreground(), false, '在应用里')
   await launch()
@@ -69,10 +79,10 @@ await step('系统重建 Activity 后，返回仍先关侧栏', async () => {
   await sh('settings put system font_scale 1.3')
   await sleep(6000)
   await tap('打开话题列表')
-  eq(await drawer(), true, '侧栏')
+  await settle(drawer, true, '侧栏')
   await shot('大字号')
   await back()
-  eq([await drawer(), await foreground(), await pid()], [false, true, before], '侧栏、是否在应用里和进程')
+  await settle(async () => [await drawer(), await foreground(), await pid()], [false, true, before], '侧栏、是否在应用里和进程')
 })
 await sh('settings put system font_scale 1.0')
 await sleep(6000)
@@ -84,29 +94,26 @@ await step('软键盘', async () => {
   await back()
 })
 await step('填写 API Key，重启后仍显示已保存', async () => {
-  await tap('打开话题列表')
-  await tap(exact('设置'))
-  await tap(starts('模型服务'))
-  await shot('模型服务')
+  const saved = async (when) => { if (!(await find('已保存在本机。'))) throw new Error(`${when}没有显示已保存，现有 ${(await nodes()).map((x) => x.label).filter((x) => x !== '||').join('、').slice(0, 600)}`) }
+  const open = async () => { await tap('打开话题列表'); await tap(exact('设置')); await tap(starts('模型服务')) }
+  await open()
   await tap((x) => x.password)
   await sleep(1500)
   await sh('input text sk-check-release')
   await sleep(500)
-  await sh('input keyevent 111')
-  await sleep(1000)
+  // 第一次返回只收起键盘
+  await back()
   await shot('填写')
-  await tap(exact('保存'))
-  await sleep(1500)
+  await tap(exact('保存 Key'))
+  await saved('保存后')
   await shot('保存后')
   await sh(`am force-stop ${PKG}`)
   await sleep(1000)
   await launch()
   await sleep(3000)
-  await tap('打开话题列表')
-  await tap(exact('设置'))
-  await tap(starts('模型服务'))
+  await open()
+  await saved('重启后')
   await shot('重启后')
-  return (await nodes()).filter((x) => x.password || /Key/.test(x.label)).map((x) => x.label).join('、').slice(0, 300)
 })
 await step('没有崩溃', async () => {
   const log = (await adb(['logcat', '-d'], 60_000)).toString()
