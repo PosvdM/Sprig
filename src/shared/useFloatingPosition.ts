@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
 import { useBack } from './useBack'
+import { useMedia } from './useMedia'
+import { useSheetDrag } from './useSheetDrag'
 
 export type AnchorRect = {
   top: number
@@ -21,24 +23,8 @@ export function rectFromPoint(x: number, y: number): AnchorRect {
   return { top: y, bottom: y, left: x, right: x, width: 0, height: 0 }
 }
 
-const SHEET_BREAKPOINT = 640
-
-export function useViewportSheet(enabled: boolean): boolean {
-  const [sheet, setSheet] = useState(
-    () => enabled && typeof window !== 'undefined' && window.innerWidth <= SHEET_BREAKPOINT,
-  )
-  useEffect(() => {
-    if (!enabled) {
-      setSheet(false)
-      return
-    }
-    const update = () => setSheet(window.innerWidth <= SHEET_BREAKPOINT)
-    update()
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [enabled])
-  return sheet
-}
+/** 手机布局里，浮层都显示为底部面板。 */
+export const useViewportSheet = () => useMedia('(max-width: 760px)')
 
 /**
  * Computes fixed viewport-clamped coordinates for a floating popover/menu.
@@ -160,7 +146,10 @@ function swallowClick() {
  * 浮层叠放时只有最上层响应，一次 Esc 或点击只关闭一层。`anchorEl` 与 `triggerRef` 相同，点击它时由按钮自己的
  * click 关闭浮层，否则按下时关闭、松开后又会重新打开。
  *
- * 底部面板的遮罩由自己的 click 关闭。按下时就关闭会让遮罩先消失，随后的点击落到下面的内容上。
+ * 底部面板的遮罩由自己的 click 关闭。按下时就关闭会让遮罩先消失，随后的点击落到下面的内容上。面板也可以往下拖
+ * 来关闭。
+ *
+ * 长按弹出浮层时手指还没抬起，松手产生的点击会落到遮罩或菜单项上。按下时浮层还没打开的点击一律不算。
  */
 export function useDismissLayer({
   open,
@@ -176,10 +165,13 @@ export function useDismissLayer({
   anchorEl?: HTMLElement | null
 }) {
   useBack(open, onClose)
+  useSheetDrag({ open, panelRef: popoverRef, onClose })
 
+  const pressed = useRef(false)
   // 只随 open 登记，重新渲染时不改变叠放顺序。
   useEffect(() => {
     if (!open) return
+    pressed.current = false
     layers.push(popoverRef)
     return () => { layers.splice(layers.indexOf(popoverRef), 1) }
   }, [open, popoverRef])
@@ -196,8 +188,17 @@ export function useDismissLayer({
       }
     }
 
+    const inLayer = (target: EventTarget | null) => target instanceof Node && Boolean(popoverRef.current?.parentElement?.contains(target))
+    const onClick = (e: MouseEvent) => {
+      // 键盘触发的点击没有按下，`detail` 为 0。
+      if (pressed.current || e.detail === 0 || !inLayer(e.target)) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Element | null
+      if (inLayer(target)) pressed.current = true
       if (!target || !onTop()) return
       const popover = popoverRef.current
       if (popover?.contains(target)) return
@@ -210,9 +211,11 @@ export function useDismissLayer({
     }
 
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('click', onClick, true)
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('click', onClick, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
     }
   }, [open, onClose, popoverRef, triggerRef, anchorEl])

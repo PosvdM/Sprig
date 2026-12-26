@@ -1,26 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { confirmOpen } from '../shared/ConfirmDialog'
+import { addSample, DECIDE, DECIDE_LATE, FLING, followRemoved, glide, grabAt, isZoomed, speedOf, TEXT_FIELD, type Sample } from '../shared/gesture'
 import { layerOpen } from '../shared/useFloatingPosition'
 
-/** 移动超过这个距离（px）后判断方向。 */
-const DECIDE = 6
 /** 横向手势允许的最大斜率，约 35°。 */
 const MAX_SLOPE = 0.7
 /** 从屏幕左缘这个范围内起手，可能是系统的返回手势。多拖 LAG 才露出侧栏，系统接手时不会闪一下。 */
 const EDGE = 40
 const LAG = 24
-/** 松手前 RECENT 毫秒内的速度（px/ms）超过 FLING 时按方向开合，否则看露出的部分是否过半。 */
-const RECENT = 100
-const FLING = 0.3
-
-/** 输入框里横向拖动用来移动光标和选字。 */
-const TEXT_FIELD = 'input, textarea, select, [contenteditable="true"]'
-
-/** 页面已用双指放大，这时一根手指用来移动画面。 */
-export const isZoomed = () => Math.abs((window.visualViewport?.scale ?? 1) - 1) > 0.01
 
 /** 已由侧栏接管的拖动。`loose` 表示接管时没能取消触摸，浏览器仍可能滚动页面。 */
-type Held = { width: number; origin: number; from: number; shown: number; loose: boolean; samples: { x: number; t: number }[] }
+type Held = { width: number; origin: number; from: number; shown: number; loose: boolean }
 
 /** 代码块、并排卡片等可以横向滚动的地方，横向拖动留给它们自己。 */
 function scrollsSideways(target: Element, area: Element) {
@@ -59,7 +49,7 @@ export function useDrawerSwipe({ enabled, open, onChange, area, drawer, scrim }:
   useEffect(() => {
     const root = area.current
     if (!enabled || !root) return
-    let touch: { id: number; x: number; y: number; held?: Held; stray: AbortController } | null = null
+    let touch: { id: number; x: number; y: number; samples: Sample[]; held?: Held; unfollow: () => void } | null = null
     let timer = 0
     let blocked = false
 
@@ -76,10 +66,7 @@ export function useDrawerSwipe({ enabled, open, onChange, area, drawer, scrim }:
     }
     /** 滑到打开或收起的位置。`speed` 是手指朝这个方向的速度。 */
     const settle = (held: Held, to: boolean, speed = 0) => {
-      const rest = to ? held.width - held.shown : held.shown
-      // 曲线起点的斜率是 4，时长为 4 × 距离 ÷ 速度时，动画从手指的速度接着走。
-      const ms = Math.round(Math.max(120, Math.min(120 + 200 * rest / held.width, speed > 0 ? 4 * rest / speed : Infinity)))
-      const curve = `${ms}ms cubic-bezier(.2, .8, .4, 1)`
+      const { ms, curve } = glide(to ? held.width - held.shown : held.shown, held.width, speed)
       paint(`transform ${curve}, opacity ${curve}`, to ? 'translateX(0)' : 'translateX(-102%)', to ? '1' : '0')
       timer = window.setTimeout(release, ms)
       settling.current = { to, stop: release }
@@ -88,7 +75,7 @@ export function useDrawerSwipe({ enabled, open, onChange, area, drawer, scrim }:
     /** 不再跟踪这次触摸，返回已接管的拖动。 */
     const drop = () => {
       const held = touch?.held
-      touch?.stray.abort()
+      touch?.unfollow()
       touch = null
       return held
     }
@@ -105,19 +92,16 @@ export function useDrawerSwipe({ enabled, open, onChange, area, drawer, scrim }:
       const { target } = e
       const { identifier: id, clientX: x, clientY: y } = e.changedTouches[0]
       if (blocked || e.touches.length > 1 || !(target instanceof Element) || target.closest(TEXT_FIELD) || scrollsSideways(target, root)) return
-      touch = { id, x, y, stray: new AbortController() }
-      // 手指下的元素可能在拖动途中被换掉。之后的触摸事件仍发给它，但不再冒泡到 root。
-      const { signal } = touch.stray
-      const onStray = (event: Event) => { if (!root.contains(target)) (event.type === 'touchmove' ? onMove : onEnd)(event as TouchEvent) }
-      for (const type of ['touchmove', 'touchend', 'touchcancel']) target.addEventListener(type, onStray, { passive: false, signal })
+      touch = { id, x, y, samples: [{ at: x, t: e.timeStamp }], unfollow: followRemoved(root, target, onMove, onEnd) }
     }
+    const pointOf = (e: TouchEvent) => Array.from(e.changedTouches).find(t => t.identifier === touch?.id)
     const onMove = (e: TouchEvent) => {
-      const point = Array.from(e.changedTouches).find(t => t.identifier === touch?.id)
+      const point = pointOf(e)
       if (!touch || !point) return
       if (!touch.held) {
         const dx = point.clientX - touch.x
         const dy = point.clientY - touch.y
-        if (Math.hypot(dx, dy) < DECIDE) return
+        if (Math.hypot(dx, dy) < (e.type === 'touchend' ? DECIDE_LATE : DECIDE)) return
         const box = drawer.current?.getBoundingClientRect()
         const { open } = latest.current
         // 偏纵向、方向不对、正在选字或长按已弹出菜单时，这次触摸交还页面。
@@ -131,22 +115,20 @@ export function useDrawerSwipe({ enabled, open, onChange, area, drawer, scrim }:
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
         const origin = Math.min(box.width, Math.max(0, box.right))
         const loose = !e.cancelable
-        touch.held = { width: box.width, origin, from: point.clientX + (!origin && (loose || touch.x < EDGE) ? LAG : 0), shown: origin, loose, samples: [] }
+        touch.held = { width: box.width, origin, from: grabAt(touch.x, point.clientX) + (!origin && (loose || touch.x < EDGE) ? LAG : 0), shown: origin, loose }
       }
       if (e.cancelable) e.preventDefault()
       const { held } = touch
       held.shown = Math.min(held.width, Math.max(0, held.origin + point.clientX - held.from))
-      held.samples = [...held.samples.filter(s => e.timeStamp - s.t <= RECENT), { x: point.clientX, t: e.timeStamp }]
+      touch.samples = addSample(touch.samples, point.clientX, e.timeStamp)
       paint('none', `translateX(${held.shown - held.width}px)`, String(held.shown / held.width))
     }
     const onEnd = (e: TouchEvent) => {
-      if (!touch || !Array.from(e.changedTouches).some(t => t.identifier === touch?.id)) return
-      if (!touch.held || e.type === 'touchcancel') return abandon()
+      if (!touch || !pointOf(e)) return
+      if (e.type === 'touchend') onMove(e)
+      if (!touch?.held || e.type === 'touchcancel') return abandon()
+      const speed = speedOf(touch.samples)
       const held = drop()!
-      const recent = held.samples.filter(s => e.timeStamp - s.t <= RECENT)
-      const first = recent[0]
-      const last = recent[recent.length - 1]
-      const speed = last && last.t > first.t ? (last.x - first.x) / (last.t - first.t) : 0
       const to = Math.abs(speed) > FLING ? speed > 0 : held.shown > held.width / 2
       settle(held, to, to ? speed : -speed)
     }

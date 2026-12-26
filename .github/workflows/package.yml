@@ -93,6 +93,10 @@ jobs:
       - name: Install app icons
         run: node scripts/native-icon.mjs --install android
 
+      # 模板的 MainActivity 不避开软键盘，换成 src-tauri/android/ 中的版本。
+      - name: Install main activity
+        run: node scripts/android-activity.mjs
+
       - name: Install compile SDK platform
         run: |
           set -euo pipefail

@@ -7,7 +7,8 @@ import { ConfirmDialog, confirmOpen } from '../shared/ConfirmDialog'
 import { deleteMessageRequest, MessageGroup } from '../shared/MessageActions'
 import { providerNameFor, resolveEffectiveModel } from '../shared/modelChoice'
 import { ModelPickerPopover } from '../shared/ModelPickerPopover'
-import { VersionListPopover } from '../shared/VersionListPopover'
+import { summarizePreview, VersionListPopover } from '../shared/VersionListPopover'
+import { isZoomed } from '../shared/gesture'
 import { useBack } from '../shared/useBack'
 import { useMedia } from '../shared/useMedia'
 import { BranchPanel, treeScroll } from './BranchPanel'
@@ -16,7 +17,7 @@ import { MessageItem, type MessageActions } from './MessageItem'
 import { Icon, Sprig } from './parts'
 import { Sidebar } from './Sidebar'
 import { conversation, leafCount, redactText, topicsOf } from './tree'
-import { isZoomed, useDrawerSwipe } from './useDrawerSwipe'
+import { useDrawerSwipe } from './useDrawerSwipe'
 import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
 
@@ -26,20 +27,24 @@ import './chat.css'
  * adjustResize）差值为 0，不需要处理。双指缩放时都不处理。
  *
  * 在聊天界面里打字时，高度比没有键盘时少很多就算键盘已弹出，标记为 `data-keyboard`。
+ *
+ * 底部面板不在 `ref` 里，用 `--keyboard`（键盘盖住的高度）避开键盘。
  */
 function useKeyboardFit(ref: { current: HTMLElement | null }) {
   useEffect(() => {
     const vv = window.visualViewport
     const el = ref.current
     if (!vv || !el) return
+    const page = document.documentElement
     let width = 0
     let tallest = 0
     const fit = () => {
-      const { clientWidth, clientHeight: full } = document.documentElement
+      const { clientWidth, clientHeight: full } = page
       const still = !isZoomed()
       const shrunk = still && full - vv.height > 80
       el.style.height = shrunk ? vv.height + 'px' : ''
       el.style.transform = shrunk ? `translateY(${vv.offsetTop}px)` : ''
+      page.style.setProperty('--keyboard', shrunk ? `${Math.max(0, full - vv.height - vv.offsetTop)}px` : '0px')
       const active = document.activeElement
       const typing = el.contains(active) && Boolean(active?.matches('textarea, input'))
       // 键盘弹出时转屏，还不知道新方向上没有键盘时有多高，用原来的宽度估计。
@@ -56,6 +61,7 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
       vv.removeEventListener('scroll', fit)
       el.style.height = ''
       el.style.transform = ''
+      page.style.removeProperty('--keyboard')
       el.removeAttribute('data-keyboard')
     }
   }, [ref])
@@ -373,7 +379,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
       <VersionListPopover open={Boolean(versions)} anchorEl={versions?.anchorEl ?? null} siblings={versions?.siblings ?? []} activeId={versions?.message.id ?? ''}
         providers={providers} busy={state.busy} align={versions?.message.role === 'user' ? 'end' : 'start'}
         onSelectVersion={id => { if (versions) choose(versions.message, id) }} onOpenBranchTree={() => { if (versions) showInTree(versions.message.id) }} onClose={() => setVersions(null)} />
-      <ActionMenuPopover open={Boolean(menu)} label="消息更多操作" anchorEl={menu?.anchorEl} align={menu?.message.role === 'user' ? 'end' : 'start'}
+      <ActionMenuPopover open={Boolean(menu)} label="消息更多操作" header={mobile && menu ? summarizePreview(menu.message) : undefined} anchorEl={menu?.anchorEl} align={menu?.message.role === 'user' ? 'end' : 'start'}
         preferredPlacement="top" items={menuItems} onClose={() => setMenu(null)} />
       {deleting && (
         <ConfirmDialog {...deleteMessageRequest(deleting.message, deleting.ids)} disabled={state.busy}
