@@ -30,8 +30,8 @@ describe('useBack', () => {
   it('listens to the back button only while a layer is open, and closes the last one first', async () => {
     expect(native.handlers).toHaveLength(0)
     const closed: string[] = []
-    const removeA = addLayer(() => { closed.push('A'); removeA() })
-    const removeB = addLayer(() => { closed.push('B'); removeB() })
+    const removeA = addLayer({ active: true, close: () => { closed.push('A'); removeA() } })
+    const removeB = addLayer({ active: true, close: () => { closed.push('B'); removeB() } })
     await settled()
     expect(native.handlers).toHaveLength(1)
     native.handlers[0]()
@@ -46,9 +46,9 @@ describe('useBack', () => {
 
   it('keeps one listener when a layer closes and another opens before the first is registered', async () => {
     const first = vi.fn()
-    addLayer(first)()
+    addLayer({ active: true, close: first })()
     const second = vi.fn()
-    addLayer(second)
+    addLayer({ active: true, close: second })
     await settled()
     expect(native.handlers).toHaveLength(1)
     native.handlers[0]()
@@ -56,15 +56,34 @@ describe('useBack', () => {
     expect(second).toHaveBeenCalledOnce()
   })
 
+  it('skips an inactive layer but keeps its place, and stops listening when none is active', async () => {
+    const [below, above] = [vi.fn(), vi.fn()]
+    const layer = { active: false, close: below }
+    addLayer(layer)
+    await settled()
+    expect(native.handlers).toHaveLength(0)
+    const remove = addLayer({ active: true, close: above })
+    layer.active = true
+    await settled()
+    native.handlers[0]()
+    expect(above).toHaveBeenCalledOnce()
+    expect(below).not.toHaveBeenCalled()
+    remove()
+    layer.active = false
+    addLayer({ active: false, close: above })
+    await settled()
+    expect(native.handlers).toHaveLength(0)
+  })
+
   it('does nothing outside the Android app, or when listening is refused', async () => {
     native.tauri = false
-    addLayer(() => undefined)()
+    addLayer({ active: true, close: () => undefined })()
     native.tauri = true
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)' })
-    addLayer(() => undefined)()
+    addLayer({ active: true, close: () => undefined })()
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 16; wv)' })
     native.fail = true
-    addLayer(() => undefined)()
+    addLayer({ active: true, close: () => undefined })()
     await settled()
     expect(native.handlers).toHaveLength(0)
   })
