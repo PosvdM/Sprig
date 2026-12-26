@@ -141,10 +141,10 @@ function enqueueControlledStream(mock, firstChunk, restChunks) {
 
 async function assertUserPagerAtEnd(userLocator, expectedText) {
   const check = await userLocator.evaluate(
-    (article, { toolbarSel, pagerSel, pagerNumSel }) => {
+    (article, { toolbarSel, switchSel, pagerNumSel }) => {
       const bar = article.querySelector(toolbarSel)
       const more = bar?.querySelector('button[aria-label="更多操作"]')
-      const pager = bar?.querySelector(pagerSel)
+      const pager = bar?.querySelector(switchSel)
       const children = bar ? Array.from(bar.children) : []
       return {
         hasPager: Boolean(pager),
@@ -157,7 +157,7 @@ async function assertUserPagerAtEnd(userLocator, expectedText) {
         ),
       }
     },
-    { toolbarSel: '.ch-tools', pagerSel: '.ch-ver', pagerNumSel: '.ch-ver-num' },
+    { toolbarSel: '.ch-tools', switchSel: '.ch-switch', pagerNumSel: '.ch-ver-num' },
   )
   assert.equal(check.hasPager, true, `多版本提问应显示同级版本切换器`)
   assert.equal(check.pagerText, expectedText, `提问版本切换器计数应为 ${expectedText}，实际：${check.pagerText}`)

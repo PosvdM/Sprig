@@ -88,7 +88,8 @@ export function useLongPress<T>(onLongPress: (item: T, point: { x: number; y: nu
         start(id, item, t.clientX, t.clientY)
       },
       onTouchMove: (e: ReactTouchEvent) => {
-        if (e.touches.length !== 1) {
+        // Prevented when another gesture, such as dragging the sidebar, has taken over the touch.
+        if (e.touches.length !== 1 || e.defaultPrevented) {
           clearTimer()
           return
         }

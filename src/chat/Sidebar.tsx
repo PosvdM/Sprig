@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronsUpDown, Cloud, CloudAlert, CloudOff, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Settings, Trash2, X } from 'lucide-react'
 import type { Assistant, Engine, Snapshot, Topic, ViewProps } from '../contracts'
 import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
 import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from '../shared/useFloatingPosition'
+import { useMinute } from '../shared/useClock'
 import { useLongPress } from '../shared/useLongPress'
 import { Icon, isImeEnter, Sprig } from './parts'
-import { groupTopics } from './tree'
+import { agoText } from './tree'
 
 type Point = { x: number; y: number }
 type Menu<T> = { item: T; point?: Point; anchorEl?: HTMLElement } | null
@@ -15,10 +16,11 @@ type Menu<T> = { item: T; point?: Point; anchorEl?: HTMLElement } | null
 const nameOf = (a: Assistant) => a.name || '未命名助手'
 const titleOf = (t: Topic) => t.title || '未命名话题'
 
-const syncLabels: Record<ViewProps['syncState'], string> = { off: '同步未开启', syncing: '正在同步', ok: '已同步', error: '同步失败，点按重试' }
+const syncLabels: Record<ViewProps['syncState'], string> = { off: '同步未开启', syncing: '正在同步', ok: '已同步，点按再次同步', error: '同步失败，点按重试' }
 const syncIcons = { off: CloudOff, syncing: RefreshCw, ok: Cloud, error: CloudAlert }
 
-export function Sidebar({ state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, covered, onClose }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
+export function Sidebar({ asideRef, state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, covered, onClose }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
+  asideRef: RefObject<HTMLElement | null>
   state: Snapshot
   engine: Engine
   assistants: Assistant[]
@@ -41,12 +43,9 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
     [state.messages, state.generation],
   )
 
+  const now = useMinute()
   const needle = query.trim().toLowerCase()
-  const groups = useMemo(() => {
-    if (!needle) return groupTopics(topics)
-    const found = topics.filter(t => t.title.toLowerCase().includes(needle))
-    return found.length ? [{ label: '搜索结果', topics: found }] : []
-  }, [topics, needle])
+  const shown = useMemo(() => (needle ? topics.filter(t => t.title.toLowerCase().includes(needle)) : topics), [topics, needle])
 
   const longPress = useLongPress<Topic>((item, point) => setTopicMenu({ item, point }))
 
@@ -64,83 +63,76 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
     setRenaming(null)
   }
 
-  const asideRef = useRef<HTMLElement>(null)
   // 用键盘结束重命名后，焦点回到该话题。点别处而失焦时不抢回。
   const refocus = useRef<string | null>(null)
   useEffect(() => {
     if (renaming || !refocus.current) return
     asideRef.current?.querySelector<HTMLElement>(`[data-topic="${CSS.escape(refocus.current)}"]`)?.focus()
     refocus.current = null
-  }, [renaming])
-  useFloatingFocus({ open: overlay && open, popoverRef: asideRef, initial: '[aria-label="关闭"]' })
+  }, [renaming, asideRef])
+  // 焦点放在侧栏本身，按 Tab 才到关闭按钮。滑动打开后由脚本聚焦按钮，浏览器会当成键盘操作，把它显示出来。
+  useFloatingFocus({ open: overlay && open, popoverRef: asideRef, initial: '.ch-side' })
 
   const SyncIcon = syncIcons[syncState]
 
   return (
-    <aside ref={asideRef} className={'ch-side' + (open ? ' is-open' : '')} aria-label="助手与话题" inert={!open || covered}>
+    <aside ref={asideRef} className={'ch-side' + (open ? ' is-open' : '')} aria-label="助手与话题" tabIndex={overlay ? -1 : undefined} inert={!open || covered}>
+      {/* 触屏点遮罩或左滑收起。这个按钮留给键盘和读屏软件，平时不显示。 */}
+      {overlay && <Icon label="关闭" className="ch-side-close" onClick={onClose}><X size={17} /></Icon>}
       <div className="ch-side-top">
-        <AssistantSwitcher assistants={assistants} assistant={assistant} settings={settings} onChoose={id => { setQuery(''); engine.chooseAssistant(id) }} />
-        {overlay && <Icon label="关闭" onClick={onClose}><X size={17} /></Icon>}
+        <button type="button" className="ch-new" disabled={!assistant}
+          onClick={() => { engine.newTopic(); setQuery(''); if (overlay) onClose() }}>
+          <Plus size={16} aria-hidden="true" />新话题
+        </button>
+        <label className="ch-search">
+          <Search size={16} aria-hidden="true" />
+          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索话题" aria-label="搜索话题" />
+          {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}><X size={14} /></button>}
+        </label>
       </div>
 
-      <button type="button" className="ch-new" disabled={!assistant}
-        onClick={() => { engine.newTopic(); setQuery(''); if (overlay) onClose() }}>
-        <Plus size={16} />新话题
-      </button>
-      <label className="ch-search">
-        <Search size={14} aria-hidden="true" />
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索话题" aria-label="搜索话题" />
-        {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}><X size={13} /></button>}
-      </label>
-
       <nav className="ch-topics" aria-label="话题列表">
-        {groups.map(group => (
-          <section key={group.label} aria-label={group.label}>
-            <h2>{group.label}</h2>
-            <ul>
-              {group.topics.map(t => (
-                <li key={t.id} className={'ch-topic' + (t.id === state.topicId ? ' is-on' : '')}
-                  onContextMenu={e => { if (renaming === t.id) return; e.preventDefault(); setTopicMenu({ item: t, point: { x: e.clientX, y: e.clientY } }) }}>
-                  {renaming === t.id ? (
-                    <input className="ch-rename" defaultValue={t.title} autoFocus aria-label="话题名称" maxLength={120}
-                      onFocus={e => e.target.select()}
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') { e.stopPropagation(); refocus.current = t.id; setRenaming(null) }
-                        if (e.key === 'Enter' && !isImeEnter(e)) { refocus.current = t.id; finishRename(t, e.currentTarget.value) }
-                      }}
-                      onBlur={e => finishRename(t, e.target.value)} />
-                  ) : (
-                    <>
-                      <button type="button" className="ch-topic-main" data-topic={t.id} title={titleOf(t)} aria-current={t.id === state.topicId}
-                        onClick={() => {
-                          if (longPress.consumeSuppressedClick(t.id)) return
-                          engine.chooseTopic(t.id)
-                          if (overlay) onClose()
-                        }}
-                        {...longPress.bind(t.id, t)}>
-                        <span className="ch-topic-title">{titleOf(t)}</span>
-                        {t.id === busyTopic && <span className="ch-topic-busy" title="正在生成回复" />}
-                      </button>
-                      <Icon label={`话题操作 ${titleOf(t)}`} active={topicMenu?.item.id === t.id}
-                        onClick={e => { const anchorEl = e.currentTarget; setTopicMenu(now => (now?.anchorEl === anchorEl ? null : { item: t, anchorEl })) }}>
-                        <MoreHorizontal size={15} />
-                      </Icon>
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
-        {!groups.length && <p className="ch-side-empty">{needle ? '没有匹配的话题' : '还没有话题'}</p>}
+        <ul>
+          {shown.map(t => (
+            <li key={t.id} className={'ch-topic' + (t.id === state.topicId ? ' is-on' : '')}
+              onContextMenu={e => { if (renaming === t.id) return; e.preventDefault(); setTopicMenu({ item: t, point: { x: e.clientX, y: e.clientY } }) }}>
+              {renaming === t.id ? (
+                <input className="ch-rename" defaultValue={t.title} autoFocus aria-label="话题名称" maxLength={120}
+                  onFocus={e => e.target.select()}
+                  onKeyDown={e => {
+                    if (e.key === 'Escape') { e.stopPropagation(); refocus.current = t.id; setRenaming(null) }
+                    if (e.key === 'Enter' && !isImeEnter(e)) { refocus.current = t.id; finishRename(t, e.currentTarget.value) }
+                  }}
+                  onBlur={e => finishRename(t, e.target.value)} />
+              ) : (
+                <>
+                  <button type="button" className="ch-topic-main" data-topic={t.id} title={titleOf(t)} aria-current={t.id === state.topicId}
+                    onClick={() => {
+                      if (longPress.consumeSuppressedClick(t.id)) return
+                      engine.chooseTopic(t.id)
+                      if (overlay) onClose()
+                    }}
+                    {...longPress.bind(t.id, t)}>
+                    <span className="ch-topic-title">{titleOf(t)}</span>
+                    <span className="ch-topic-end">{t.id === busyTopic ? <span className="ch-topic-busy" title="正在生成回复" /> : agoText(t.updated, now)}</span>
+                  </button>
+                  <Icon label={`话题操作 ${titleOf(t)}`} active={topicMenu?.item.id === t.id}
+                    onClick={e => { const anchorEl = e.currentTarget; setTopicMenu(now => (now?.anchorEl === anchorEl ? null : { item: t, anchorEl })) }}>
+                    <MoreHorizontal size={16} />
+                  </Icon>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+        {!shown.length && <p className="ch-side-empty">{needle ? '没有匹配的话题' : '还没有话题'}</p>}
       </nav>
 
       <div className="ch-side-foot">
-        <button type="button" className={'ch-sync is-' + syncState} aria-label={syncLabels[syncState]} title={syncState === 'ok' ? '点按再次同步' : undefined}
-          disabled={syncState === 'syncing'} onClick={sync}>
-          <SyncIcon size={16} className={syncState === 'syncing' ? 'ch-spin' : ''} aria-hidden="true" />
-          <span>{syncLabels[syncState]}</span>
-        </button>
+        <AssistantSwitcher assistants={assistants} assistant={assistant} settings={settings} onChoose={id => { setQuery(''); engine.chooseAssistant(id) }} />
+        <Icon label={syncLabels[syncState]} className={'ch-sync is-' + syncState} disabled={syncState === 'syncing'} onClick={sync}>
+          <SyncIcon size={17} className={syncState === 'syncing' ? 'ch-spin' : ''} />
+        </Icon>
         <Icon label="设置" onClick={() => settings()}><Settings size={17} /></Icon>
       </div>
 
@@ -165,7 +157,7 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const asSheet = useViewportSheet(open)
-  const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet })
+  const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet, preferredPlacement: 'top' })
   useDismissLayer({ open, onClose: () => setOpen(false), popoverRef, triggerRef })
   useFloatingFocus({ open, popoverRef, anchorEl: triggerRef.current, initial: '.ch-asst.is-on .ch-asst-main' })
 
@@ -175,7 +167,7 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
   const edit = (id?: string) => { setOpen(false); settings('assistants', id) }
 
   if (!assistants.length) {
-    return <button type="button" className="ch-asst-current" onClick={() => edit()}><Sprig size={30} /><span className="ch-asst-name">添加助手</span><Plus size={15} /></button>
+    return <button type="button" className="ch-asst-current" onClick={() => edit()}><Sprig size={24} /><span className="ch-asst-name">添加助手</span><Plus size={15} /></button>
   }
   return (
     <>
@@ -184,9 +176,9 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
         onClick={() => { if (assistant && longPress.consumeSuppressedClick(assistant.id)) return; setOpen(o => !o) }}
         onContextMenu={e => { e.preventDefault(); if (assistant) openMenu(assistant, { x: e.clientX, y: e.clientY }) }}
         {...(assistant && longPress.bind(assistant.id, assistant))}>
-        <Sprig size={30} />
+        <Sprig size={24} />
         <span className="ch-asst-name">{assistant ? nameOf(assistant) : '选择助手'}</span>
-        <ChevronsUpDown size={15} aria-hidden="true" />
+        <ChevronsUpDown size={14} aria-hidden="true" />
       </button>
       {open && createPortal(
         <div className="sp-layer">

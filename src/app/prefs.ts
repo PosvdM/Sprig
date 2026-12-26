@@ -1,6 +1,6 @@
-import type { Theme } from '../contracts'
+import type { AnswerView, Theme } from '../contracts'
 
-export type Prefs = { theme: Theme; chatWidth: number }
+export type Prefs = { theme: Theme; chatWidth: number; answers: AnswerView }
 export const chatWidth = { min: 50, max: 100, initial: 90 } as const
 
 function parseWidth(value: unknown): number {
@@ -10,7 +10,7 @@ function parseWidth(value: unknown): number {
 }
 
 const KEY = 'sprig:prefs'
-const defaults: Prefs = { theme: 'system', chatWidth: chatWidth.initial }
+const defaults: Prefs = { theme: 'system', chatWidth: chatWidth.initial, answers: 'single' }
 
 function parseTheme(value: unknown): Theme {
   return value === 'light' || value === 'dark' || value === 'system' ? value : defaults.theme
@@ -23,7 +23,7 @@ function storage(): Storage | null {
 function read(): Prefs {
   try {
     const raw = JSON.parse(storage()?.getItem(KEY) ?? 'null') as Partial<Prefs> | null
-    return { theme: parseTheme(raw?.theme), chatWidth: parseWidth(raw?.chatWidth) }
+    return { theme: parseTheme(raw?.theme), chatWidth: parseWidth(raw?.chatWidth), answers: raw?.answers === 'side' ? 'side' : defaults.answers }
   } catch {
     return { ...defaults }
   }

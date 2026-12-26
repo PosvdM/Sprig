@@ -196,17 +196,18 @@ export function preview(text: string, n = 22): string {
   return s ? (s.length > n ? s.slice(0, n) + '…' : s) : '（空）'
 }
 
-export type TopicGroup = { label: string; topics: Topic[] }
-
-/** 按最近更新的日期给话题分组，组内保持传入顺序，不返回空组。 */
-export function groupTopics(topics: Topic[], now = Date.now()): TopicGroup[] {
-  const day = new Date(now)
-  day.setHours(0, 0, 0, 0)
-  const startOf = (daysAgo: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() - daysAgo).getTime()
-  const bounds: [string, number][] = [['今天', startOf(0)], ['昨天', startOf(1)], ['近 7 天', startOf(6)], ['更早', -Infinity]]
-  const groups = bounds.map(([label]) => ({ label, topics: [] as Topic[] }))
-  for (const topic of topics) groups[bounds.findIndex(([, from]) => topic.updated >= from)]?.topics.push(topic)
-  return groups.filter(group => group.topics.length > 0)
+/** 话题多久以前更新过。超过 7 天显示日期。 */
+export function agoText(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000)
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时`
+  if (hours < 24 * 7) return `${Math.floor(hours / 24)} 天`
+  const date = new Date(at)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const month = pad(date.getMonth() + 1)
+  return date.getFullYear() === new Date(now).getFullYear() ? `${month}/${pad(date.getDate())}` : `${date.getFullYear()}/${month}`
 }
 
 /** 一个助手名下未删除的话题，最近更新的在前。 */

@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { acceptConfirm, askDeleteMessage, closeSettings, openSettings } from './ui.mjs'
+import { acceptConfirm, askDeleteMessage, closeSettings, openSettings, preferSideBySide, sendAndWait, versionNumber, waitIdle } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -82,7 +82,7 @@ function buildCompareSeed(mockBaseUrl) {
           id: 'topic-1',
           updated: t0 + 120_000,
           assistantId: 'asst-1',
-          title: '对比区顶部切换器验收',
+          title: '对比区切换器验收',
           leafId: 'b1',
         },
       ],
@@ -268,16 +268,16 @@ function buildCompareSeed(mockBaseUrl) {
   }
 }
 
-async function seedAndOpen(page, viteUrl, seed, { theme }) {
+async function seedAndOpen(page, viteUrl, seed, { theme, answers = 'side' }) {
   await page.goto(viteUrl, { waitUntil: 'networkidle' })
   await page.evaluate(
-    ({ library, uiState, viewTheme }) => {
+    ({ library, uiState, viewTheme, answers }) => {
       localStorage.clear()
       localStorage.setItem('sprig:library', JSON.stringify(library))
       localStorage.setItem('sprig:ui', JSON.stringify(uiState))
-      localStorage.setItem('sprig:prefs', JSON.stringify({ theme: viewTheme, chatWidth: 90 }))
+      localStorage.setItem('sprig:prefs', JSON.stringify({ theme: viewTheme, chatWidth: 90, answers }))
     },
-    { library: seed.library, uiState: seed.ui, viewTheme: theme },
+    { library: seed.library, uiState: seed.ui, viewTheme: theme, answers },
   )
   await page.reload({ waitUntil: 'networkidle' })
   await page.locator('.ch-thread').waitFor({ state: 'visible' })
@@ -287,30 +287,28 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
   const userSel = 'article.ch-msg.is-user'
   const assistantSel = 'article.ch-msg.is-assistant'
   const toolbarSel = '.ch-tools'
-  const inlinePagerSel = '.ch-ver'
+  const inlinePagerSel = '.ch-switch'
   const scrollerSel = '.ch-scroll'
 
   const firstWrap = page.locator('.sp-compare-wrap').first()
   const firstRail = firstWrap.locator('.sp-compare')
   const firstCards = firstRail.locator('.sp-version')
+  const firstFoot = firstWrap.locator('.sp-compare-foot')
 
   // 滚到顶部查看第一组 6 版本对比
   await page.locator(userSel).first().scrollIntoViewIfNeeded()
   await page.waitForTimeout(160)
 
-  // 1. 切换器在卡片外最右端，无卡片内切换器，无重复横向箭头，用户提问切换器保留在末尾，单回复无切换器
+  // 1. 切换器在卡片下方左侧，卡片内没有切换器，提问的切换器在操作栏末尾，单条回复没有切换器
   const structure = await page.evaluate(
     ({ userSel, assistantSel, toolbarSel, inlinePagerSel }) => {
       const wrap = document.querySelector('.sp-compare-wrap')
-      const head = wrap?.querySelector('.sp-compare-head')
-      const ctx = head?.querySelector('.sp-compare-context')
-      const headRect = head?.getBoundingClientRect()
-      const ctxRect = ctx?.getBoundingClientRect()
+      const railRect = wrap?.querySelector('.sp-compare')?.getBoundingClientRect()
+      const switchRect = wrap?.querySelector('.sp-compare-foot .ch-switch')?.getBoundingClientRect()
       const cards = Array.from(wrap?.querySelectorAll('.sp-compare .sp-version') ?? [])
       const cardInlinePagers = cards.reduce((n, c) => n + c.querySelectorAll(inlinePagerSel).length, 0)
-      const dupNavCount = wrap?.querySelectorAll('.sp-compare-nav, .sp-compare-arrow').length ?? 0
 
-      // 第一个用户提问有 2 个同级版本：原切换器仍在操作栏末尾（更多操作之后）
+      // 第一个用户提问有 2 个同级版本：切换器在操作栏末尾（更多操作之后）
       const firstUser = document.querySelector(userSel)
       const userToolbar = firstUser?.querySelector(toolbarSel)
       const userChildren = userToolbar ? Array.from(userToolbar.children) : []
@@ -330,13 +328,9 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
       const singleHasPager = singleAssistants.some((el) => el.querySelector(inlinePagerSel))
 
       return {
-        hasCtx: Boolean(ctx),
-        ctxLabel: ctx?.querySelector('.sp-compare-context-label')?.textContent?.trim() ?? '',
-        ctxNum: ctx?.querySelector('.sp-compare-pager-num')?.textContent?.trim() ?? '',
-        atRightEnd: Boolean(headRect && ctxRect && Math.abs(ctxRect.right - headRect.right) <= 4),
+        belowCards: Boolean(railRect && switchRect && switchRect.top >= railRect.bottom && Math.abs(switchRect.left - railRect.left) <= 4),
         cardCount: cards.length,
         cardInlinePagers,
-        dupNavCount,
         cardNumbers: cards.map((c) => c.querySelector('.ch-meta-no')?.textContent?.trim()),
         userPagerAtEnd,
         singleCount: singleAssistants.length,
@@ -346,43 +340,38 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
     { userSel, assistantSel, toolbarSel, inlinePagerSel },
   )
 
-  assert.equal(structure.hasCtx, true, `对比区顶部应有上下文切换器`)
-  assert.equal(structure.ctxLabel, '上下文', `上下文切换器应标为「上下文」`)
-  assert.equal(structure.ctxNum, '1/6', `初始上下文应为 1/6`)
-  assert.equal(structure.atRightEnd, true, `上下文切换器应位于顶部最右端`)
+  assert.equal(structure.belowCards, true, `版本切换器应在卡片下方左侧`)
+  assert.equal(await versionNumber(firstFoot), '1/6')
   assert.equal(structure.cardCount, 6)
-  assert.equal(structure.cardInlinePagers, 0, `并排回答卡片内部不得保留版本切换器`)
-  assert.equal(structure.dupNavCount, 0, `顶部不应存在重复的横向滚动箭头`)
+  assert.equal(structure.cardInlinePagers, 0, `对比卡片内部不得有版本切换器`)
   assert.deepEqual(structure.cardNumbers, ['#1', '#2', '#3', '#4', '#5', '#6'], '每张卡片应标出自己的编号')
-  assert.equal(structure.userPagerAtEnd, true, `用户提问的原切换器应仍在操作栏末尾`)
+  assert.equal(structure.userPagerAtEnd, true, `提问的切换器应在操作栏末尾`)
   assert.equal(structure.singleCount, 1)
   assert.equal(structure.singleHasPager, false, `单个助手回复不得显示切换器`)
 
-  // 2. 横滑浏览不改变上下文，顶部的切换器始终可见
+  // 2. 横滑浏览不改变上下文，切换器始终可见
   await firstRail.evaluate((rail) => {
     rail.scrollLeft = rail.scrollWidth
   })
   await page.waitForTimeout(350)
   const afterScroll = await firstWrap.evaluate((wrap) => {
     const rail = wrap.querySelector('.sp-compare')
-    const ctx = wrap.querySelector('.sp-compare-context')
-    const ctxRect = ctx?.getBoundingClientRect()
+    const switchRect = wrap.querySelector('.sp-compare-foot .ch-switch')?.getBoundingClientRect()
     const railRect = rail?.getBoundingClientRect()
     const cards = wrap.querySelectorAll('.sp-compare .sp-version')
     const last = cards[cards.length - 1].getBoundingClientRect()
     return {
       scrollLeft: rail?.scrollLeft ?? 0,
-      ctxNum: ctx?.querySelector('.sp-compare-pager-num')?.textContent?.trim() ?? '',
       card1Ctx: cards[0].classList.contains('is-context'),
       lastInView: Boolean(railRect && last.left >= railRect.left - 4 && last.right <= railRect.right + 4),
-      ctxVisible: Boolean(ctxRect && ctxRect.width > 60 && ctxRect.left >= 0 && ctxRect.right <= window.innerWidth + 1),
+      switchVisible: Boolean(switchRect && switchRect.width > 60 && switchRect.left >= 0 && switchRect.right <= window.innerWidth + 1),
     }
   })
   assert.ok(afterScroll.scrollLeft > 40, `对比区应可横向滚动：${afterScroll.scrollLeft}`)
   assert.equal(afterScroll.lastInView, true, '最后一张卡片应能滚入可视区')
-  assert.equal(afterScroll.ctxNum, '1/6', '横滑浏览不得改变上下文')
+  assert.equal(await versionNumber(firstFoot), '1/6', '横滑浏览不得改变上下文')
   assert.equal(afterScroll.card1Ctx, true, '横滑后卡片 #1 仍为当前上下文')
-  assert.equal(afterScroll.ctxVisible, true, '横滑后顶部的上下文切换器必须始终可见')
+  assert.equal(afterScroll.switchVisible, true, '横滑后版本切换器必须始终可见')
   assert.equal(await page.locator(userSel).count(), 3, '横滑浏览不得影响下方后续对话')
 
   // 键盘方向键横向浏览对比区，也不改变上下文
@@ -399,7 +388,7 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
     undefined,
     { timeout: 3000 },
   )
-  assert.equal((await firstWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/6')
+  assert.equal(await versionNumber(firstFoot), '1/6')
   await page.keyboard.press('Home')
   await page.waitForFunction(
     () => (document.querySelector('.sp-compare')?.scrollLeft ?? 999) <= 6,
@@ -415,19 +404,19 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
   await page.waitForTimeout(200)
   await maybeShot(page, `${shotPrefix}-compare-desktop`)
 
-  // 3. 顶部上下文切换器左右箭头切换上下文、数字打开版本列表且锚点正确、失败版本可查看
-  await firstWrap.locator('button[aria-label="下一上下文版本"]').click()
-  assert.equal((await firstWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/6')
+  // 3. 切换器的左右箭头切换上下文、数字打开版本列表且锚点正确、失败版本可查看
+  await firstFoot.locator('button[aria-label="下一版本"]').click()
+  assert.equal(await versionNumber(firstFoot), '2/6')
   assert.ok(await firstCards.nth(1).evaluate((el) => el.classList.contains('is-context')))
   assert.equal(await page.locator(userSel).count(), 1, `切到无后续的版本 2 后旧分支后续对话应隐藏`)
 
-  // 点击 2/6 打开版本选择列表，验证锚点贴近右侧触发按钮且未超出视口，选失败版本 #4
-  const pagerNumBtn = firstWrap.locator('.sp-compare-pager-num')
+  // 点击 2/6 打开版本选择列表，验证列表贴着数字按钮且未超出视口，选失败版本 #4
+  const pagerNumBtn = firstFoot.locator('.ch-ver-num')
   await pagerNumBtn.click()
   const verDialog = page.getByRole('dialog', { name: /同级版本列表/ })
   await verDialog.waitFor({ state: 'visible' })
   const anchorCheck = await page.evaluate(() => {
-    const trigger = document.querySelector('.sp-compare-wrap .sp-compare-pager-num')
+    const trigger = document.querySelector('.sp-compare-foot .ch-ver-num')
     const pop = document.querySelector('.sp-pop.is-version-list')
     const tr = trigger?.getBoundingClientRect()
     const pr = pop?.getBoundingClientRect()
@@ -439,27 +428,27 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
           pr.right <= window.innerWidth + 1 &&
           pr.top >= 0 &&
           pr.bottom <= window.innerHeight + 1 &&
-          Math.abs(pr.right - tr.right) <= 40,
+          Math.abs(pr.left - tr.left) <= 40,
       ),
       tr,
       pr,
     }
   })
-  assert.equal(anchorCheck.ok, true, `版本列表弹窗应正确锚定在顶部上下文数字旁：${JSON.stringify(anchorCheck)}`)
+  assert.equal(anchorCheck.ok, true, `版本列表应贴着切换器的数字：${JSON.stringify(anchorCheck)}`)
   assert.equal(await verDialog.getByRole('option', { name: /版本 2 \/ 6/ }).getAttribute('aria-selected'), 'true')
 
   // 选择失败版本 4：可查看报错内容且状态显示 4/6
   await verDialog.getByRole('option', { name: /版本 4 \/ 6/ }).click()
   await verDialog.waitFor({ state: 'hidden' })
-  assert.equal((await firstWrap.locator('.sp-compare-pager-num').innerText()).trim(), '4/6')
+  assert.equal(await versionNumber(firstFoot), '4/6')
   assert.ok((await firstCards.nth(3).innerText()).includes('HTTP 502'), `失败版本应可正常查看`)
 
   // 切回版本 1（验证卡片内「设为上下文」仍有效并恢复后续对话）
   await firstCards.nth(0).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
-  assert.equal((await firstWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/6')
+  assert.equal(await versionNumber(firstFoot), '1/6')
   assert.equal(await page.locator(userSel).count(), 3)
 
-  // 4. 窄屏 390×844：顶部不溢出/不重叠、6 个编号可独立滚动、超长模型名不溢出不孤立图标、回到底部浮层不遮挡输入栏或正文中间按钮
+  // 4. 窄屏 390×844：切换器不溢出、超长模型名不挤走编号和上下文按钮、回到底部按钮不遮挡正文
   await page.setViewportSize({ width: 390, height: 844 })
   await page.waitForTimeout(200)
   // 先滑到底部再回到顶部，触发回到底部按钮
@@ -469,7 +458,7 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
   await page.waitForTimeout(220)
 
   // 切换上下文到版本 6 时，对应卡片自动滚入可视范围，再切回版本 1
-  await firstWrap.locator('.sp-compare-pager-num').click()
+  await pagerNumBtn.click()
   const narrowVerDialog = page.getByRole('dialog', { name: /同级版本列表/ })
   await narrowVerDialog.waitFor({ state: 'visible' })
   await narrowVerDialog.getByRole('option', { name: /版本 6 \/ 6/ }).click()
@@ -483,7 +472,7 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
   assert.equal(card6Visible, true, '390px 窄屏切换到版本 6 时，卡片 #6 应滚入可视范围')
 
   // 切回版本 1 并定位到卡片 #2 检查超长模型名与操作栏
-  await firstWrap.locator('.sp-compare-pager-num').click()
+  await pagerNumBtn.click()
   await narrowVerDialog.waitFor({ state: 'visible' })
   await narrowVerDialog.getByRole('option', { name: /版本 1 \/ 6/ }).click()
   await narrowVerDialog.waitFor({ state: 'hidden' })
@@ -497,21 +486,16 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
     ({ toolbarSel }) => {
       const pageOverflow = document.documentElement.scrollWidth - window.innerWidth
       const wrap = document.querySelector('.sp-compare-wrap')
-      const head = wrap?.querySelector('.sp-compare-head')
-      const label = head?.querySelector('.sp-compare-label')
-      const ctx = head?.querySelector('.sp-compare-context')
-      const headRect = head?.getBoundingClientRect()
-      const labelRect = label?.getBoundingClientRect()
-      const ctxRect = ctx?.getBoundingClientRect()
+      const switchRect = wrap?.querySelector('.sp-compare-foot .ch-switch')?.getBoundingClientRect()
 
       // 卡片 #2 有超长模型名
       const card2 = wrap?.querySelectorAll('.sp-compare .sp-version')[1]
       const card2Rect = card2?.getBoundingClientRect()
-      const idEl = card2?.querySelector('.ch-meta-id')
+      const contextEl = card2?.querySelector('.sp-set-context')
       const numberEl = card2?.querySelector('.ch-meta-no')
       const modelEl = card2?.querySelector('.ch-meta-model')
       const cacheEl = card2?.querySelector('.sp-message-cache')
-      const idRect = idEl?.getBoundingClientRect()
+      const contextRect = contextEl?.getBoundingClientRect()
       const numberRect = numberEl?.getBoundingClientRect()
       const modelRect = modelEl?.getBoundingClientRect()
       const cacheRect = cacheEl?.getBoundingClientRect()
@@ -547,21 +531,15 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
 
       return {
         pageOverflow,
-        headerFits: Boolean(
-          headRect &&
-            labelRect &&
-            ctxRect &&
-            ctxRect.right <= window.innerWidth + 1 &&
-            labelRect.right <= ctxRect.left + 1,
-        ),
+        switchFits: Boolean(switchRect && switchRect.left >= 0 && switchRect.right <= window.innerWidth + 1),
         card2LongModelFits: Boolean(
           card2Rect &&
-            idRect &&
+            contextRect &&
             numberRect &&
             modelRect &&
             cacheRect &&
-            idRect.right <= card2Rect.right + 1 &&
-            modelRect.right <= card2Rect.right + 1 &&
+            contextRect.right <= card2Rect.right + 1 &&
+            modelRect.right <= contextRect.left + 1 &&
             cacheRect.right <= card2Rect.right + 1 &&
             Math.abs(numberRect.top - modelRect.top) < 12,
         ),
@@ -576,14 +554,14 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
   )
 
   assert.ok(narrowMetrics.pageOverflow <= 1, `390px 窄屏不得横向溢出：${narrowMetrics.pageOverflow}`)
-  assert.equal(narrowMetrics.headerFits, true, `390px 窄屏顶部文字与上下文切换器不得重叠或挤出屏幕`)
-  assert.equal(narrowMetrics.card2LongModelFits, true, `390px 窄屏超长模型名不得溢出或导致编号单独换行`)
+  assert.equal(narrowMetrics.switchFits, true, `390px 窄屏版本切换器不得挤出屏幕`)
+  assert.equal(narrowMetrics.card2LongModelFits, true, `390px 窄屏超长模型名不得盖住上下文按钮或导致编号单独换行`)
   assert.equal(narrowMetrics.singleRowToolbar, true, `390px 窄屏卡片操作栏应单行排布`)
   assert.equal(narrowMetrics.toBottomVisible, true, `390px 窄屏滚离底部时应显示回到底部按钮`)
   assert.equal(narrowMetrics.noOverlapWithStream, true, `390px 窄屏回到底部按钮不得遮挡正文区域`)
   assert.equal(narrowMetrics.insideHost, true, `390px 窄屏回到底部按钮应位于预留栏位内`)
 
-  // 悬停拍下 390px 窄屏预览图（展示顶部上下文切换器、单行卡片操作栏与不遮挡正文的回到底部按钮）
+  // 拍下 390px 窄屏预览图（卡片、单行操作栏、版本切换器与不遮挡正文的回到底部按钮）
   await page.locator(userSel).first().hover()
   await page.waitForTimeout(200)
   await maybeShot(page, `${shotPrefix}-compare-narrow-390`)
@@ -617,7 +595,7 @@ const scrollToTop = (page) => page.locator('.ch-scroll').evaluate(async (el) => 
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
 })
 
-describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurrency: 1 }, () => {
+describe('Sprig 对比区版本切换器与窄屏细节 E2E', { concurrency: 1 }, () => {
   let vite
   let mockA
   let browser
@@ -635,7 +613,7 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
     await mockA?.close()
   })
 
-  it('1. 浅色主题：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看、按钮计算样式与 390px 窄屏验收', async () => {
+  it('1. 浅色主题：卡片下方的版本切换器、横滑键盘浏览、失败版本可查看、按钮计算样式与 390px 窄屏验收', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
@@ -673,7 +651,7 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
 
       // 桌面端同样复现检查：切回长话题滚到顶部，再切回空话题
       await page.setViewportSize({ width: 1440, height: 900 })
-      await page.locator('.ch-topic-main', { hasText: '对比区顶部切换器验收' }).click()
+      await page.locator('.ch-topic-main', { hasText: '对比区切换器验收' }).click()
       await page.locator('.sp-compare-wrap').first().waitFor({ state: 'visible', timeout: 5000 })
       await page.locator('.ch-scroll').evaluate((el) => {
         el.scrollTop = 0
@@ -689,7 +667,7 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
     }
   })
 
-  it('2. 深色主题：顶部上下文切换器、定位不混淆、横滑键盘浏览、失败版本可查看与 390px 窄屏验收', async () => {
+  it('2. 深色主题：卡片下方的版本切换器、横滑键盘浏览、失败版本可查看与 390px 窄屏验收', async () => {
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
       const page = await context.newPage()
@@ -704,9 +682,10 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
     }
   })
 
-  it('3. 流式等待中禁用顶部上下文切换，生成中卡片不渲染空操作栏，停止后恢复可切换', async () => {
+  it('3. 流式等待中禁用版本切换，生成中卡片不渲染空操作栏，停止后恢复可切换', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    await preferSideBySide(context)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
@@ -749,8 +728,10 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       await page.locator('.sp-compare .sp-version.is-pending').waitFor({ state: 'visible', timeout: 10_000 })
 
       const wrap = page.locator('.sp-compare-wrap').first()
-      assert.equal(await wrap.locator('button[aria-label="上一上下文版本"]').isDisabled(), true)
-      assert.equal(await wrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), true)
+      const previous = wrap.locator('button[aria-label="上一版本"]')
+      const next = wrap.locator('button[aria-label="下一版本"]')
+      assert.equal(await previous.isDisabled(), true)
+      assert.equal(await next.isDisabled(), true)
       assert.equal(
         await wrap.locator('.sp-version.is-pending .ch-tools').count(),
         0,
@@ -758,7 +739,7 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       )
 
       // 打开版本列表时，非当前项应禁用
-      await wrap.locator('.sp-compare-pager-num').click()
+      await wrap.locator('.ch-ver-num').click()
       const versions = page.getByRole('dialog', { name: /同级版本列表/ })
       await versions.waitFor({ state: 'visible' })
       assert.equal(await versions.getByRole('option', { name: /版本 2/ }).isDisabled(), true)
@@ -785,17 +766,17 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       await hung.abortedPromise
       await notice.locator('button').click()
       await page.locator('.sp-compare .sp-version.is-pending').waitFor({ state: 'hidden', timeout: 10_000 })
-      assert.equal(await wrap.locator('button[aria-label="下一上下文版本"]').isDisabled(), false)
-      await wrap.locator('button[aria-label="下一上下文版本"]').click()
-      assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+      assert.equal(await next.isDisabled(), false)
+      await next.click()
+      assert.equal(await versionNumber(wrap), '2/2')
       assert.equal(await notice.count(), 0, '之后的操作成功时，已关闭的旧错误不得重新出现')
 
       // 停止的回答有正文，同样标出当前上下文，也可以重新设为上下文
       const stopped = wrap.locator('.sp-version').nth(1)
       await stopped.locator('button[aria-label="当前上下文"]').waitFor()
-      await wrap.locator('button[aria-label="上一上下文版本"]').click()
+      await previous.click()
       await stopped.locator('button[aria-label="设为上下文"]').click()
-      assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+      assert.equal(await versionNumber(wrap), '2/2')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
@@ -1440,5 +1421,97 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       label: '390px 窄屏',
       isNarrow: true,
     })
+  })
+
+  it('6. 单独显示：切换版本和显示方式后切换器留在原处，在对话中间重试直接切到新回答，原来的后续留在旧回答的分支', async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await page.setViewportSize({ width: 1280, height: 760 })
+      const at = new Date(2026, 2, 19, 16, 0, 0).getTime()
+      const long = (name, count) => Array.from({ length: count }, (_, i) => `${name}第 ${i + 1} 段：雨停以后，巷子里只剩下屋檐滴水的声音。`).join('\n\n')
+      const message = (id, parentId, text, i) => ({
+        id, parentId, text, updated: at + i * 1000, sentAt: at + i * 1000, topicId: 'topic-1', role: /^q/.test(id) ? 'user' : 'assistant', status: 'done', mode: 'chat', providerId: 'prov-a', model: 'alpha-1',
+      })
+      const seed = buildCompareSeed(mockA.baseUrl)
+      seed.library.topics[0].leafId = 'r2'
+      seed.library.messages = [
+        message('q1', null, '第一轮提问', 1),
+        message('a1', 'q1', long('甲版', 14), 2), message('q2', 'a1', '接着甲版问', 3), message('r2', 'q2', long('甲版的后续', 14), 4),
+        message('b1', 'q1', long('乙版', 9), 5), message('q3', 'b1', '接着乙版问', 6), message('r3', 'q3', long('乙版的后续', 14), 7),
+      ]
+      await seedAndOpen(page, vite.url, seed, { theme: 'light', answers: 'single' })
+      const settings = await openSettings(page)
+      await settings.getByRole('tab', { name: '模型服务' }).click()
+      await settings.getByRole('group', { name: 'API Key' }).locator('input').fill(KEY_A)
+      await settings.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await settings.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor({ state: 'visible' })
+      await closeSettings(page)
+
+      const switcher = page.locator('.ch-switch').first()
+      const reply = page.locator('article.ch-msg.is-assistant').first()
+      await switcher.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+      const { y } = await switcher.boundingBox()
+      const press = async (name) => {
+        await switcher.getByRole('button', { name }).click()
+        await page.waitForTimeout(80)
+        const now = (await switcher.boundingBox()).y
+        assert.ok(Math.abs(now - y) <= 1.5, `点「${name}」后切换器应留在原处：${y} -> ${now}`)
+      }
+      assert.equal(await versionNumber(switcher), '1/2')
+      await press('下一版本')
+      assert.equal(await versionNumber(switcher), '2/2')
+      assert.match(await reply.innerText(), /^乙版第 1 段/)
+      assert.equal(await page.locator('article.ch-msg.is-user').nth(1).locator('.ch-user-text').innerText(), '接着乙版问')
+      await press('并排')
+      assert.equal(await page.locator('.sp-version').count(), 2)
+      await press('上一版本')
+      await press('单独')
+      assert.match(await reply.innerText(), /^甲版第 1 段/)
+
+      // 在对话中间重试：显示并选中新回答，页面停在它的末尾，接着聊就用它
+      mockA.enqueueStreamText([long('丙版', 14)], 10)
+      await reply.locator('button[aria-label="重试"]').click()
+      await waitIdle(page)
+      assert.match(await reply.innerText(), /^丙版第 1 段/)
+      assert.equal(await versionNumber(switcher), '3/3')
+      assert.equal(await page.locator('article.ch-msg').count(), 2)
+      assert.ok(await page.locator('.ch-scroll').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight) < 4)
+      mockA.enqueueStreamText(['丙版的后续'], 10)
+      await sendAndWait(page, '接着丙版问')
+      assert.deepEqual(mockA.chatRequests().at(-1).body.messages.filter((m) => m.role !== 'system').map((m) => m.content), ['第一轮提问', long('丙版', 14), '接着丙版问'])
+
+      // 用键盘切换时焦点留在原来的按钮上。到了第一个版本，箭头不可用，焦点换到版本数字
+      const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim())
+      await switcher.getByRole('button', { name: '上一版本' }).focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await versionNumber(switcher), '2/3')
+      assert.equal(await focused(), '上一版本')
+      await page.keyboard.press('Enter')
+      assert.match(await focused(), /^第 1 个版本/)
+      // 原来的后续还在甲版的分支里
+      assert.equal(await page.locator('article.ch-msg.is-user').nth(1).locator('.ch-user-text').innerText(), '接着甲版问')
+      // 从版本列表里选，关闭后焦点回到版本数字
+      await page.keyboard.press('Enter')
+      const list = page.getByRole('dialog', { name: /^同级版本列表/ })
+      await list.waitFor()
+      await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'option')
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Enter')
+      await list.waitFor({ state: 'hidden' })
+      assert.equal(await versionNumber(switcher), '2/3')
+      assert.match(await focused(), /^第 2 个版本/)
+      await switcher.getByRole('button', { name: '并排' }).focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await focused(), '单独')
+      await page.keyboard.press('Enter')
+      assert.equal(await focused(), '并排')
+
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
   })
 })

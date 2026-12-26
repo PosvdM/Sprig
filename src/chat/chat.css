@@ -1,4 +1,4 @@
-/* 聊天界面的布局和样式。颜色变量见 src/app/theme.css。 */
+/* 聊天界面的布局和样式。颜色和圆角变量见 src/app/theme.css。 */
 .chat { position: fixed; inset: 0; display: flex; height: 100dvh; overflow: hidden; background: var(--c-paper); color: var(--c-ink); font: 14px/1.6 var(--c-font); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .chat *, .chat *::before, .chat *::after { box-sizing: border-box; }
 .chat input, .chat textarea { font: inherit; color: inherit; }
@@ -9,55 +9,60 @@
 .ch-grow { flex: 1; }
 .ch-muted { color: var(--c-muted); }
 .ch-sprig { display: block; flex: none; object-fit: contain; user-select: none; }
-.ch-icon { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 10px; color: var(--c-muted); transition: background .12s, color .12s; }
+.ch-icon { display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--r-s); color: var(--c-muted); transition: background .12s, color .12s; }
 .ch-icon:hover:not(:disabled) { background: var(--c-hover); color: var(--c-ink); }
 .ch-icon.is-on { background: var(--c-accent-soft); color: var(--c-accent-ink); }
 .ch-spin { animation: ch-spin 1s linear infinite; }
 @keyframes ch-spin { to { transform: rotate(360deg); } }
 
 /* ---------- 侧栏 ---------- */
-.ch-side { flex: none; width: 268px; min-height: 0; display: flex; flex-direction: column; background: var(--c-side); border-right: 1px solid var(--c-line); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
-.ch-side-top { display: flex; align-items: center; gap: 4px; flex: none; padding: 10px 10px 8px; }
-.ch-asst-current { user-select: none; -webkit-touch-callout: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 10px 0 8px; border-radius: 14px; text-align: left; color: var(--c-muted); transition: background .12s; }
-.ch-asst-current:hover, .ch-asst-current.is-open { background: var(--c-hover); }
-.ch-asst-current .ch-asst-name { font-size: 15px; font-weight: 600; color: var(--c-ink); }
-.ch-asst-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ch-new { display: flex; align-items: center; justify-content: center; gap: 6px; flex: none; height: 38px; margin: 0 12px; border-radius: 13px; font-weight: 600; color: var(--c-accent-ink); background: var(--c-accent-soft); transition: filter .12s; }
-.ch-new:hover:not(:disabled) { filter: brightness(.97); }
-.ch-search { display: flex; align-items: center; gap: 8px; flex: none; height: 36px; margin: 8px 12px 4px; padding: 0 11px; border-radius: 12px; color: var(--c-muted); }
-.ch-search:hover { background: var(--c-hover); }
+.ch-side { position: relative; flex: none; width: 292px; min-height: 0; display: flex; flex-direction: column; background: var(--c-side); border-right: 1px solid var(--c-line); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.ch-side:focus-visible { outline: none; }
+.ch-side-top { flex: none; padding: 8px 8px 10px; }
+.ch-new, .ch-search { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 12px; border-radius: var(--r-s); text-align: left; color: var(--c-ink-2); transition: background .12s; }
+.ch-new:hover:not(:disabled), .ch-search:hover { background: var(--c-hover); }
+.ch-new svg, .ch-search > svg { flex: none; color: var(--c-muted); }
+.ch-search { padding-right: 6px; cursor: text; }
 .ch-search:focus-within { background: var(--c-raised); box-shadow: 0 0 0 2px var(--c-ring); }
-.chat .ch-search input { flex: 1; min-width: 0; border: 0; padding: 0; outline: none; background: none; font-size: 13.5px; color: var(--c-ink); }
-.ch-search input::placeholder { color: var(--c-muted); }
-.ch-search button { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; }
-.ch-topics { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 12px; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
-.ch-topics h2 { padding: 12px 12px 4px; font-size: 12px; font-weight: 500; color: var(--c-muted); }
+.chat .ch-search input { flex: 1; min-width: 0; border: 0; padding: 0; outline: none; background: none; color: var(--c-ink); }
+.ch-search input::placeholder { color: var(--c-ink-2); opacity: 1; }
+.ch-search:focus-within input::placeholder { color: var(--c-muted); }
+.ch-search button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-xs); color: var(--c-muted); }
+.ch-search button:hover { background: var(--c-hover); color: var(--c-ink); }
+.ch-topics { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 8px; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
 .ch-topics ul { list-style: none; margin: 0; padding: 0; }
-.ch-topic { display: flex; align-items: center; height: 38px; margin-bottom: 1px; border-radius: 12px; color: var(--c-ink-2); }
+.ch-topic { position: relative; display: flex; align-items: center; height: 34px; border-radius: var(--r-s); color: var(--c-ink-2); }
 .ch-topic:hover { background: var(--c-hover); }
-.ch-topic.is-on { background: var(--c-raised); color: var(--c-ink); box-shadow: 0 0 0 1px var(--c-line), 0 1px 3px rgba(60, 30, 40, .05); }
-.ch-topic-main { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 12px; border-radius: 12px; text-align: left; user-select: none; -webkit-touch-callout: none; }
-.ch-topic.is-on .ch-topic-main { font-weight: 550; }
-.ch-topic-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ch-topic-busy { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c-accent); animation: ch-blink 1.4s ease-in-out infinite; }
-.ch-topic > .ch-icon { width: 28px; height: 28px; margin-right: 5px; opacity: 0; }
-.ch-topic:hover > .ch-icon, .ch-topic.is-on > .ch-icon, .ch-topic > .ch-icon:focus-visible, .ch-topic > .ch-icon.is-on { opacity: 1; }
-.chat .ch-rename { width: 100%; height: 100%; padding: 0 12px; border: 0; border-radius: 12px; outline: 2px solid var(--c-accent); outline-offset: -2px; background: var(--c-raised); }
-.ch-side-empty { display: flex; align-items: center; gap: 8px; padding: 14px 12px; font-size: 13px; color: var(--c-muted); }
-.ch-side-foot { display: flex; align-items: center; gap: 4px; flex: none; padding: 8px 10px; border-top: 1px solid var(--c-line); }
-.ch-sync { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px; border-radius: 11px; font-size: 13px; color: var(--c-muted); }
-.ch-sync:hover:not(:disabled) { background: var(--c-hover); color: var(--c-ink); }
+.ch-topic.is-on { background: var(--c-active); color: var(--c-ink); }
+.ch-topic-main { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: var(--r-s); text-align: left; user-select: none; -webkit-touch-callout: none; }
+.ch-topic-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-topic-end { flex: none; min-width: 20px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--c-muted); }
+.ch-topic-busy { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; vertical-align: 1px; background: var(--c-accent); animation: ch-blink 1.4s ease-in-out infinite; }
+/* 行尾平时显示时间，悬停、聚焦或菜单打开时换成操作按钮。 */
+.ch-topic > .ch-icon { position: absolute; right: 5px; width: 26px; height: 26px; opacity: 0; }
+.ch-topic:is(:hover, :has(> .ch-icon:focus-visible), :has(> .ch-icon.is-on)) > .ch-icon { opacity: 1; }
+.ch-topic:is(:hover, :has(> .ch-icon:focus-visible), :has(> .ch-icon.is-on)) .ch-topic-end { visibility: hidden; }
+.chat .ch-rename { width: 100%; height: 100%; padding: 0 12px; border: 0; border-radius: var(--r-s); outline: 2px solid var(--c-accent); outline-offset: -2px; background: var(--c-raised); }
+.ch-side-empty { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; color: var(--c-muted); }
+.ch-side-foot { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 10px 0 8px; border-top: 1px solid var(--c-line); }
+.ch-asst-current { user-select: none; -webkit-touch-callout: none; min-width: 0; display: flex; align-items: center; gap: 9px; height: 36px; margin-right: auto; padding: 0 9px 0 6px; border-radius: var(--r-s); text-align: left; color: var(--c-muted); transition: background .12s; }
+.ch-asst-current:hover, .ch-asst-current.is-open { background: var(--c-hover); }
+.ch-asst-current > svg { flex: none; }
+.ch-asst-current .ch-asst-name { font-weight: 600; color: var(--c-ink); }
+.ch-asst-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-sync:disabled { opacity: 1; }
-.ch-sync.is-ok svg { color: var(--c-leaf); }
+.ch-sync.is-ok { color: var(--c-leaf); }
 .ch-sync.is-error { color: var(--c-danger); }
+.ch-side-close { position: absolute; top: calc(env(safe-area-inset-top) + 10px); right: 10px; z-index: 1; background: var(--c-side); }
+.ch-side-close:not(:focus-visible) { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* 助手列表显示在浮层里，不在 .chat 之内。 */
-.sp-pop.is-assistants { width: 288px; }
-.is-assistants .sp-pop-body { padding: 8px; }
-.ch-asst { display: flex; align-items: center; gap: 2px; padding-right: 6px; border-radius: 13px; }
+.sp-pop.is-assistants:not(.is-sheet) { width: 288px; }
+.is-assistants .sp-pop-body { padding: 6px; }
+.ch-asst { display: flex; align-items: center; gap: 2px; padding-right: 6px; border-radius: var(--r-s); }
 .ch-asst:hover { background: var(--c-hover); }
-.ch-asst-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 7px 4px 7px 9px; border-radius: 13px; text-align: left; font-size: 14px; user-select: none; -webkit-touch-callout: none; }
-.ch-asst-mark { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 10px; font-size: 13px; color: var(--c-ink-2); background: var(--c-sunken); }
+.ch-asst-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 7px 4px 7px 9px; border-radius: var(--r-s); text-align: left; font-size: 14px; user-select: none; -webkit-touch-callout: none; }
+.ch-asst-mark { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--r-s); font-size: 13px; color: var(--c-ink-2); background: var(--c-sunken); }
 .ch-asst.is-on .ch-asst-mark { color: var(--c-on-accent); background: var(--c-accent); }
 .ch-asst-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
 .ch-asst.is-on .ch-asst-name { font-weight: 600; }
@@ -65,32 +70,32 @@
 
 /* ---------- 顶栏 ---------- */
 .ch-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--c-paper); }
-.ch-bar { flex: none; display: flex; align-items: center; gap: 8px; box-sizing: content-box !important; height: 54px; padding: env(safe-area-inset-top) 14px 0 12px; }
-.ch-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ch-branch-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 34px; padding: 0 12px; border-radius: 12px; font-size: 13px; color: var(--c-ink-2); transition: background .12s, color .12s; }
+.ch-bar { flex: none; display: flex; align-items: center; gap: 8px; box-sizing: content-box !important; height: 46px; padding: env(safe-area-inset-top) 12px 0 8px; border-bottom: 1px solid var(--c-line); }
+.ch-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-branch-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 10px; border-radius: var(--r-s); font-size: 13px; color: var(--c-ink-2); transition: background .12s, color .12s; }
 .ch-branch-btn:hover { background: var(--c-hover); color: var(--c-ink); }
 .ch-branch-btn.is-on { background: var(--c-leaf-soft); color: var(--c-leaf-ink); }
-.ch-branch-count { min-width: 19px; padding: 0 5px; border-radius: 7px; text-align: center; font-size: 12px; font-weight: 600; line-height: 19px; font-variant-numeric: tabular-nums; color: var(--c-leaf-ink); background: var(--c-leaf-soft); }
-.ch-branch-btn.is-on .ch-branch-count { background: var(--c-paper); }
+.ch-branch-count { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-leaf-ink); }
 
 /* ---------- 消息 ---------- */
 .ch-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-padding: 24px; padding: 0 28px; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
-.ch-thread { width: 100%; max-width: var(--sp-chat-width, 90%); min-width: 0; margin: 0 auto; padding: 16px 0 28px; container-type: inline-size; }
+.ch-thread { width: 100%; max-width: var(--sp-chat-width, 90%); min-width: 0; margin: 0 auto; padding: 22px 0 24px; container-type: inline-size; }
 .ch-blank { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 17vh 0 0; text-align: center; color: var(--c-muted); }
 .ch-blank h2 { margin-top: 10px; font-size: 20px; font-weight: 600; color: var(--c-ink); overflow-wrap: anywhere; }
 .ch-blank .sp-btn { margin-top: 10px; }
-.ch-msg { position: relative; min-width: 0; margin: 0 0 12px; scroll-margin: 24px; }
-.ch-msg.is-flash::before { content: ""; position: absolute; inset: -8px -12px; z-index: -1; border-radius: 16px; background: var(--c-leaf-soft); animation: ch-fade 1.2s ease-out forwards; }
+.ch-msg { position: relative; min-width: 0; margin: 0 0 32px; scroll-margin: 24px; }
+.ch-msg:last-child { margin-bottom: 0; }
+.ch-msg.is-flash::before { content: ""; position: absolute; inset: -8px -12px; z-index: -1; border-radius: var(--r-m); background: var(--c-leaf-soft); animation: ch-fade 1.2s ease-out forwards; }
 .ch-main, .ch-scroll { isolation: isolate; }
 @keyframes ch-fade { to { opacity: 0; } }
-.ch-msg.is-user { display: flex; flex-direction: column; align-items: flex-end; }
-.ch-user-text { max-width: 82%; padding: 10px 16px; border-radius: 20px 20px 6px 20px; background: var(--c-user); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.75; }
-.ch-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-width: 0; margin-bottom: 6px; font-size: 13px; }
-.ch-meta-id { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.ch-msg.is-user { display: flex; flex-direction: column; align-items: flex-end; margin-bottom: 0; }
+.ch-bubble { max-width: 82%; padding: 9px 14px 7px; border-radius: var(--r-m); background: var(--c-user); }
+.ch-user-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.7; }
+.ch-bubble .sp-message-time { display: block; margin-top: 1px; text-align: right; }
+/* 对比卡片的第一行：编号、模型、思考等级和上下文按钮。 */
+.ch-meta { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; margin-bottom: 6px; font-size: 12.5px; }
+.ch-meta-no { flex: none; font-variant-numeric: tabular-nums; color: var(--c-muted); }
 .ch-meta-model { min-width: 0; font-weight: 600; color: var(--c-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ch-meta-no { flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-muted); }
-.ch-meta-sub { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 8px; min-width: 0; max-width: 100%; }
-.ch-meta-provider { max-width: 100%; font-size: 12px; color: var(--c-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-md { min-width: 0; font-size: 15.5px; line-height: 1.85; overflow-wrap: anywhere; }
 .ch-md > :first-child { margin-top: 0; }
 .ch-md > :last-child { margin-bottom: 0; }
@@ -105,11 +110,11 @@
 .ch-md li::marker { color: var(--c-muted); }
 .ch-md blockquote { margin: 0 0 .9em; padding-left: 1em; border-left: 3px solid var(--c-line-2); color: var(--c-ink-2); }
 .ch-md a { color: var(--c-accent-ink); text-decoration: underline; text-decoration-color: var(--c-ring); text-underline-offset: 3px; }
-.ch-md code { padding: .12em .38em; border-radius: 6px; font-family: var(--c-mono); font-size: .87em; background: var(--c-sunken); }
+.ch-md code { padding: .12em .38em; border-radius: var(--r-xs); font-family: var(--c-mono); font-size: .87em; background: var(--c-sunken); }
 .ch-code { position: relative; margin: 0 0 1em; }
-.ch-code pre { margin: 0; padding: 14px 16px; max-width: 100%; overflow-x: auto; border-radius: 14px; background: var(--c-sunken); line-height: 1.6; }
+.ch-code pre { margin: 0; padding: 14px 16px; max-width: 100%; overflow-x: auto; border-radius: var(--r-m); background: var(--c-sunken); line-height: 1.6; }
 .ch-code pre code { padding: 0; background: none; font-size: 13px; white-space: pre; }
-.ch-code-copy { position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; color: var(--c-muted); background: var(--c-sunken); opacity: 0; transition: opacity .12s; }
+.ch-code-copy { position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r-s); color: var(--c-muted); background: var(--c-sunken); opacity: 0; transition: opacity .12s; }
 .ch-code:hover .ch-code-copy, .ch-code-copy:focus-visible { opacity: 1; }
 .ch-code-copy:hover { color: var(--c-ink); }
 .ch-md table { display: block; max-width: 100%; overflow-x: auto; margin: 0 0 1em; border-collapse: collapse; font-size: 14px; line-height: 1.6; }
@@ -122,56 +127,62 @@
 .chat .ch-msg-err { margin-top: 6px; font-size: 13.5px; color: var(--c-danger); overflow-wrap: anywhere; }
 .chat .ch-stopped { margin-top: 4px; font-size: 12.5px; color: var(--c-muted); }
 
-.ch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-height: 30px; margin: 4px 0 0 -7px; opacity: 0; transition: opacity .15s; }
-.ch-msg.is-user .ch-tools { justify-content: flex-end; max-width: 100%; margin: 4px 0 0; }
-.ch-msg:hover .ch-tools, .ch-msg:focus-within .ch-tools, .ch-msg:last-child:not(.is-user) .ch-tools, .ch-tools:has(.ch-ver), .ch-tools:has(.sp-retry-question), .ch-tools:has(.is-on) { opacity: 1; }
-.ch-tools .ch-icon { width: 30px; height: 30px; }
-.ch-ver { display: inline-flex; align-items: center; height: 28px; margin-left: 4px; padding: 0 3px; border-radius: 10px; font-size: 12px; color: var(--c-leaf-ink); background: var(--c-leaf-soft); font-variant-numeric: tabular-nums; }
-.ch-ver button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; }
+.ch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; min-height: 28px; margin: 6px 0 0 -7px; }
+.ch-tools .ch-icon { width: 28px; height: 28px; }
+.ch-tools .sp-reply-info { margin-left: calc(8px - var(--sp-dot)); }
+/* 提问的操作平时隐藏，但一直占位，悬停显现时不改变布局。这一行就是提问和回答之间的间距。 */
+.ch-msg.is-user .ch-tools { justify-content: flex-end; max-width: 100%; margin: 2px 0 0; opacity: 0; transition: opacity .15s; }
+.ch-msg.is-user:is(:hover, :focus-within) .ch-tools, .ch-msg.is-user .ch-tools:has(.ch-ver, .sp-retry-question, .is-on) { opacity: 1; }
+.ch-switch { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; font-size: 12px; }
+.ch-ver { display: inline-flex; align-items: center; height: 26px; border-radius: var(--r-s); font-weight: 600; color: var(--c-leaf-ink); background: var(--c-leaf-soft); font-variant-numeric: tabular-nums; }
+.ch-ver button { display: grid; place-items: center; width: 24px; height: 26px; border-radius: var(--r-s); }
 .ch-ver button:hover:not(:disabled) { background: var(--c-hover); }
-.ch-ver .ch-ver-num { width: auto; padding: 0 4px; font-weight: 600; }
+.ch-ver .ch-ver-num { width: auto; padding: 0 3px; }
+.ch-view { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: var(--r-s); color: var(--c-ink-2); white-space: nowrap; }
+.ch-view:hover { background: var(--c-hover); color: var(--c-ink); }
 
-.ch-edit { width: 100%; padding: 12px 12px 10px 16px; border-radius: 18px; background: var(--c-raised); box-shadow: 0 0 0 1.5px var(--c-accent); }
+.ch-edit { width: 100%; padding: 11px 10px 10px 14px; border: 1px solid var(--c-accent); border-radius: var(--r-m); background: var(--c-raised); }
 .chat .ch-edit textarea { display: block; width: 100%; padding: 0; border: 0; outline: none; resize: none; background: none; font-size: 15px; line-height: 1.75; }
 .ch-edit-act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .ch-edit-act span { flex: 1; min-width: 12em; font-size: 12.5px; color: var(--c-muted); }
 
 /* ---------- 输入框 ---------- */
-.ch-error { display: flex; align-items: center; gap: 8px; flex: none; width: calc(100% - 56px); max-width: calc((100% - 56px) * .9); margin: 0 auto 8px; padding: 6px 6px 6px 16px; border-radius: 14px; font-size: 13.5px; color: var(--c-danger); background: var(--c-danger-soft); }
+.ch-error { display: flex; align-items: center; gap: 8px; flex: none; width: calc(100% - 56px); max-width: calc((100% - 56px) * .9); margin: 0 auto 8px; padding: 5px 6px 5px 14px; border-radius: var(--r-m); font-size: 13.5px; color: var(--c-danger); background: var(--c-danger-soft); }
 .ch-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ch-error .ch-icon { color: inherit; }
-.ch-compose { flex: none; padding: 0 28px calc(18px + env(safe-area-inset-bottom)); }
-.ch-compose-box { width: 100%; max-width: var(--sp-chat-width, 90%); margin: 0 auto; padding: 13px 10px 10px 12px; border-radius: 24px; border: 1px solid var(--c-line-2); background: var(--c-raised); box-shadow: 0 4px 18px rgba(70, 36, 48, .06); transition: border-color .15s, box-shadow .15s; }
-.ch-compose-box:focus-within { border-color: var(--c-accent); box-shadow: 0 0 0 3px var(--c-accent-soft); }
-.chat .ch-compose textarea { display: block; width: 100%; max-height: 260px; padding: 0 6px 8px; border: 0; outline: none; resize: none; background: none; font-size: 15px; line-height: 1.65; }
+.ch-compose { flex: none; padding: 0 28px calc(6px + env(safe-area-inset-bottom)); }
+.ch-compose-box, .ch-under { width: 100%; max-width: var(--sp-chat-width, 90%); margin: 0 auto; }
+.ch-compose-box { display: flex; flex-direction: column; min-height: 80px; padding: 11px 8px 8px 14px; border: 1px solid var(--c-line-2); border-radius: var(--r-m); background: var(--c-raised); cursor: text; transition: border-color .15s; }
+.ch-compose-box:focus-within { border-color: var(--c-accent); }
+.chat .ch-compose textarea { display: block; width: 100%; max-height: 260px; padding: 0; border: 0; outline: none; resize: none; background: none; font-size: 15px; line-height: 1.6; }
 .ch-compose textarea::placeholder { color: var(--c-muted); }
-.ch-compose-foot { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ch-gen { display: flex; align-items: center; min-width: 0; height: 34px; border-radius: 12px; background: var(--c-sunken); }
-.ch-model { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 260px; height: 34px; padding: 0 9px 0 12px; border-radius: 12px; font-size: 13px; color: var(--c-ink-2); }
-.ch-gen button { transition: background .12s, color .12s; }
-.ch-gen button:hover:not(:disabled), .ch-gen button[aria-expanded="true"] { background: var(--c-hover); color: var(--c-ink); }
-.ch-model svg { flex: none; color: var(--c-muted); }
-/* 型号通常在模型 ID 末尾，放不下时省略开头。bdi 保留名称本身的书写方向。 */
-.ch-model-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-.ch-model-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c-accent); }
-.ch-model.is-setup { color: var(--c-accent-ink); background: var(--c-accent-soft); font-weight: 600; }
-.ch-mode { display: inline-flex; flex: none; padding: 3px; border-radius: 12px; background: var(--c-sunken); }
-.ch-mode button { height: 28px; padding: 0 11px; border-radius: 9px; font-size: 13px; color: var(--c-muted); white-space: nowrap; transition: background .12s, color .12s; }
-.ch-mode button.is-on { font-weight: 600; color: var(--c-accent-ink); background: var(--c-raised); box-shadow: 0 1px 3px rgba(60, 30, 40, .1); }
-:root[data-theme="dark"] .ch-mode button.is-on { background: var(--c-accent-soft); }
-.ch-tobottom { width: 36px; height: 36px; color: var(--c-accent-ink); background: var(--c-accent-soft); }
-.ch-send { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 14px; color: var(--c-on-accent) !important; background: var(--c-accent); transition: background .12s; }
+.ch-compose-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: auto; }
+.ch-tobottom { width: 32px; height: 32px; color: var(--c-accent-ink); background: var(--c-accent-soft); }
+.ch-send { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--r-s); color: var(--c-on-accent) !important; background: var(--c-accent); transition: background .12s; }
 .ch-send:hover:not(:disabled) { background: var(--c-accent-ink); }
 .ch-send:disabled { opacity: 1; color: var(--c-muted) !important; background: var(--c-sunken); }
 .ch-send.is-stop { color: var(--c-paper) !important; background: var(--c-ink); }
+.ch-under { display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 5px; }
+.ch-under button { height: 28px; padding: 0 9px; border-radius: var(--r-s); font-size: 13px; white-space: nowrap; color: var(--c-ink-2); transition: background .12s, color .12s; }
+.ch-under button:is(:hover:not(:disabled), [aria-expanded="true"]) { background: var(--c-hover); color: var(--c-ink); }
+.ch-model { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 420px; }
+/* 型号通常在模型 ID 末尾，放不下时省略开头。bdi 保留名称本身的书写方向。 */
+.ch-model-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.ch-model small { min-width: 0; flex-shrink: 4; overflow: hidden; text-overflow: ellipsis; font-size: inherit; color: var(--c-muted); }
+.ch-model-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c-accent); }
+.ch-under .ch-model.is-setup { font-weight: 600; color: var(--c-accent-ink); background: var(--c-accent-soft); }
+.ch-under .sp-effort { flex: none; }
+.ch-mode { display: inline-flex; flex: none; }
+.ch-under .ch-mode button { color: var(--c-muted); }
+.ch-under .ch-mode button.is-on { font-weight: 600; color: var(--c-accent-ink); }
 
 /* ---------- 分支面板 ---------- */
 .ch-tree { flex: none; width: 0; overflow: hidden; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); background: var(--c-side); border-left: 0 solid var(--c-line); transition: width .18s ease; }
 .ch-tree.is-open { width: 300px; border-left-width: 1px; }
-.ch-tree-head { flex: none; display: flex; align-items: center; gap: 4px; min-width: 299px; height: 54px; padding: 0 10px 0 18px; }
-.ch-tree-head h2 { font-size: 15px; font-weight: 600; }
+.ch-tree-head { flex: none; display: flex; align-items: center; gap: 4px; min-width: 299px; height: 47px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--c-line); }
+.ch-tree-head h2 { font-size: 14px; font-weight: 600; }
 .ch-tree-head span { flex: 1; min-width: 0; margin-left: 6px; font-size: 12.5px; color: var(--c-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ch-tree-body { flex: 1; min-width: 299px; overflow: auto; overscroll-behavior: contain; padding: 4px 10px 24px 14px; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
+.ch-tree-body { flex: 1; min-width: 299px; overflow: auto; overscroll-behavior: contain; padding: 8px 8px 24px 12px; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
 /*
  * --x 是圆点中心到行左缘的距离，--ind 是每层分叉的缩进。每行自己画上下两半竖线（.ch-up、.ch-down）。
  * 分叉的子分支画一段拐线（.ch-elbow）接到父节点所在列，不是最后一个子分支时再画一条贯穿整个子分支的
@@ -187,10 +198,10 @@
 .ch-up { top: 0; height: 50%; }
 .ch-down { top: 50%; bottom: 0; }
 .ch-rail { left: calc(var(--x) - var(--ind) - var(--w) / 2); top: 0; bottom: 0; width: var(--w); background: var(--c-line-2); }
-.ch-elbow { left: calc(var(--x) - var(--ind) - var(--w) / 2); top: 0; width: calc(var(--ind) - 3px); height: calc(var(--row) / 2 + var(--w) / 2); border: solid var(--c-line-2); border-width: 0 0 var(--w) var(--w); border-bottom-left-radius: 11px; }
+.ch-elbow { left: calc(var(--x) - var(--ind) - var(--w) / 2); top: 0; width: calc(var(--ind) - 3px); height: calc(var(--row) / 2 + var(--w) / 2); border: solid var(--c-line-2); border-width: 0 0 var(--w) var(--w); border-bottom-left-radius: 9px; }
 .ch-up.is-on, .ch-down.is-on, .ch-rail.is-on { z-index: 1; background: var(--c-leaf); }
 .ch-elbow.is-on { z-index: 1; border-color: var(--c-leaf); }
-.ch-row-btn { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; height: 100%; padding: 0 8px 0 calc(var(--x) + 12px); border-radius: 11px; text-align: left; font-size: 13px; white-space: nowrap; color: var(--c-muted); }
+.ch-row-btn { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; height: 100%; padding: 0 8px 0 calc(var(--x) + 12px); border-radius: var(--r-s); text-align: left; font-size: 13px; white-space: nowrap; color: var(--c-muted); }
 button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(--c-ink); }
 .ch-row.is-path .ch-row-btn { color: var(--c-ink); }
 .ch-row.is-leaf .ch-row-btn { font-weight: 600; color: var(--c-leaf-ink); background: var(--c-leaf-soft); }
@@ -214,6 +225,9 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
 .ch-row-more { color: var(--c-accent-ink); }
 
 .ch-scrim { position: fixed; inset: 0; z-index: 30; background: var(--c-scrim); }
+/* 侧栏的遮罩一直在页面上，右滑时跟着手指变深。收起后淡出期间不挡点击。 */
+.ch-scrim.is-side { visibility: hidden; opacity: 0; pointer-events: none; transition: opacity .2s ease, visibility .2s; }
+.ch-scrim.is-side.is-open { visibility: visible; opacity: 1; pointer-events: auto; }
 
 /* 收起侧栏只在宽屏可用，手机上侧栏是抽屉。 */
 @media (min-width: 761px) {
@@ -221,46 +235,67 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
 }
 /* 平板与折叠屏：分支面板浮在右侧。 */
 @media (max-width: 1180px) {
-  .ch-side { width: 244px; }
+  .ch-side { width: 256px; }
   .ch-tree { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; width: min(320px, 88vw); border-left-width: 1px; visibility: hidden; transform: translateX(100%); transition: transform .2s ease, visibility .2s; }
   .ch-tree.is-open { width: min(320px, 88vw); visibility: visible; transform: none; transition: transform .2s ease; box-shadow: var(--c-shadow); }
   .ch-tree-head, .ch-tree-body { min-width: 0; }
 }
 @media (orientation: portrait) {
-  .ch-thread, .ch-compose-box { max-width: 100%; }
+  .ch-thread, .ch-compose-box, .ch-under { max-width: 100%; }
   .ch-error { max-width: calc(100% - 56px); }
 }
 @media (max-width: 760px) {
   .ch-side { position: fixed; top: 0; bottom: 0; left: 0; z-index: 40; width: min(312px, 86vw); visibility: hidden; transform: translateX(-102%); transition: transform .2s ease, visibility .2s; }
   .ch-side.is-open { visibility: visible; transform: none; transition: transform .2s ease; box-shadow: var(--c-shadow); }
-  .ch-topic { height: 44px; }
-  .ch-bar { gap: 4px; padding-inline: 6px; }
+  .ch-new, .ch-search, .ch-topic { height: 46px; font-size: 15px; }
+  .ch-side-foot { height: 60px; }
+  .ch-side-foot .ch-icon { width: 40px; height: 40px; }
+  .ch-asst-current { height: 44px; }
+  .ch-bar { gap: 2px; height: 50px; padding-inline: 5px; }
   .ch-bar > .ch-icon { width: 42px; height: 42px; }
+  .ch-title { font-size: 15px; }
   .ch-branch-btn { height: 40px; min-width: 42px; justify-content: center; }
   .ch-branch-label { display: none; }
-  .ch-scroll { padding: 0 14px; }
-  .ch-thread { max-width: 100%; padding: 8px 0 20px; }
+  .ch-scroll { padding: 0 16px; }
+  .ch-thread { max-width: 100%; padding: 16px 0 20px; }
   .ch-error { width: calc(100% - 20px); max-width: none; }
-  .ch-compose { padding: 0 10px calc(10px + env(safe-area-inset-bottom)); }
-  .ch-compose-box { max-width: 100%; padding: 12px 8px 8px 8px; border-radius: 22px; }
+  .ch-compose { padding-inline: 10px; }
+  .ch-compose-box, .ch-under { max-width: 100%; }
   .ch-md, .ch-user-text, .chat .ch-compose textarea, .chat .ch-edit textarea, .chat .ch-rename, .chat .ch-search input { font-size: 16px; }
-  .ch-user-text { max-width: 90%; }
-  .ch-compose-foot { gap: 5px; }
-  .ch-model { max-width: 34vw; padding: 0 6px 0 10px; }
-  .ch-mode button { padding: 0 8px; }
-}
-@media (max-width: 360px) {
-  .ch-model { max-width: 25vw; padding: 0 4px 0 8px; }
-  .ch-model svg, .ch-gen .sp-effort:not(.is-set) span { display: none; }
-  .ch-tobottom { width: 32px; }
-  .ch-mode button { padding: 0 6px; }
+  .ch-md { line-height: 1.8; }
+  .ch-bubble { max-width: 90%; }
+  .ch-msg { margin-bottom: 26px; }
+  .ch-tools .sp-reply-info { flex-basis: 100%; }
+  .ch-tree-head { height: 51px; }
+  .ch-send, .ch-tobottom { width: 38px; height: 38px; }
+  .ch-under { padding: 0; }
+  .ch-under button { padding: 0 7px; }
+  .ch-model small { display: none; }
 }
 @media (pointer: coarse) {
   .ch-btree { --row: 42px; }
   .ch-tree-head .ch-icon { width: 38px; height: 38px; }
+  .ch-tools { margin-left: -10px; }
+  .ch-tools .sp-reply-info { margin-left: calc(10px - var(--sp-dot)); }
+  .ch-tools .ch-icon { width: 36px; height: 36px; }
+  .ch-ver, .ch-ver button, .ch-view { height: 32px; }
+  .ch-ver button:not(.ch-ver-num) { width: 32px; }
+  .ch-under { height: 42px; }
+  .ch-under button { height: 36px; }
 }
+/* 没有悬停的设备上，提问的操作一直显示。话题操作长按打开，当前话题另有按钮。 */
 @media (hover: none) {
-  .ch-tools, .ch-code-copy, .ch-topic > .ch-icon { opacity: 1; }
+  .ch-msg.is-user .ch-tools, .ch-code-copy { opacity: 1; }
+  .ch-topic > .ch-icon { position: static; margin-right: 4px; }
+  .ch-topic:not(.is-on) > .ch-icon { position: absolute; pointer-events: none; }
+  .ch-topic.is-on > .ch-icon { opacity: 1; }
+  .ch-topic.is-on > .ch-topic-main { padding-right: 4px; }
+  .ch-topic:is(.is-on, :not(:has(> .ch-icon:is(:focus-visible, .is-on)))) .ch-topic-end { visibility: visible !important; }
+}
+/* 手机弹出键盘时收起输入框下的选项，把高度留给正文。键盘已盖住屏幕底部，不再需要安全区。 */
+@media (hover: none) and (max-width: 760px), (hover: none) and (max-height: 480px) {
+  .chat[data-keyboard] .ch-under { display: none; }
+  .chat[data-keyboard] .ch-compose { padding-bottom: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .chat *, .chat *::before { animation: none !important; transition: none !important; }

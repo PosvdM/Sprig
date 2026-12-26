@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
-import { Bot, Cloud, Palette, Plug, ScrollText, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Bot, Cloud, Palette, Plug, ScrollText, X, type LucideIcon } from 'lucide-react'
 import { defaultPreset } from '../engine'
 import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reasoning'
 import { follow, isDirty, refreshProviderDraft } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
 import { confirmOpen, useConfirm } from '../shared/ConfirmDialog'
+import { useMedia } from '../shared/useMedia'
 import { chatWidth, prefsStore, type Prefs } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
 import { checkSyncAddress, syncAddressInput, syncDirectory, syncInputFromSaved, syncTarget, syncUrlFromInput, type SyncController, type SyncCredentials, type SyncSettings, type SyncStatus } from './sync'
@@ -24,9 +25,9 @@ const mismatchNote = (names: string[]) =>
   `以下服务商的 API Key 与当前服务地址不匹配，没有同步：${names.join('、')}。本机的 Key 属于原地址时，在「模型服务」中点「清除 Key」，再同步一次即可取回云端为新地址保存的 Key；也可以直接填写新的 Key。`
 
 type Props = {
-  tab: Tab
+  tab?: Tab
   editAssistantId?: string
-  onTab: (tab: Tab) => void
+  onTab: (tab?: Tab) => void
   onClose: () => void
   state: Snapshot
   engine: Engine
@@ -63,28 +64,47 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
     return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
 
-  const current = tabs.find(t => t.id === tab) ?? tabs[0]
+  // 手机上分两页：先列出各项，选中后显示内容。
+  const narrow = useMedia('(max-width: 760px)')
+  const current = tabs.find(t => t.id === tab) ?? (narrow ? undefined : tabs[0])
+  const shown = current?.id
+  // 宽屏上总有一项打开着，把它记下来。折叠屏合上后仍停在这一项，没保存的内容不会丢。
+  useEffect(() => { if (!narrow && !tab) onTab(tabs[0].id) }, [narrow, tab, onTab])
+  // 换页后，刚才点的按钮已不在页面上，焦点放回窗口。窗口变窄时正在输入的，焦点留在原处。
+  const dialog = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (narrow && !dialog.current?.contains(document.activeElement)) dialog.current?.focus()
+  }, [narrow, shown])
   return (
     <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置">
-        <nav className="sp-tabs" role="tablist" aria-label="设置分类">
-          {tabs.map(({ id, label, icon: TabIcon }) => (
-            <button key={id} role="tab" aria-selected={id === tab} className={id === tab ? 'is-on' : ''} onClick={() => onTab(id)}><TabIcon size={16} aria-hidden="true" />{label}</button>
-          ))}
-        </nav>
+      <div ref={dialog} className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置" tabIndex={-1}>
+        {(!narrow || !current) && (
+          <nav className="sp-tabs" role="tablist" aria-label="设置分类">
+            {tabs.map(({ id, label, note, icon: TabIcon }) => (
+              <button key={id} role="tab" aria-selected={id === shown} className={id === shown ? 'is-on' : ''} onClick={() => onTab(id)}>
+                <TabIcon size={16} aria-hidden="true" /><span>{label}{narrow && <small>{note}</small>}</span>
+              </button>
+            ))}
+          </nav>
+        )}
         <header className="sp-head">
-          <h2>{current.label}</h2>
-          <p>{current.note}</p>
+          {narrow && current && <button className="sp-icon" onClick={() => onTab()} aria-label="返回设置列表"><ArrowLeft size={18} /></button>}
+          <div>
+            <h2>{current?.label ?? '设置'}</h2>
+            {current && <p>{current.note}</p>}
+          </div>
           <button className="sp-icon" onClick={onClose} aria-label="关闭设置"><X size={18} /></button>
         </header>
-        <main className="sp-body">
-          {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
-          {tab === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
-          {tab === 'assistants' && <Assistants state={state} engine={engine} initialId={editAssistantId ?? state.assistantId} />}
-          {tab === 'presets' && <Presets state={state} engine={engine} />}
-          {tab === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
-          {tab === 'appearance' && <Appearance prefs={prefs} />}
-        </main>
+        {current && (
+          <main className="sp-body">
+            {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
+            {shown === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
+            {shown === 'assistants' && <Assistants state={state} engine={engine} initialId={editAssistantId ?? state.assistantId} />}
+            {shown === 'presets' && <Presets state={state} engine={engine} />}
+            {shown === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
+            {shown === 'appearance' && <Appearance prefs={prefs} />}
+          </main>
+        )}
       </div>
     </div>
   )

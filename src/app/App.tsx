@@ -1,5 +1,5 @@
 import { Component, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { Engine, Platform, Tab } from '../contracts'
+import type { AnswerView, Engine, Platform, Tab } from '../contracts'
 import ChatView from '../chat'
 import { createEngine } from '../engine'
 import { prefsStore, resolveTheme, subscribeDark, systemDark } from './prefs'
@@ -51,7 +51,7 @@ function Shell({ boot }: { boot: Boot }) {
   const status = useSyncExternalStore(sync.subscribe, sync.getStatus)
   const dark = useSyncExternalStore(subscribeDark, systemDark)
   const theme = resolveTheme(prefs.theme, dark)
-  const [panel, setPanel] = useState<{ tab: Tab; editAssistantId?: string } | null>(null)
+  const [panel, setPanel] = useState<{ tab?: Tab; editAssistantId?: string } | null>(null)
 
   useEffect(() => {
     const root = document.documentElement
@@ -60,9 +60,10 @@ function Shell({ boot }: { boot: Boot }) {
     root.style.setProperty('--sp-chat-width', `${prefs.chatWidth}%`)
   }, [theme, prefs.chatWidth])
 
-  const settings = useCallback((tab: Tab = 'models', editAssistantId?: string) => {
+  const settings = useCallback((tab?: Tab, editAssistantId?: string) => {
     setPanel({ tab, editAssistantId })
   }, [])
+  const setAnswers = useCallback((answers: AnswerView) => prefsStore.set({ answers }), [])
   const runSync = useCallback(() => {
     if (!sync.configured()) settings('sync')
     else void sync.sync(true)
@@ -72,7 +73,7 @@ function Shell({ boot }: { boot: Boot }) {
   const demo = import.meta.env.DEV && boot.demo
   const view = (
     <ViewBoundary>
-      <ChatView state={state} engine={engine} settings={settings} sync={runSync} syncState={status.state} />
+      <ChatView state={state} engine={engine} settings={settings} sync={runSync} syncState={status.state} answers={prefs.answers} onAnswers={setAnswers} />
     </ViewBoundary>
   )
   return (

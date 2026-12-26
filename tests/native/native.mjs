@@ -165,31 +165,29 @@ async function run1() {
     const t = await lastAssistant().locator('.ch-md').innerText()
     check(t.includes('回声：你好，改过的问题') && t.includes('上下文 0 条'), t)
   })
-  await step('chat: retry shows both versions side by side, set as context switches', async () => {
+  await step('chat: retry selects the new reply, both show side by side, set as context switches', async () => {
+    const number = async () => (await page.locator('.ch-switch').last().locator('.ch-ver-num').innerText()).replace(/\s/g, '')
     const a = lastAssistant()
     await a.hover()
     await a.getByRole('button', { name: '重试' }).click()
     await idle()
-    const wrap = page.locator('.sp-compare-wrap').last()
-    const cards = wrap.locator('.sp-compare .sp-version')
+    check((await number()) === '2/2', 'version after retry ' + (await number()))
+    check(!(await page.locator('.sp-compare').count()), 'side by side without asking')
+    await page.getByRole('button', { name: '并排' }).click()
+    const cards = page.locator('.sp-compare .sp-version')
     check((await cards.count()) === 2, 'compare cards ' + (await cards.count()))
     for (let i = 0; i < 2; i++) {
       const t = await cards.nth(i).locator('.ch-md').innerText()
       check(t.includes('回声：你好，改过的问题'), `card ${i + 1}: ${t}`)
     }
-    const pager = wrap.locator('.sp-compare-context .sp-compare-pager-num')
-    let num = (await pager.innerText()).trim()
-    check(num === '1/2', 'context after retry ' + num)
-    check(await cards.nth(0).evaluate((el) => el.classList.contains('is-context')), 'original reply not kept as context')
-    await cards.nth(1).getByRole('button', { name: '设为上下文' }).click()
-    await page.waitForFunction(() => {
-      const all = document.querySelectorAll('.sp-compare-wrap')
-      return all[all.length - 1]?.querySelector('.sp-compare-context .sp-compare-pager-num')?.textContent?.trim() === '2/2'
-    }, null, { timeout: 5000 }).catch(() => {})
-    num = (await pager.innerText()).trim()
-    check(num === '2/2', 'context after 设为上下文 ' + num)
-    check(await cards.nth(1).evaluate((el) => el.classList.contains('is-context')), 'second reply not context')
-    return num
+    check(await cards.nth(1).evaluate((el) => el.classList.contains('is-context')), 'new reply not the context')
+    await cards.nth(0).getByRole('button', { name: '设为上下文' }).click()
+    await page.waitForFunction(() => document.querySelector('.sp-version')?.classList.contains('is-context'), null, { timeout: 5000 }).catch(() => {})
+    const chosen = await number()
+    check(chosen === '1/2', 'context after 设为上下文 ' + chosen)
+    await page.getByRole('button', { name: '单独' }).click()
+    check(!(await page.locator('.sp-compare').count()), 'still side by side')
+    return chosen
   })
   await step('error recovery: HTTP 500 shown without server text, retry succeeds', async () => {
     await send('失败一次的问题')

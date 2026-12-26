@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { chooseAssistant, closeSettings, currentAssistant, openAssistants, openSettings, sendAndWait } from './ui.mjs'
+import { chooseAssistant, closeSettings, currentAssistant, openAssistants, openSettings, preferSideBySide, sendAndWait, versionNumber } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -409,6 +409,7 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
     mockA.reset()
     mockB.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    await preferSideBySide(context)
     try {
       const page = await context.newPage()
       const guards = attachPageGuards(page)
@@ -441,17 +442,17 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       const compareWrap = page.locator('.sp-compare-wrap').first()
       const compareCards = compareWrap.locator('.sp-compare .sp-version')
       assert.equal(await compareCards.count(), 2)
-      assert.match(await compareCards.nth(1).locator('.ch-meta').innerText(), /服务商乙/)
+      assert.equal(await compareCards.nth(1).locator('.ch-meta-model').getAttribute('title'), 'beta-pro · 服务商乙')
       assert.ok(await compareCards.nth(0).evaluate((el) => el.classList.contains('is-context')), '重答后默认保留原回答为上下文')
-      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '1/2')
+      assert.equal(await versionNumber(compareWrap), '1/2')
 
       // 点击第二张卡的「设为上下文」切换分支
       await compareCards.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
       assert.ok(await compareCards.nth(1).evaluate((el) => el.classList.contains('is-context')))
-      assert.equal((await compareWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+      assert.equal(await versionNumber(compareWrap), '2/2')
 
-      // 点击顶部上下文版本号打开带预览的同级版本列表并一键切换回版本 1
-      await compareWrap.locator('.sp-compare-pager-num').click()
+      // 点击版本号打开带预览的同级版本列表并一键切换回版本 1
+      await compareWrap.locator('.ch-ver-num').click()
       const verDialog = page.getByRole('dialog', { name: /同级版本列表/ })
       await verDialog.waitFor({ state: 'visible' })
       const verText = await verDialog.innerText()
@@ -497,7 +498,7 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       assert.equal(await gemCompare.count(), 2)
       assert.equal((await gemCompare.nth(1).locator('.ch-md').innerText()).trim(), '涩涩乙重答正文')
       await gemCompare.nth(1).locator('button.sp-set-context', { hasText: '设为上下文' }).click()
-      assert.equal((await gemWrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+      assert.equal(await versionNumber(gemWrap), '2/2')
 
       // 从提问分支时，提问留在新话题输入框，用户确认后再发送
       const question = page.locator('article.ch-msg.is-user').last()
