@@ -34,6 +34,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 
 - 普通数据和桌面端一样存在应用数据目录的 `sprig.db`，`rusqlite` 的 `bundled` 特性随应用编译 SQLite。
 - 原生 HTTP（`tauri-plugin-http`）和 `capabilities/default.json` 的地址范围在各平台相同。
+- 安卓的系统返回键由 Tauri 的 `back-button` 事件通知页面，监听它的权限在 `capabilities/android.json` 中，只对安卓生效。应用监听期间系统不处理返回键，所以只在有浮层、设置或侧栏打开时监听。没有用 WebView 的后退历史代替：`canGoBack()` 会跳过未经点按就添加的条目，右滑拉出侧栏时没有点按。
 - 桌面端单实例插件（`tauri-plugin-single-instance`）只在桌面目标启用，Android 和 iOS 不引入该依赖。
 - `tauri.conf.json` 的窗口尺寸只对桌面端生效。`bundle.targets` 只列了 `nsis`，移动端打包不读取它。
 - `npm run dev` 固定监听 `127.0.0.1:1420`。在 iPhone、iPad 真机上运行 `tauri ios dev` 时，开发服务器需要监听 Tauri CLI 通过 `TAURI_DEV_HOST` 给出的局域网地址，目前的脚本不支持；出包不受影响。

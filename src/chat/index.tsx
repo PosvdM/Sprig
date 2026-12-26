@@ -8,6 +8,7 @@ import { deleteMessageRequest, MessageGroup } from '../shared/MessageActions'
 import { providerNameFor, resolveEffectiveModel } from '../shared/modelChoice'
 import { ModelPickerPopover } from '../shared/ModelPickerPopover'
 import { VersionListPopover } from '../shared/VersionListPopover'
+import { useBack } from '../shared/useBack'
 import { useMedia } from '../shared/useMedia'
 import { BranchPanel, treeScroll } from './BranchPanel'
 import { Composer } from './Composer'
@@ -127,6 +128,8 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [mobile, drawer, treeOpen, compact])
+  useBack(mobile && drawer, () => setDrawer(false))
+  useBack(compact && treeOpen, () => setTreeOpen(false))
 
   /* ---------- 滚动跟随 ---------- */
 

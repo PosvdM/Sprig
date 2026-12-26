@@ -9,6 +9,7 @@
 | `src/lib.rs` | 最先注册桌面端单实例插件 `tauri-plugin-single-instance`（`#[cfg(desktop)]`），再注册 `tauri-plugin-http` 和命令 `kv_get`、`kv_set`、`secret_get`、`secret_set` |
 | `src/store.rs` | 普通数据：应用数据目录下的 `sprig.db`，表 `kv(name TEXT PRIMARY KEY, value TEXT)` |
 | `src/secret.rs`、`src/secret/sealed_files.rs` | 秘密：Windows 凭据管理器（DPAPI 按当前用户加密）、macOS 和 iOS 钥匙串，服务名取 `tauri.conf.json` 的 `identifier`（`com.posvdm.sprig`），由 `secret::init` 在启动时设置；Android 用 Keystore 中的 AES 密钥加密，见 [`docs/mobile.md`](../docs/mobile.md#秘密存储) |
+| `capabilities/android.json` | 只对安卓生效，开放监听系统返回键的两个命令 |
 | `capabilities/default.json` | 主窗口权限，只开放 `http:default`，地址限定为 HTTPS 和回环 HTTP |
 | `src/platform/index.ts` | `createPlatform()`：Tauri 中用 `tauri.ts`，浏览器中用 `browser.ts` |
 | `src/platform/net.ts` | 所有请求共用的检查：只允许 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，拒绝内嵌用户名或密码的 URL，`redirect: 'error'`，拒绝 `3xx`；对 `204`、`205` 空响应取消空流并构造 `body` 为 `null` 的 `Response`，保留状态码和响应头；请求和读取响应体出错时，取消抛 `AbortError`，其他错误换成不含地址和请求内容的 `TypeError`。返回的 `Response` 经过包装，`url` 为空 |

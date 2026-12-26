@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
+import { useBack } from './useBack'
 
 export type AnchorRect = {
   top: number
@@ -174,6 +175,8 @@ export function useDismissLayer({
   triggerRef?: RefObject<HTMLElement | null>
   anchorEl?: HTMLElement | null
 }) {
+  useBack(open, onClose)
+
   // 只随 open 登记，重新渲染时不改变叠放顺序。
   useEffect(() => {
     if (!open) return

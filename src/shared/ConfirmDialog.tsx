@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useBack } from './useBack'
 import './shared.css'
 
 /** 有确认框打开时，外层窗口不处理 Esc。部分浏览器的焦点不在确认框内，只拦截冒泡不够。 */
@@ -18,6 +19,7 @@ export function ConfirmDialog({ title, body, action, danger = true, disabled, on
     const dialog = ref.current
     if (dialog && !dialog.open) dialog.showModal()
   }, [])
+  useBack(true, () => ref.current?.close())
   return (
     <dialog ref={ref} className="sp-confirm" aria-labelledby={id + 't'} aria-describedby={id + 'b'}
       onClose={onClose}

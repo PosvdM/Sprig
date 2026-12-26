@@ -23,6 +23,7 @@
 - 颜色和圆角变量集中在 `src/app/theme.css`，深色主题只覆盖颜色变量。粉色表示可操作和已选中，绿色表示当前对话路径、上下文和同步正常，侧栏的当前话题用中性的 `--c-active`。
 - 删除、清除 Key 和恢复默认使用应用内的确认框 `src/shared/ConfirmDialog.tsx`，不使用浏览器的 `confirm()`。确认期间后台同步仍可能改动数据，删除服务商、助手和预设前用 `sameVersion`（`src/app/Settings.tsx`）核对版本，不一致时不删除。确认针对的对象变化或被删除时，`useConfirm` 自动取消确认框。
 - 浮层都用 `src/shared/useFloatingPosition.ts` 中的 `useDismissLayer` 关闭，用 `useFloatingFocus` 移入和归还焦点。底部面板的遮罩在 `click` 时关闭，按下时关闭会让点击落到下面的内容上。浮层叠放时只有最上层响应 Esc 和外部点击，这次点击不会再触发下面的内容。
+- 安卓的系统返回键和返回手势先关闭最后打开的一层：浮层、确认框、手机上的设置内容页、设置窗口、侧栏抽屉或浮动的分支面板。都关了才由系统处理，离开应用（`src/shared/useBack.ts`）。
 - 侧栏抽屉或浮动的分支面板打开时，被盖住的区域设为 `inert`。
 
 ## 启动流程与异常库保护
@@ -241,6 +242,7 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 - `src/engine/completion.test.ts`：完成时间、断线重发、思考阶段、涩涩回复的完成时机，以及断线或停止的回复在后续请求中的回放
 - `src/engine/branches.test.ts`：分支选择记录在切换、重答、编辑、删除、重启、同步和旧库中的行为，畸形与失效条目，未回答提问的重答和发送，以及启动和同步合并后选中有回复的提问时的修复
 - `src/engine/cacheUsage.test.ts`：`usage` 的读取和累加、`stream_options` 被拒绝后的重发条件（包括 Google 的错误格式）、重答编辑分支时的缓存统计，以及该字段的重启、同步和旧数据读取
+- `src/shared/useBack.test.ts`：安卓返回键的监听时机和各层的关闭顺序
 - `src/shared/messageActions.test.ts`、`src/shared/pending.test.ts`：消息时间和缓存命中率的格式、错误文案、等待状态，以及「重新回答」按钮和未回答提问的提示
 
 ```sh
