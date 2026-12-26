@@ -40,34 +40,35 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
     const el = ref.current
     if (!vv || !el) return
     const page = document.documentElement
-    /** 原生部分报告的高度。 */
-    let covered = 0
+    /** 原生部分报告的高度。报告过就不再看可视区域，转屏时它更新得晚，会被当成还有键盘。 */
+    let covered: number | undefined
     let width = 0
     let height = 0
     let tallest = 0
     const fit = () => {
       const { clientWidth, clientHeight: full } = page
-      const reported = covered > 0
+      const reported = covered !== undefined
       const still = reported || !isZoomed()
-      const visible = reported ? Math.max(0, full - covered) : vv.height
+      const visible = covered === undefined ? vv.height : Math.max(0, full - covered)
       const top = reported ? 0 : vv.offsetTop
-      const shrunk = reported || (still && full - visible > 80)
+      const shrunk = still && full - visible > (reported ? 0 : 80)
       el.style.height = shrunk ? visible + 'px' : ''
       el.style.transform = shrunk ? `translateY(${top}px)` : ''
       page.style.setProperty('--view-top', shrunk ? `${top}px` : '0px')
       page.style.setProperty('--keyboard', shrunk ? `${Math.max(0, full - visible - top)}px` : '0px')
       // 可视区域缩小时，横屏的手机放不下设置窗口，由浏览器把正在输入的框移到看得见的地方。
-      page.toggleAttribute('data-fit', reported || (shrunk && full >= 480))
-      page.toggleAttribute('data-tight', (reported ? visible : full) < 320)
+      const fitted = shrunk && (reported || full >= 480)
+      page.toggleAttribute('data-fit', fitted)
+      page.toggleAttribute('data-tight', (fitted ? visible : full) <= 320)
       const active = document.activeElement
       const field = active?.matches('textarea, input')
       const typing = field && el.contains(active)
       // 键盘弹出时转屏，还不知道新方向上没有键盘时有多高，用原来的宽度估计。
       const before = clientWidth === width ? tallest : el.hasAttribute('data-keyboard') ? width : 0
-      tallest = typing ? Math.max(full, before) : full
+      tallest = typing && !reported ? Math.max(full, before) : full
       el.toggleAttribute('data-keyboard', still && tallest - visible > 120)
       // 浏览器不知道键盘盖住了一部分，不会自己滚到正在输入的框。
-      if (field && reported && (visible < height || clientWidth !== width)) active!.scrollIntoView({ block: 'nearest' })
+      if (field && reported && shrunk && (visible < height || clientWidth !== width)) active!.scrollIntoView({ block: 'nearest' })
       width = clientWidth
       height = visible
     }

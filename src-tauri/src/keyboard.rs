@@ -53,11 +53,9 @@ pub fn watch(webview: *mut c_void) {
             tell(&webview, covered);
         }
     });
-    unsafe {
-        for name in [UIKeyboardWillChangeFrameNotification, UIKeyboardDidChangeFrameNotification] {
-            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &report);
-        }
-    }
+    // 不听 `DidChangeFrame`：iOS 27 上换到另一种输入框时，它会先报一个不是最终位置的高度，界面会来回跳动。
+    let name = unsafe { UIKeyboardWillChangeFrameNotification };
+    unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &report) };
 }
 
 /// 键盘盖住网页底部多高。

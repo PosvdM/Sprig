@@ -5,5 +5,7 @@ declare global {
   }
 }
 
-/** 键盘盖住的高度，由 `useKeyboardFit`（`src/chat/index.tsx`）写进 `--keyboard`。 */
-export const keyboardHeight = () => parseFloat(document.documentElement.style.getPropertyValue('--keyboard')) || 0
+const px = (name: string) => parseFloat(document.documentElement.style.getPropertyValue(name)) || 0
+
+/** 没有被推出屏幕、也没有被键盘盖住的部分，由 `useKeyboardFit`（`src/chat/index.tsx`）写进 `--view-top` 和 `--keyboard`。 */
+export const visibleSpan = () => ({ top: px('--view-top'), bottom: window.innerHeight - px('--keyboard') })

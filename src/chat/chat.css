@@ -16,7 +16,7 @@
 @keyframes ch-spin { to { transform: rotate(360deg); } }
 
 /* ---------- 侧栏 ---------- */
-.ch-side { position: relative; flex: none; width: 292px; min-height: 0; display: flex; flex-direction: column; background: var(--c-side); border-right: 1px solid var(--c-line); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.ch-side { position: relative; flex: none; width: 292px; min-height: 0; display: flex; flex-direction: column; background: var(--c-side); border-right: 1px solid var(--c-line); padding: env(safe-area-inset-top) 0 max(0px, env(safe-area-inset-bottom) - var(--keyboard, 0px)) env(safe-area-inset-left); }
 .ch-side:focus-visible { outline: none; }
 .ch-side-top { flex: none; padding: 8px 8px 10px; }
 .ch-new, .ch-search { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 12px; border-radius: var(--r-s); text-align: left; color: var(--c-ink-2); transition: background .12s; }
@@ -150,19 +150,20 @@
 .ch-error { display: flex; align-items: center; gap: 8px; flex: none; width: calc(100% - 56px); max-width: calc((100% - 56px) * .9); margin: 0 auto 8px; padding: 5px 6px 5px 14px; border-radius: var(--r-m); font-size: 13.5px; color: var(--c-danger); background: var(--c-danger-soft); }
 .ch-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ch-error .ch-icon { color: inherit; }
-.ch-compose { flex: none; padding: 0 28px calc(6px + env(safe-area-inset-bottom)); }
+/* 键盘上方放不下整个输入框时，压缩文本框，发送按钮留在屏幕里。键盘已经盖住底部安全区时，不再另外留出。 */
+.ch-compose { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; padding: 0 28px calc(6px + max(0px, env(safe-area-inset-bottom) - var(--keyboard, 0px))); }
 .ch-compose-box, .ch-under { width: 100%; max-width: var(--sp-chat-width, 90%); margin: 0 auto; }
 .ch-compose-box { display: flex; flex-direction: column; min-height: 80px; padding: 11px 8px 8px 14px; border: 1px solid var(--c-line-2); border-radius: var(--r-m); background: var(--c-raised); cursor: text; transition: border-color .15s; }
 .ch-compose-box:focus-within { border-color: var(--c-accent); }
 .chat .ch-compose textarea { display: block; width: 100%; max-height: 260px; padding: 0; border: 0; outline: none; resize: none; background: none; font-size: 15px; line-height: 1.6; }
 .ch-compose textarea::placeholder { color: var(--c-muted); }
-.ch-compose-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: auto; }
+.ch-compose-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; margin-top: auto; }
 .ch-tobottom { width: 32px; height: 32px; color: var(--c-accent-ink); background: var(--c-accent-soft); }
 .ch-send { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--r-s); color: var(--c-on-accent) !important; background: var(--c-accent); transition: background .12s; }
 .ch-send:hover:not(:disabled) { background: var(--c-accent-ink); }
 .ch-send:disabled { opacity: 1; color: var(--c-muted) !important; background: var(--c-sunken); }
 .ch-send.is-stop { color: var(--c-paper) !important; background: var(--c-ink); }
-.ch-under { display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 5px; }
+.ch-under { display: flex; align-items: center; gap: 2px; flex: none; height: 36px; padding: 0 5px; }
 .ch-under button { height: 28px; padding: 0 9px; border-radius: var(--r-s); font-size: 13px; white-space: nowrap; color: var(--c-ink-2); transition: background .12s, color .12s; }
 .ch-under button:is(:hover:not(:disabled), [aria-expanded="true"]) { background: var(--c-hover); color: var(--c-ink); }
 .ch-model { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 420px; }

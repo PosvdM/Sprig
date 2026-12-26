@@ -11,7 +11,7 @@
 .sp-overlay { --edge: 24px; position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: var(--edge); font: 14px/1.6 var(--c-font); background: var(--c-scrim); animation: sp-fade .16s ease-out; }
 .sp-dialog { display: grid; grid-template: auto minmax(0, 1fr) / 196px minmax(0, 1fr); width: min(1000px, 100%); height: min(760px, 100%); overflow: hidden; border-radius: var(--r-l); color: var(--c-ink); background: var(--c-paper); box-shadow: var(--c-shadow); animation: sp-rise .2s cubic-bezier(.2, .8, .2, 1); }
 .sp-dialog:focus { outline: none; }
-.sp-dialog *, .sp-dialog *::before { box-sizing: border-box; }
+.sp-dialog, .sp-dialog *, .sp-dialog *::before { box-sizing: border-box; }
 @keyframes sp-fade { from { opacity: 0 } }
 @keyframes sp-rise { from { opacity: 0; transform: translateY(12px) } }
 
