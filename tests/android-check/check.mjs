@@ -35,9 +35,19 @@ const connect = async () => {
     if (!view) await sleep(500)
   }
   if (!view) throw new Error(`没有找到网页，现有 ${device.webViews().map((v) => `${v.pkg()}:${v.pid()}`).join('、')}，应用进程 ${await sh(`pidof ${PKG}`).catch(() => '没有')}`)
-  const page = await view.page()
+  // 系统重建 Activity 后，同一个进程里会有新旧两个网页，取看得见的
+  const context = (await view.page()).context()
+  let page
+  for (let i = 0; i < 40 && !page; i++) {
+    for (const p of context.pages().reverse()) {
+      if (page || p.isClosed()) continue
+      const ready = await Promise.race([p.evaluate(() => document.visibilityState === 'visible' && Boolean(document.querySelector('.ch-scroll'))).catch(() => false), sleep(3000).then(() => false)])
+      if (ready) page = p
+    }
+    if (!page) await sleep(500)
+  }
+  if (!page) throw new Error(`没有看得见的网页，共 ${context.pages().length} 个`)
   page.setDefaultTimeout(10_000)
-  await page.waitForSelector('.ch-scroll')
   await page.evaluate(() => {
     window.touches = []
     const side = () => document.querySelector('.ch-side')
@@ -70,17 +80,18 @@ const attach = async () => {
 const navigation = async (mode) => {
   if (await sh('settings get secure navigation_mode') === (mode === 'gestural' ? '2' : '0')) return
   await sh(`cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.${mode}`)
-  await sleep(6000)
+  for (let i = 0; i < 30 && await sh('settings get secure navigation_mode') !== (mode === 'gestural' ? '2' : '0'); i++) await sleep(1000)
+  await sleep(4000)
   if (!(await foreground())) await launch()
   await attach()
   await calm()
 }
 /** 等画面不再卡顿：连续 10 帧都在 100ms 以内。 */
-const calm = () => page.evaluate(() => new Promise((done) => {
+const calm = () => Promise.race([sleep(10_000), page.evaluate(() => new Promise((done) => {
   let last = performance.now(); let good = 0
   const tick = (now) => { good = now - last < 100 ? good + 1 : 0; last = now; good >= 10 ? done() : requestAnimationFrame(tick) }
   requestAnimationFrame(tick)
-}))
+}))])
 /** 页面坐标换算成屏幕坐标：点一下，看页面收到的位置。 */
 const calibrate = async () => {
   scale = await page.evaluate(() => devicePixelRatio)
@@ -186,11 +197,14 @@ await step('启动后第一次操作就右滑，再按返回', async () => {
 await calibrate()
 console.log('缩放', scale, '顶部', top, JSON.stringify(await state()))
 
-await step('没有层打开时，返回离开应用', async () => {
+const process_ = () => sh(`pidof ${PKG}`).catch(() => '没有进程')
+await step('没有层打开时，返回退到后台，马上打开还是原来的页面', async () => {
+  const pid = await process_()
+  await page.evaluate(() => { window.mark = true })
   await back()
   eq(await foreground(), false, '在应用里')
   await launch()
-  eq(await foreground(), true, '回到应用')
+  eq([await foreground(), await process_(), await page.evaluate(() => Boolean(window.mark))], [true, pid, true], '在应用里、进程和页面')
 })
 await step('设置：内容页 → 列表 → 关闭 → 离开应用', async () => {
   await tap('button[aria-label="打开话题列表"]')
@@ -409,17 +423,37 @@ await step('正文惯性滚动中右滑', async () => {
   return `侧栏${(await state()).drawer ? '拉出' : '没有拉出'}`
 })
 
-// 手势导航。36.1 起的镜像上会让模拟器的图形服务崩溃，不测
-const gestural = Number(await sh('getprop ro.build.version.sdk_full').catch(() => '0')) < 36.1
-if (gestural) await navigation('gestural')
+await step('系统重建 Activity 后，返回仍先关侧栏，再退到后台', async () => {
+  const pid = await process_()
+  await page.evaluate(() => { window.mark = true })
+  await sh('settings put system font_scale 1.3')
+  await sleep(4000)
+  await attach()
+  await calm()
+  eq([await page.evaluate(() => Boolean(window.mark)), await process_()], [false, pid], '还是原来的页面、进程')
+  await shot('大字号')
+  await tap('button[aria-label="打开话题列表"]')
+  eq((await state()).drawer, true, '侧栏')
+  await back()
+  eq([(await state()).drawer, await foreground()], [false, true], '侧栏和是否在应用里')
+  await back()
+  eq(await foreground(), false, '在应用里')
+  await launch()
+  eq([await foreground(), await process_()], [true, pid], '在应用里和进程')
+})
+await sh('settings put system font_scale 1.0')
+await sleep(4000)
+await attach()
+
+await navigation('gestural')
 console.log('导航方式', await sh('settings get secure navigation_mode'))
-if (gestural) await step('手势导航：侧栏打开时从左缘返回', async () => {
+await step('手势导航：侧栏打开时从左缘返回', async () => {
   await tap('button[aria-label="打开话题列表"]')
   await sh('input swipe 2 1200 500 1200 200')
   await sleep(900)
   eq([(await state()).drawer, await foreground()], [false, true], '侧栏和是否在应用里')
 })
-if (gestural) for (const x of [2, 20, 40, 60, 80, 120]) await step(`手势导航：没有层打开，从左边 ${x}dp 起手右滑`, async () => {
+for (const x of [2, 20, 40, 60, 80, 120]) await step(`手势导航：没有层打开，从左边 ${x}dp 起手右滑`, async () => {
   await sh(`input swipe ${Math.round(x * scale)} 1200 ${Math.round(x * scale) + 600} 1200 250`)
   await sleep(1200)
   const inside = await foreground()
