@@ -54,7 +54,8 @@ const step = async (name, run) => {
   console.log(line)
   fs.writeFileSync(path.join(out, 'results.txt'), lines.join('\n') + '\n')
 }
-const drawer = async () => Boolean(await find('搜索话题', 1))
+// 「设置」按钮只在侧栏里有
+const drawer = async () => Boolean(await find((x) => x.label.split('|').includes('设置'), 1))
 const text = (x) => /EditText/.test(x.kind)
 const starts = (word) => (x) => x.label.split('|').some((part) => part.startsWith(word))
 const exact = (word) => (x) => x.label.split('|').includes(word)
