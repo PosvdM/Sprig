@@ -58,6 +58,7 @@ jobs:
           retention-days: 1
 
   release:
+    if: contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -96,7 +97,7 @@ jobs:
 
   check:
     needs: [build, release]
-    if: always() && needs.release.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped') && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -126,7 +127,7 @@ jobs:
           id=${{ github.run_id }}
           if [[ "${{ matrix.apk }}" == old || "${{ needs.build.result }}" == skipped ]]; then id=$(cat tests/android-check/apk-run); fi
           name=debug-apk
-          if [[ "${{ matrix.apk }}" == release ]]; then id=${{ github.run_id }}; name=release-apk; fi
+          if [[ "${{ matrix.apk }}" == release ]]; then name=release-apk; id=${{ github.run_id }}; [[ "${{ needs.release.result }}" == skipped ]] && id=$(cat tests/android-check/release-run); fi
           gh run download "$id" --repo "$GITHUB_REPOSITORY" -n "$name" -D apk
           ls -la apk
       - name: Start emulator

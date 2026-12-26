@@ -124,50 +124,39 @@ export const calm = (page) => page.evaluate(() => new Promise((done) => {
 }))
 export const screenshot = async (file) => fs.writeFileSync(file, await adb(['exec-out', 'screencap', '-p'], 30_000))
 
-const SYN = 0; const KEY = 1; const ABS = 3
-const packet = (events) => {
-  const buffer = Buffer.alloc(24 * events.length)
-  events.forEach(([type, code, value], i) => { buffer.writeUInt16LE(type, i * 24 + 16); buffer.writeUInt16LE(code, i * 24 + 18); buffer.writeInt32LE(value, i * 24 + 20) })
-  return buffer
-}
 /**
- * 往触摸屏设备写原始事件，和真手指一样按时间报位置，不等应用处理。`input swipe` 每次移动都要等应用处理完，应用卡住时
- * 它也停下，少报移动。
+ * 用系统的 uinput 命令注册一个触摸屏，事件经过内核，和真手指一样按时间报位置，不等应用处理。`input swipe` 每次移动都要等
+ * 应用处理完，应用卡住时它也停下，少报移动。接入触摸屏会让系统重建 Activity，要在打开应用之前调用。
  */
 export const openFinger = async () => {
-  if ((await sh('id -u')) !== '0') {
-    await adb(['root'])
-    await sleep(3000)
-    await adb(['wait-for-device'])
-  }
-  const devices = (await sh('getevent -p')).split(/add device \d+: /).slice(1)
-  const touch = devices.filter((d) => /\b0035\s*:/.test(d)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
-  const pick = touch.find((d) => /multi_touch_1"/.test(d)) ?? touch[0]
-  if (!pick) throw new Error(`没有找到触摸屏：${devices.map((d) => d.split('\n')[0]).join('、')}`)
-  const file = pick.split('\n')[0].trim()
-  const max = (code) => Number(pick.match(new RegExp(`\\b${code}\\s*:.*?max (\\d+)`))[1])
-  const [maxX, maxY] = [max('0035'), max('0036')]
   const [width, height] = (await sh('wm size')).match(/(\d+)x(\d+)/).slice(1).map(Number)
-  const pressure = /\b003a\s*:/.test(pick)
-  const button = /\b014a\b/.test(pick)
-  console.log('触摸屏', file, maxX, maxY, width, height, pressure, button, touch.length)
-  const stream = spawn('adb', ['shell', `cat > ${file}`], { stdio: ['pipe', 'ignore', 'inherit'] })
-  await sleep(500)
+  const child = spawn('adb', ['shell', 'uinput -'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  let said = ''
+  child.stdout.on('data', (d) => { said += d })
+  const say = (o) => child.stdin.write(JSON.stringify({ id: 1, ...o }) + '\n')
+  const axis = (code, maximum) => ({ code, info: { value: 0, minimum: 0, maximum, fuzz: 0, flat: 0, resolution: 0 } })
+  // UI_SET_EVBIT、UI_SET_KEYBIT（BTN_TOUCH）、UI_SET_ABSBIT（ABS_MT_*）、UI_SET_PROPBIT（INPUT_PROP_DIRECT）
+  say({ command: 'register', name: 'Check Finger', vid: 0x18d1, pid: 0x2ceb, bus: 'usb', configuration: [{ type: 100, data: [1, 3] }, { type: 101, data: [330] }, { type: 103, data: [47, 53, 54, 57] }, { type: 110, data: [1] }], ff_effects_max: 0, abs_info: [axis(47, 9), axis(53, width - 1), axis(54, height - 1), axis(57, 65535)] })
+  let found = false
+  for (let i = 0; i < 20 && !found; i++) { await sleep(1000); found = (await sh('dumpsys input | grep -c "Check Finger"')) !== '0' }
+  if (!found) throw new Error(`没有注册上触摸屏：${said.slice(0, 300)}`)
+  await sleep(2000)
   let id = 100
-  const at = (x, y) => [[ABS, 0x35, Math.round(x / width * maxX)], [ABS, 0x36, Math.round(y / height * maxY)]]
+  const at = (x, y) => [3, 53, Math.round(x), 3, 54, Math.round(y)]
+  const inject = (...events) => say({ command: 'inject', events: [3, 47, 0, ...events, 0, 0, 0] })
   return {
     /** 匀速滑动，每 8ms 报一次位置，坐标是竖屏的像素。 */
     async swipe(x1, y1, x2, y2, ms) {
-      stream.stdin.write(packet([[ABS, 0x2f, 0], [ABS, 0x39, id++], ...at(x1, y1), ...(pressure ? [[ABS, 0x3a, 800]] : []), ...(button ? [[KEY, 0x14a, 1]] : []), [SYN, 0, 0]]))
+      inject(3, 57, id++, ...at(x1, y1), 1, 330, 1)
       const begin = performance.now()
       for (;;) {
         await sleep(8)
         const t = Math.min(1, (performance.now() - begin) / ms)
-        stream.stdin.write(packet([[ABS, 0x2f, 0], ...at(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t), [SYN, 0, 0]]))
+        inject(...at(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t))
         if (t === 1) break
       }
-      stream.stdin.write(packet([[ABS, 0x2f, 0], ...(pressure ? [[ABS, 0x3a, 0]] : []), [ABS, 0x39, -1], ...(button ? [[KEY, 0x14a, 0]] : []), [SYN, 0, 0]]))
+      inject(3, 57, -1, 1, 330, 0)
     },
-    close: () => stream.stdin.end(),
+    close: () => { child.stdin.end(); child.kill() },
   }
 }

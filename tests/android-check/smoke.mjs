@@ -16,12 +16,14 @@ const nodes = async () => {
   return [...(await sh('cat /sdcard/ui.xml')).matchAll(/<node [^>]*>/g)].map(([node]) => {
     const get = (name) => node.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? ''
     const box = get('bounds').match(/\d+/g)?.map(Number) ?? [0, 0, 0, 0]
-    return { label: `${get('text')}|${get('content-desc')}|${get('hint')}`, kind: get('class'), at: [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2], size: (box[2] - box[0]) * (box[3] - box[1]) }
+    return { password: get('password') === 'true', label: `${get('text')}|${get('content-desc')}|${get('hint')}`, kind: get('class'), at: [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2], size: (box[2] - box[0]) * (box[3] - box[1]) }
   })
 }
+/** `label` 是文字，或判断节点的函数。 */
 const find = async (label, tries = 6) => {
+  const test = typeof label === 'string' ? (x) => x.label.includes(label) : label
   for (let i = 0; i < tries; i++) {
-    const hit = (await nodes()).find((x) => x.size > 0 && x.label.includes(label))
+    const hit = (await nodes()).find((x) => x.size > 0 && test(x))
     if (hit) return hit
     if (i < tries - 1) await sleep(1500)
   }
@@ -29,7 +31,7 @@ const find = async (label, tries = 6) => {
 }
 const tap = async (label) => {
   const hit = await find(label)
-  if (!hit) throw new Error(`没有找到「${label}」，现有 ${(await nodes()).map((x) => x.label).filter((x) => x !== '||').join('、').slice(0, 600)}`)
+  if (!hit) throw new Error(`没有找到 ${label}，现有 ${(await nodes()).map((x) => x.label).filter((x) => x !== '||').join('、').slice(0, 600)}`)
   await sh(`input tap ${hit.at.map(Math.round).join(' ')}`)
   await sleep(1000)
 }
@@ -42,7 +44,10 @@ const step = async (name, run) => {
   console.log(line)
   fs.writeFileSync(path.join(out, 'results.txt'), lines.join('\n') + '\n')
 }
-const drawer = async () => Boolean(await find('新话题', 1))
+const drawer = async () => Boolean(await find('搜索话题', 1))
+const text = (x) => /EditText/.test(x.kind)
+const starts = (word) => (x) => x.label.split('|').some((part) => part.startsWith(word))
+const exact = (word) => (x) => x.label.split('|').includes(word)
 
 await sh('settings put secure show_ime_with_hard_keyboard 1')
 await adb(['logcat', '-c'])
@@ -72,7 +77,7 @@ await step('系统重建 Activity 后，返回仍先关侧栏', async () => {
 await sh('settings put system font_scale 1.0')
 await sleep(6000)
 await step('软键盘', async () => {
-  await tap('输入消息')
+  await tap(text)
   await sleep(2000)
   eq(/mInputShown=true|mImeWindowVis=[1-9]/.test(await sh('dumpsys input_method')), true, '键盘弹出')
   await shot('键盘')
@@ -80,20 +85,17 @@ await step('软键盘', async () => {
 })
 await step('填写 API Key，重启后仍显示已保存', async () => {
   await tap('打开话题列表')
-  await tap('设置')
-  await tap('模型服务')
+  await tap(exact('设置'))
+  await tap(starts('模型服务'))
   await shot('模型服务')
-  const key = (await nodes()).filter((x) => /EditText/.test(x.kind))
-  const field = key.find((x) => /API Key|Key/i.test(x.label)) ?? key.at(2)
-  if (!field) throw new Error(`没有找到输入框，现有 ${key.map((x) => x.label).join('、')}`)
-  await sh(`input tap ${field.at.map(Math.round).join(' ')}`)
+  await tap((x) => x.password)
   await sleep(1500)
   await sh('input text sk-check-release')
   await sleep(500)
   await sh('input keyevent 111')
   await sleep(1000)
   await shot('填写')
-  await tap('保存')
+  await tap(exact('保存'))
   await sleep(1500)
   await shot('保存后')
   await sh(`am force-stop ${PKG}`)
@@ -101,10 +103,10 @@ await step('填写 API Key，重启后仍显示已保存', async () => {
   await launch()
   await sleep(3000)
   await tap('打开话题列表')
-  await tap('设置')
-  await tap('模型服务')
+  await tap(exact('设置'))
+  await tap(starts('模型服务'))
   await shot('重启后')
-  return (await nodes()).map((x) => x.label).filter((x) => /Key|已保存|已填写/.test(x)).join('、').slice(0, 300)
+  return (await nodes()).filter((x) => x.password || /Key/.test(x.label)).map((x) => x.label).join('、').slice(0, 300)
 })
 await step('没有崩溃', async () => {
   const log = (await adb(['logcat', '-d'], 60_000)).toString()

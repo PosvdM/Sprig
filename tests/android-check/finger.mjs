@@ -8,10 +8,10 @@ fs.mkdirSync(out, { recursive: true })
 const lines = [`系统 ${await sh('getprop ro.build.version.release')}，${await sh('dumpsys webviewupdate | grep "Current WebView package"')}`]
 const say = (line) => { lines.push(line); console.log(line); fs.writeFileSync(path.join(out, 'results.txt'), lines.join('\n') + '\n') }
 console.log(lines[0])
+const finger = await openFinger()
 await launch()
 let page = await attach()
 const scale = await page.evaluate(() => devicePixelRatio)
-const finger = await openFinger()
 const count = {}
 const ways = {
   命令: async (x1, x2, y, ms) => sh(`input swipe ${x1} ${y} ${x2} ${y} ${ms}`),
