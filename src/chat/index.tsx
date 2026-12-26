@@ -23,9 +23,9 @@ import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
 
 /**
- * 软键盘只缩小可视区域时（iOS、Android Chrome、139 起的 Android WebView），把整个界面压到可视区域内，
- * 输入框贴在键盘上方，顶栏不被推出屏幕。更早的 Android WebView 由 MainActivity 让出键盘的位置，
- * 布局随之缩小，差值为 0，不需要处理。双指缩放时都不处理。
+ * 软键盘只缩小可视区域时（Android Chrome、139 起的 Android WebView），把整个界面压到可视区域内，
+ * 输入框贴在键盘上方，顶栏不被推出屏幕。iOS 和更早的 Android WebView 由原生部分让出键盘的位置，
+ * 布局随之缩小，差值为 0，只需要让正在输入的框留在滚动区内。双指缩放时都不处理。
  *
  * 在聊天界面里打字时，高度比没有键盘时少很多就算键盘已弹出，标记为 `data-keyboard`。
  *
@@ -39,6 +39,7 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
     if (!vv || !el) return
     const page = document.documentElement
     let width = 0
+    let height = 0
     let tallest = 0
     const fit = () => {
       const { clientWidth, clientHeight: full } = page
@@ -49,11 +50,15 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
       page.style.setProperty('--view-top', shrunk ? `${vv.offsetTop}px` : '0px')
       page.style.setProperty('--keyboard', shrunk ? `${Math.max(0, full - vv.height - vv.offsetTop)}px` : '0px')
       const active = document.activeElement
-      const typing = el.contains(active) && Boolean(active?.matches('textarea, input'))
+      const field = active?.matches('textarea, input')
+      const typing = field && el.contains(active)
+      // 布局缩小后，输入框可能落到滚动区外面。Android WebView 会自己滚过去，WKWebView 不会。
+      if (field && still && (full < height || clientWidth !== width)) active!.scrollIntoView({ block: 'nearest' })
       // 键盘弹出时转屏，还不知道新方向上没有键盘时有多高，用原来的宽度估计。
       const before = clientWidth === width ? tallest : el.hasAttribute('data-keyboard') ? width : 0
       tallest = typing ? Math.max(full, before) : full
       width = clientWidth
+      height = full
       el.toggleAttribute('data-keyboard', still && tallest - vv.height > 120)
     }
     vv.addEventListener('resize', fit)
