@@ -525,11 +525,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
 
   /**
    * Request context for the given path. A turn counts when its reply is done, or broke off or was
-   * stopped after some text; other turns are skipped. In Gemini mode a done Gemini reply is
-   * replayed as its trace and any other as `writtenTrace` makes it from its text and `closing`; a
-   * reply without such a trace is sent as plain text. With `parts`, the first replayed trace that
-   * has a stored read_document result carries them in that result, and `injected` is true. The
-   * stored traces are not changed.
+   * stopped after some text; other turns are skipped. In Gemini mode a complete trace of a Gemini
+   * reply is replayed as it is, whatever the status of the reply, and any other as `writtenTrace`
+   * makes it from the text and `closing`; a reply without such a trace is sent as plain text. With
+   * `parts`, the first replayed trace that has a stored read_document result carries them in that
+   * result, and `injected` is true. The stored traces are not changed.
    */
   const contextFor = (history: Message[], mode: Mode, closing: string, parts?: DocumentParts): { wire: Wire[]; injected: boolean } => {
     const out: Wire[] = []
@@ -540,8 +540,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const reply = history[i + 1]
       if (reply?.role !== 'assistant' || reply.status === 'pending' || (reply.status !== 'done' && !reply.text.trim())) continue
       i++
-      const whole = reply.status === 'done' && traceComplete(reply.trace)
-      const trace = mode !== 'gemini' || reply.mode !== 'gemini' ? undefined : whole ? (reply.trace as Wire[]) : writtenTrace(reply.trace, reply.text, closing)
+      const trace = mode !== 'gemini' || reply.mode !== 'gemini' ? undefined : traceComplete(reply.trace) ? (reply.trace as Wire[]) : writtenTrace(reply.trace, reply.text, closing)
       if (!trace) {
         out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
         continue
@@ -712,7 +711,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     return (text: string) => {
       if (last === text) return
       last = text
-      if (text.trim()) turn.started = true
+      // Blank text before the first word shows nothing, so the reply still counts as waiting.
+      if (!turn.started && !text.trim()) return
+      turn.started = true
       patchMessage(turn.messageId, { text })
       emit()
       if (Date.now() - savedAt >= STREAM_SAVE_MS) {
@@ -957,7 +958,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       ok = await (mode === 'gemini' ? runGemini : runChat)(turn, signal)
     } catch (e) {
       const text = e instanceof ConnectionError && turn.started ? '连接中断，已保留收到的内容' : e instanceof SafeError ? e.message : '请求失败'
-      patchMessage(reply.id, { ...(turn.partial && mode === 'chat' ? { text: turn.partial.content } : {}), finishedAt: Date.now(), ...(signal.aborted ? { status: 'cancelled' } : { status: 'error', error: text }) })
+      patchMessage(reply.id, { finishedAt: Date.now(), ...(signal.aborted ? { status: 'cancelled' } : { status: 'error', error: text }) })
       ok = await stored()
     }
     if (!ok) setError('保存失败')
@@ -1181,7 +1182,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (!find('assistants', source.assistantId)) return fail('助手不存在')
       const history = pathTo(indexTopic(source.id), m.id)
       // A reply still being generated or stored is not copied, so the copy never shows a state the original later loses.
-      if (history.some((x) => x.status === 'pending' || x.id === finalizing)) return fail('正在生成回复，请稍候或先停止')
+      if (history.some((x) => x.id === generation?.messageId)) return fail('正在生成回复，请稍候或先停止')
       const tid = id()
       let parentId: string | null = null
       // contextFor replays complete turns. Leave the last question in the composer until sent.

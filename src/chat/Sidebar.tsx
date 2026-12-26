@@ -36,11 +36,10 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
   const [deleting, setDeleting] = useState<Topic | null>(null)
   const [topicMenu, setTopicMenu] = useState<Menu<Topic>>(null)
 
-  const busyTopics = useMemo(
-    () => new Set(state.messages.filter(m => !m.deleted && m.status === 'pending').map(m => m.topicId)),
-    [state.messages],
+  const busyTopic = useMemo(
+    () => state.generation && state.messages.find(m => m.id === state.generation?.messageId)?.topicId,
+    [state.messages, state.generation],
   )
-  const locked = (id: string) => state.busy && busyTopics.has(id)
 
   const needle = query.trim().toLowerCase()
   const groups = useMemo(() => {
@@ -54,8 +53,8 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
   const topicItems: ActionMenuItem[] = topicMenu ? [
     { id: 'rename', label: '重命名', icon: <Pencil size={14} />, onSelect: () => setRenaming(topicMenu.item.id) },
     {
-      id: 'delete', label: locked(topicMenu.item.id) ? '正在生成回复，请先停止' : '删除话题', icon: <Trash2 size={14} />, danger: true,
-      disabled: locked(topicMenu.item.id), onSelect: () => setDeleting(topicMenu.item),
+      id: 'delete', label: topicMenu.item.id === busyTopic ? '正在生成回复，请先停止' : '删除话题', icon: <Trash2 size={14} />, danger: true,
+      disabled: topicMenu.item.id === busyTopic, onSelect: () => setDeleting(topicMenu.item),
     },
   ] : []
 
@@ -120,7 +119,7 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
                         }}
                         {...longPress.bind(t.id, t)}>
                         <span className="ch-topic-title">{titleOf(t)}</span>
-                        {busyTopics.has(t.id) && <span className="ch-topic-busy" title="正在生成回复" />}
+                        {t.id === busyTopic && <span className="ch-topic-busy" title="正在生成回复" />}
                       </button>
                       <Icon label={`话题操作 ${titleOf(t)}`} active={topicMenu?.item.id === t.id}
                         onClick={e => { const anchorEl = e.currentTarget; setTopicMenu(now => (now?.anchorEl === anchorEl ? null : { item: t, anchorEl })) }}>
@@ -150,7 +149,7 @@ export function Sidebar({ state, engine, assistants, assistant, topics, settings
         items={topicItems} onClose={() => setTopicMenu(null)} />
       {deleting && (
         <ConfirmDialog title="删除这个话题？" body={`「${titleOf(deleting)}」及其中的全部消息将被删除。`} action="删除"
-          disabled={locked(deleting.id)} onConfirm={() => engine.deleteTopic(deleting.id)} onClose={() => setDeleting(null)} />
+          disabled={deleting.id === busyTopic} onConfirm={() => engine.deleteTopic(deleting.id)} onClose={() => setDeleting(null)} />
       )}
     </aside>
   )

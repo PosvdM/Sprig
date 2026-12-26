@@ -298,6 +298,30 @@ describe('a connection that fails before any text', () => {
     }
   })
 
+  it('counts blank text as no text, which is neither shown nor kept', async () => {
+    for (const mode of ['chat', 'gemini'] as const) {
+      const ctx = await setup()
+      setMode(ctx, mode)
+      const blank = () => stream([ev({ reasoning_content: '想' }), mode === 'chat' ? ev({ content: ' \n' }) : callEv('write_document', '{"text":"\\n', 'w')])
+      const texts = new Set<string>()
+      ctx.engine.subscribe(() => texts.add(last(ctx).text))
+      if (mode === 'gemini') ctx.replies.push(() => read())
+      ctx.replies.push(blank)
+      const sending = ctx.engine.send('Q')
+      await until(() => snap(ctx).generation?.stage === 'reconnecting')
+      ctx.engine.cancel()
+      await sending
+      expect(last(ctx)).toMatchObject({ status: 'cancelled', text: '' })
+
+      if (mode === 'gemini') ctx.replies.push(() => read('r2'))
+      ctx.replies.push(blank, () => (mode === 'chat' ? text('\n好') : write('\n好', 'w2')))
+      if (mode === 'gemini') ctx.replies.push(() => text('OK'))
+      await hurry(() => ctx.engine.send('Q'))
+      expect(last(ctx)).toMatchObject({ status: 'done', text: '\n好' })
+      expect([...texts].filter((t) => t && !t.trim())).toEqual([])
+    }
+  })
+
   it('can be stopped while waiting to try again', async () => {
     const ctx = await setup()
     ctx.replies.push(refused, () => text('不应再发'))
@@ -381,6 +405,9 @@ describe('a Gemini reply is complete once its text is stored', () => {
     expect(snap(ctx).busy).toBe(true)
     expect(storedReply(ctx)).toEqual(last(ctx))
     expect(traceComplete(storedReply(ctx).trace)).toBe(true)
+    // The reply can still become an error, so it is not copied yet.
+    expect(ctx.engine.forkTopic(last(ctx).id)).toBeUndefined()
+    expect(snap(ctx).error).toMatch(/正在生成回复/)
     // The app may be closed now: nothing is lost.
     expect(last(await reopen(ctx))).toMatchObject({ status: 'done', text: '正文' })
     const { finishedAt } = last(ctx)
@@ -433,14 +460,17 @@ describe('a Gemini reply is complete once its text is stored', () => {
     expect(storedReply(ctx)).toEqual(last(ctx))
   })
 
-  it('is an error when the model goes on writing, with the text kept for the next turn', async () => {
-    const ctx = await setupGemini()
-    await turn(ctx, () => write('后半', 'w9'))
-    expect(last(ctx)).toMatchObject({ status: 'error', text: '正文' })
-    expect(last(ctx).error).toMatch(/超出轮次/)
-    ctx.replies.push(() => read('r2'), () => write('续', 'w2'), () => text('OK'))
-    await ctx.engine.send('续写')
-    expect(sent(ctx.calls[3])).toEqual([...sent(ctx.calls[2]), { role: 'assistant', content: 'OK' }, { role: 'user', content: '请处理本轮文档。' }])
+  it('is an error when the model goes on writing, with the write step kept as sent for the next turn', async () => {
+    for (const [args, beside] of [['{"text":"正文"}', ''], ['{"text": "正文"}', ''], ['{"text":"\\u6b63\\u6587"}', ''], ['{"text":"正文"}', '我来写']]) {
+      const ctx = await setupGemini()
+      ctx.replies.push(() => read(), () => stream([ev({ content: beside }), callEv('write_document', args, 'w'), ev({}, 'tool_calls'), DONE]), () => write('后半', 'w9'))
+      await ctx.engine.send('写')
+      expect(last(ctx)).toMatchObject({ status: 'error', text: '正文' })
+      expect(last(ctx).error).toMatch(/超出轮次/)
+      ctx.replies.push(() => read('r2'), () => write('续', 'w2'), () => text('OK'))
+      await ctx.engine.send('续写')
+      expect(sent(ctx.calls[3])).toEqual([...sent(ctx.calls[2]), { role: 'assistant', content: 'OK' }, { role: 'user', content: '请处理本轮文档。' }])
+    }
   })
 })
 

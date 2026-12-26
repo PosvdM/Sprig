@@ -51,10 +51,10 @@ export function MessageItem({ message: m, siblings, selected, meta, model, provi
             {meta.compare ? <span className="ch-meta-no">#{meta.index + 1}</span> : <Sprig size={20} />}
             <span className="ch-meta-model" title={model}>{model}</span>
           </span>
-          {meta.compare && m.status === 'done' && <ContextButton selected={selected} busy={busy} onSelect={() => on.choose(m.id)} />}
+          {meta.compare && !pending && (selected || hasText) && <ContextButton selected={selected} busy={busy} onSelect={() => on.choose(m.id)} />}
           <span className="ch-meta-sub">
             {provider && <span className="ch-meta-provider" title={provider}>{provider}</span>}
-            <MessageTime message={m} />
+            <MessageTime message={m} generating={Boolean(generation)} />
           </span>
         </div>
       ) : <MessageTime message={m} />}
@@ -63,7 +63,7 @@ export function MessageItem({ message: m, siblings, selected, meta, model, provi
         <EditBox isReply={reply} initial={m.text} disabled={busy} onCancel={() => on.edit(null)} onSave={text => on.save(m, text)} />
       ) : reply ? (
         <div className="ch-md">
-          {m.text ? <><Markdown text={m.text} />{pending && <span className="ch-caret" aria-hidden="true" />}</>
+          {hasText ? <><Markdown text={m.text} />{pending && <span className="ch-caret" aria-hidden="true" />}</>
             : pending ? <PendingState startedAt={generation?.startedAt} stage={generation?.stage} onCancel={on.cancel} />
               : m.status !== 'error' && <p className="ch-muted">（没有内容）</p>}
         </div>

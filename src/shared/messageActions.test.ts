@@ -139,6 +139,12 @@ describe('formatCacheUsage', () => {
     }
   })
 
+  it('says that the rate is still to come while a request of a done reply runs', () => {
+    const reply = { role: 'assistant' as const, status: 'done' as const }
+    expect(formatCacheUsage(reply, true)?.title).toBe(formatCacheUsage({ ...reply, status: 'pending' })?.title)
+    expect(formatCacheUsage(reply, false)?.title).not.toBe(formatCacheUsage(reply, true)?.title)
+  })
+
   it('ignores cacheUsage on non-done assistant messages and shows placeholder', () => {
     for (const status of ['pending', 'error', 'cancelled'] as const) {
       const out = formatCacheUsage({

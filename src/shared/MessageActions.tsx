@@ -33,9 +33,10 @@ function formatCachePercent(cachedTokens: number, promptTokens: number): string 
 
 /**
  * The cache hit rate shown beside an assistant reply's time, or null for a user message. Only a
- * done reply with a valid `cacheUsage` gets a number; any other reply shows a dash.
+ * done reply with a valid `cacheUsage` gets a number; any other reply shows a dash. `generating`:
+ * a request of the reply is still running, which can go on after its text is done.
  */
-export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }): FormattedCacheRate | null {
+export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }, generating = message.status === 'pending'): FormattedCacheRate | null {
   if (message.role !== 'assistant') return null
   const usage = messageCacheUsage(message)
   if (usage) {
@@ -47,7 +48,7 @@ export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { c
     }
   }
   const title =
-    message.status === 'pending'
+    generating
       ? '生成完成后显示缓存命中率'
       : message.status === 'error' || message.status === 'cancelled'
         ? '回复未完成，无缓存命中统计'
@@ -102,9 +103,9 @@ export function formatMessageTime(message: Pick<Message, 'role' | 'status' | 'se
   }
 }
 
-export function MessageTime({ message }: { message: Message }) {
+export function MessageTime({ message, generating }: { message: Message; generating?: boolean }) {
   const formatted = formatMessageTime(message)
-  const cache = formatCacheUsage(message)
+  const cache = formatCacheUsage(message, generating)
   if (!formatted && !cache) return null
   if (!cache) {
     return (

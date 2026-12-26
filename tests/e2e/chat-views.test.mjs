@@ -535,9 +535,21 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       assert.equal(await third.locator('.ch-msg-err').count(), 0)
       assert.equal(mockA.chatRequests().length, 7, '收尾请求断开后不应重发')
 
-      // 下一轮请求从上一轮的收尾请求接下去
-      mockA.enqueueGeminiSuccess({ writeText: '续写的正文', readId: 'dr_2', writeId: 'dw_2' })
-      await sendAndWait(page, '接着写')
+      // 下一轮请求从上一轮的收尾请求接下去。收尾请求没结束时，正文已完成，话题仍标为生成中
+      mockA.enqueueToolCall({ id: 'dr_2', name: 'read_document', argumentsText: '{}' })
+      mockA.enqueueToolCall({ id: 'dw_2', name: 'write_document', argumentsText: JSON.stringify({ text: '续写的正文' }) })
+      const closing = mockA.enqueueHungStream('')
+      await page.locator('form.ch-compose textarea').fill('接着写')
+      await page.locator('button.ch-send[aria-label="发送"]').click()
+      const fourth = page.locator('article.ch-msg.is-assistant:not(.is-pending)', { hasText: '续写的正文' })
+      await fourth.locator('.sp-message-time').waitFor({ state: 'attached' })
+      assert.equal(await page.locator('button.ch-send.is-stop').count(), 1)
+      assert.equal(await page.locator('.ch-topic-busy').count(), 1)
+      await page.locator('button.ch-send.is-stop').click()
+      await closing.abortedPromise
+      await waitIdle(page)
+      assert.equal(await page.locator('.ch-topic-busy').count(), 0)
+      assert.equal(await fourth.locator('.ch-stopped, .ch-msg-err').count(), 0)
       chats = mockA.chatRequests()
       assert.deepEqual(chats[7].body.messages, [
         ...chats[6].body.messages,

@@ -790,6 +790,13 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
       assert.equal(await notice.count(), 0, '之后的操作成功时，已关闭的旧错误不得重新出现')
 
+      // 停止的回答有正文，同样标出当前上下文，也可以重新设为上下文
+      const stopped = wrap.locator('.sp-version').nth(1)
+      await stopped.locator('button[aria-label="当前上下文"]').waitFor()
+      await wrap.locator('button[aria-label="上一上下文版本"]').click()
+      await stopped.locator('button[aria-label="设为上下文"]').click()
+      assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
+
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       await context.close()
