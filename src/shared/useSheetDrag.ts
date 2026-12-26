@@ -1,9 +1,9 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { addSample, DECIDE, DECIDE_LATE, FLING, followRemoved, glide, grabAt, isZoomed, speedOf, TEXT_FIELD, type Sample } from './gesture'
 
-/** 手指下的列表还能往上滚。 */
+/** 手指下的列表还能往上滚。窗口很矮时，确认框（`root` 本身）也会滚动。 */
 function scrolled(target: Element, root: Element) {
-  for (let el: Element | null = target; el && el !== root; el = el.parentElement) if (el.scrollTop > 0) return true
+  for (let el: Element | null = target; el; el = el === root ? null : el.parentElement) if (el.scrollTop > 0) return true
   return false
 }
 

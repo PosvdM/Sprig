@@ -589,6 +589,16 @@
   color: var(--c-ink-2);
 }
 
+/* 窗口很矮时滚动菜单，标题留在上面。 */
+.is-sheet .sp-menu-head {
+  flex: none;
+}
+
+.is-sheet .sp-menu-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .is-sheet .sp-menu-item {
   min-height: 48px;
   gap: 14px;
