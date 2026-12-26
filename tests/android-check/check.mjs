@@ -21,7 +21,7 @@ const [device] = await android.devices()
 device.setDefaultTimeout(60_000)
 const sh = async (cmd) => (await device.shell(cmd)).toString().trim()
 const foreground = async () => (await sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity:"')).includes(PKG)
-const launch = async () => { await sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/.MainActivity`); await sleep(1500) }
+const launch = async () => { await sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/.MainActivity`); for (let i = 0; i < 10 && !(await foreground()); i++) await sleep(1000); await sleep(1500) }
 
 let page
 let scale = 1
@@ -58,6 +58,15 @@ const attach = async () => {
       await sleep(2000)
     } finally { clearTimeout(timer) }
   }
+}
+/** 换导航方式。系统会重建窗口，网页要重新连接。 */
+const navigation = async (mode) => {
+  if (await sh('settings get secure navigation_mode') === (mode === 'gestural' ? '2' : '0')) return
+  await sh(`cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.${mode}`)
+  await sleep(6000)
+  if (!(await foreground())) await launch()
+  await attach()
+  await calm()
 }
 /** 等画面不再卡顿：连续 10 帧都在 100ms 以内。 */
 const calm = () => page.evaluate(() => new Promise((done) => {
@@ -330,7 +339,8 @@ await step('设置里的输入框在键盘上方', async () => {
   const keyboard = await keyboardTop()
   const box = await onScreen(last)
   const note = { 框: box, 键盘上沿: keyboard, 网页: await place() }
-  if (keyboard === null || box.下 > keyboard + 2) throw new Error(`被键盘盖住：${JSON.stringify(note)}`)
+  note.露出来 = await last.evaluate((el) => { const r = el.getBoundingClientRect(); return document.elementFromPoint(r.left + 20, r.bottom - 4) === el && document.elementFromPoint(r.left + 20, r.top + 4) === el })
+  if (keyboard === null || box.下 > keyboard + 2 || !note.露出来) throw new Error(`被键盘或保存栏盖住：${JSON.stringify(note)}`)
   await back()
   return note
 })
@@ -354,8 +364,7 @@ await step('横屏：顶栏和选项行不和系统栏重叠', async () => {
   return note
 })
 await step('三键导航：选项行和确认框的按钮不被导航栏盖住', async () => {
-  await sh('cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton')
-  await sleep(4000)
+  await navigation('threebutton')
   await shot('三键导航')
   const nav = await bar('navigationBars')
   const note = { 导航栏: nav, 网页: await place(), 选项行: await onScreen(page.locator('.ch-under')) }
@@ -393,17 +402,17 @@ await step('正文惯性滚动中右滑', async () => {
   return `侧栏${(await state()).drawer ? '拉出' : '没有拉出'}`
 })
 
-// 手势导航
-await sh('cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural')
-await sleep(4000)
+// 手势导航。36.1 起的镜像上会让模拟器的图形服务崩溃，不测
+const gestural = Number(await sh('getprop ro.build.version.sdk_full').catch(() => '0')) < 36.1
+if (gestural) await navigation('gestural')
 console.log('导航方式', await sh('settings get secure navigation_mode'))
-await step('手势导航：侧栏打开时从左缘返回', async () => {
+if (gestural) await step('手势导航：侧栏打开时从左缘返回', async () => {
   await tap('button[aria-label="打开话题列表"]')
   await sh('input swipe 2 1200 500 1200 200')
   await sleep(900)
   eq([(await state()).drawer, await foreground()], [false, true], '侧栏和是否在应用里')
 })
-for (const x of [2, 20, 40, 60, 80, 120]) await step(`手势导航：没有层打开，从左边 ${x}dp 起手右滑`, async () => {
+if (gestural) for (const x of [2, 20, 40, 60, 80, 120]) await step(`手势导航：没有层打开，从左边 ${x}dp 起手右滑`, async () => {
   await sh(`input swipe ${Math.round(x * scale)} 1200 ${Math.round(x * scale) + 600} 1200 250`)
   await sleep(1200)
   const inside = await foreground()
