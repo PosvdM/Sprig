@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
+import { keyboardHeight } from './keyboard'
 import { useBack } from './useBack'
 import { useMedia } from './useMedia'
 import { useSheetDrag } from './useSheetDrag'
@@ -68,7 +69,7 @@ export function useFloatingPosition({
       if (!pop || !rect) return
 
       const vw = window.innerWidth
-      const vh = window.innerHeight
+      const vh = window.innerHeight - keyboardHeight()
       const pw = Math.min(pop.offsetWidth || 280, vw - margin * 2)
       const ph = pop.offsetHeight || 220
 
@@ -108,10 +109,12 @@ export function useFloatingPosition({
     const raf = window.requestAnimationFrame(update)
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
+    window.addEventListener('sprig:keyboard', update)
     return () => {
       window.cancelAnimationFrame(raf)
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
+      window.removeEventListener('sprig:keyboard', update)
     }
   }, [open, anchorEl, anchorPoint?.x, anchorPoint?.y, popoverRef, align, preferredPlacement, offset, margin, asSheet])
 

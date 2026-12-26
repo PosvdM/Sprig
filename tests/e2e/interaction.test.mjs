@@ -1110,4 +1110,124 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       assert.equal(await topics.count(), total + 1)
     })
   })
+  /** iOS 上由原生部分报告键盘盖住的高度，网页的大小和可视区域都不变。 */
+  const report = async (page, height) => {
+    await page.evaluate((detail) => { window.dispatchEvent(new CustomEvent('sprig:keyboard', { detail })) }, height)
+    await page.waitForTimeout(150)
+  }
+  /** 去掉演示模式的横条和外框，界面和应用里一样占满屏幕，高度可以改。 */
+  const withoutDemoFrame = (page) => page.evaluate(() => {
+    document.querySelector('.sp-demo-badge').style.display = 'none'
+    document.querySelector('.sp-demo-frame').className = ''
+  })
+  const span = async (target) => { const box = await target.boundingBox(); return [Math.round(box.y), Math.round(box.y + box.height)] }
+  /** 输入框的上下边缘都露在外面，没有被盖住，也没有滚出去。 */
+  const shows = (target) => target.evaluate((el) => {
+    const { left, top, bottom } = el.getBoundingClientRect()
+    return [top + 3, bottom - 3].every((y) => document.elementFromPoint(left + 20, y) === el)
+  })
+
+  it('23. iPhone：按原生报告的高度让到键盘上方，聊天、重命名、底部面板和设置里正在输入的框都看得见', () => withPage(phone, async (page) => {
+    await withoutDemoFrame(page)
+    const chat = page.locator('.chat')
+    const options = page.locator('.ch-under')
+    const gap = () => page.locator('.ch-scroll').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+    await page.locator('form.ch-compose textarea').tap()
+    await report(page, 375)
+    assert.deepEqual(await span(chat), [0, 844 - 375])
+    const [, bottom] = await span(page.locator('.ch-compose-box'))
+    assert.ok(bottom <= 844 - 375 && bottom > 844 - 375 - 16, `输入框应贴着键盘，实际底边 ${bottom}`)
+    assert.equal((await span(page.locator('.ch-bar')))[0], 0)
+    assert.equal(await options.isVisible(), false)
+    assert.ok(await gap() < 4)
+    // 换成矮一些的键盘
+    await report(page, 300)
+    assert.deepEqual(await span(chat), [0, 844 - 300])
+    assert.ok(await gap() < 4)
+    await report(page, 0)
+    assert.deepEqual(await span(chat), [0, 844])
+    assert.equal(await options.isVisible(), true)
+
+    // 重命名列表靠下的话题
+    await page.setViewportSize({ width: 390, height: 600 })
+    await page.locator('button[aria-label="打开话题列表"]').tap()
+    const row = page.locator('.ch-topic').last()
+    await row.locator('.ch-topic-main').dispatchEvent('contextmenu', { bubbles: true, button: 2 })
+    await page.getByRole('menuitem', { name: '重命名' }).tap()
+    const rename = page.locator('.ch-rename')
+    await rename.waitFor()
+    const [, low] = await span(rename)
+    assert.ok(low > 600 - 250, `键盘应盖住这个话题，实际底边 ${low}`)
+    await report(page, 250)
+    assert.equal(await shows(rename), true)
+    await report(page, 0)
+    await rename.press('Escape')
+    await page.setViewportSize(phone.viewport)
+    await page.keyboard.press('Escape')
+    await page.locator('aside.ch-side.is-open').waitFor({ state: 'detached' })
+
+    await page.locator('.ch-model').tap()
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    await models.waitFor()
+    await models.getByRole('textbox').tap()
+    await report(page, 375)
+    assert.equal((await span(models))[1], 844 - 375)
+    assert.equal(await shows(models.getByRole('textbox')), true)
+    await report(page, 0)
+    assert.equal((await span(models))[1], 844)
+    await page.keyboard.press('Escape')
+    await models.waitFor({ state: 'hidden' })
+
+    const dialog = await openSettings(page)
+    await dialog.getByRole('tab', { name: '模型服务' }).tap()
+    const field = dialog.locator('.sp-body input').last()
+    await field.evaluate((el) => el.focus({ preventScroll: true }))
+    await report(page, 375)
+    assert.deepEqual(await span(dialog), [0, 844 - 375])
+    assert.equal(await shows(field), true)
+    // 转屏时先收起，再按新方向的高度报告，剩下的地方只有一小条
+    await report(page, 0)
+    await page.setViewportSize({ width: 844, height: 390 })
+    await report(page, 232)
+    assert.deepEqual(await span(dialog), [0, 390 - 232])
+    assert.equal(await shows(field), true)
+    await report(page, 0)
+    await page.setViewportSize(phone.viewport)
+    await page.waitForTimeout(150)
+    assert.deepEqual(await span(dialog), [0, 844])
+  }))
+
+  it('24. iPad：按原生报告的高度让到键盘上方，浮层和设置窗口跟着移动', () => withPage({ ...phone, viewport: { width: 820, height: 1180 } }, async (page) => {
+    await withoutDemoFrame(page)
+    // 空话题里没有内容滚动，浮层要自己跟着键盘移动
+    await page.getByRole('button', { name: '新话题' }).tap()
+    await page.locator('.ch-model').tap()
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    await models.waitFor()
+    await page.waitForTimeout(300)
+    const before = await span(models)
+    const search = models.getByRole('textbox')
+    await search.tap()
+    // 后一种剩下的地方放不下整个列表
+    for (const height of [337, 940]) {
+      await report(page, height)
+      const [top, bottom] = await span(models)
+      assert.ok(top >= 0 && bottom <= 1180 - height, `浮层应在键盘上方，实际 ${top} 到 ${bottom}`)
+      assert.equal(await shows(search), true)
+      assert.ok((await span(page.locator('.ch-compose-box')))[1] <= 1180 - height)
+    }
+    await report(page, 0)
+    assert.deepEqual(await span(models), before)
+    await page.keyboard.press('Escape')
+    await models.waitFor({ state: 'hidden' })
+
+    const dialog = await openSettings(page)
+    await dialog.getByRole('tab', { name: '模型服务' }).tap()
+    const field = dialog.locator('.sp-body input').last()
+    await field.evaluate((el) => el.focus({ preventScroll: true }))
+    await page.setViewportSize({ width: 1180, height: 820 })
+    await report(page, 400)
+    assert.deepEqual(await span(dialog), [24, 820 - 400 - 24])
+    assert.equal(await shows(field), true)
+  }))
 })
