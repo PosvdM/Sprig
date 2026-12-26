@@ -282,7 +282,7 @@ export default function ChatView({ state, engine, settings, sync, syncState }: V
                   <MessageItem key={m.id} message={m} siblings={siblings} selected={selected} meta={meta}
                     model={m.model || model.choice?.model || assistant?.name || '助手'} provider={providerNameFor(providers, m.providerId)}
                     busy={state.busy} editing={editing === m.id} copied={copied === m.id} menuOpen={menu?.message.id === m.id}
-                    startedAt={state.generation?.messageId === m.id ? state.generation.startedAt : undefined}
+                    generation={state.generation?.messageId === m.id ? state.generation : undefined}
                     unanswered={m.role === 'user' && selected && i === path.length - 1 && leafId === m.id && !conv.children(m.id).length}
                     on={actions} />
                 )}

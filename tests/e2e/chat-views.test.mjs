@@ -480,4 +480,74 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await context.close()
     }
   })
+
+  it('5. 正文出现前断线自动重发一次，涩涩模式收尾请求断线不影响已保存的正文，回复显示完成时间和用时', async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await page.setViewportSize({ width: 1280, height: 860 })
+      await page.goto(vite.url, { waitUntil: 'networkidle' })
+
+      const dialog = await openSettings(page)
+      await addProvider(dialog, { name: '服务商甲', baseUrl: mockA.baseUrl, apiKey: KEY_A, models: ['alpha-1'] })
+      await addAssistant(dialog, { name: '断线测试助手', providerName: '服务商甲', model: 'alpha-1' })
+      await closeSettings(page)
+
+      // 还没有正文时断开：显示正在重试，不显示时间，重发的请求与原来相同
+      mockA.enqueueDropped()
+      mockA.enqueueStreamText(['重发后的完整回答'], 10)
+      await page.locator('form.ch-compose textarea').fill('断线测试')
+      await page.locator('button.ch-send[aria-label="发送"]').click()
+      const pending = page.locator('article.ch-msg.is-assistant.is-pending')
+      await pending.locator('.sp-pending', { hasText: '连接中断，正在重试' }).waitFor({ state: 'visible', timeout: 10_000 })
+      assert.equal(await pending.locator('.sp-message-time').count(), 0, '生成中的回复不应显示时间')
+      await waitIdle(page)
+      const first = page.locator('article.ch-msg.is-assistant').nth(0)
+      assert.equal((await first.locator('.ch-md').innerText()).trim(), '重发后的完整回答')
+      assert.equal(await first.locator('.ch-msg-err').count(), 0)
+      let chats = mockA.chatRequests()
+      assert.equal(chats.length, 2)
+      assert.deepEqual(chats[1].body, chats[0].body)
+      assert.match(
+        await first.locator('.sp-message-time').getAttribute('title'),
+        /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2} 发送，(\d{4}\/\d{2}\/\d{2} )?\d{2}:\d{2}:\d{2} 完成，用时 \d+ 秒$/,
+      )
+      assert.match(await page.locator('article.ch-msg.is-user .sp-message-time').getAttribute('title'), / 发送$/)
+
+      // 重发后仍然断开：报错，不再重发
+      mockA.enqueueDropped()
+      mockA.enqueueDropped()
+      await sendAndWait(page, '再次断线')
+      const second = page.locator('article.ch-msg.is-assistant').nth(1)
+      assert.equal((await second.locator('.ch-msg-err').innerText()).trim(), '连接中断，请重试')
+      assert.equal(mockA.chatRequests().length, 4)
+
+      // 涩涩模式：正文保存后，最后等 OK 的请求断开，回复仍然完成
+      await page.locator('.ch-mode').getByRole('radio', { name: '涩涩', exact: true }).click()
+      mockA.enqueueToolCall({ id: 'dr_1', name: 'read_document', argumentsText: '{}' })
+      mockA.enqueueToolCall({ id: 'dw_1', name: 'write_document', argumentsText: JSON.stringify({ text: '已经保存的正文' }) })
+      mockA.enqueueDropped()
+      await sendAndWait(page, '写一段')
+      const third = page.locator('article.ch-msg.is-assistant').nth(2)
+      assert.equal((await third.locator('.ch-md').innerText()).trim(), '已经保存的正文')
+      assert.equal(await third.locator('.ch-msg-err').count(), 0)
+      assert.equal(mockA.chatRequests().length, 7, '收尾请求断开后不应重发')
+
+      // 下一轮请求从上一轮的收尾请求接下去
+      mockA.enqueueGeminiSuccess({ writeText: '续写的正文', readId: 'dr_2', writeId: 'dw_2' })
+      await sendAndWait(page, '接着写')
+      chats = mockA.chatRequests()
+      assert.deepEqual(chats[7].body.messages, [
+        ...chats[6].body.messages,
+        { role: 'assistant', content: 'OK' },
+        { role: 'user', content: '请处理本轮文档。' },
+      ])
+
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
 })

@@ -245,6 +245,20 @@ export async function startMockOpenAI(options = {}) {
     return { abortedPromise }
   }
 
+  /** 返回响应头后断开连接，不发送任何内容。先返回响应头，浏览器才不会在复用的连接上自行重发。 */
+  const enqueueDropped = () => {
+    queue.push(async ({ res, cors }) => {
+      res.writeHead(200, {
+        ...cors,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      })
+      res.flushHeaders()
+      await sleep(50)
+      res.destroy()
+    })
+  }
+
   const enqueueToolCall = ({ id, name, argumentsText, delayMs = 15, usage = null, requireIncludeUsage = false }) => {
     queue.push(async ({ res, body, cors }) => {
       res.writeHead(200, {
@@ -438,6 +452,7 @@ export async function startMockOpenAI(options = {}) {
     enqueueStreamText,
     enqueueJsonText,
     enqueueHungStream,
+    enqueueDropped,
     enqueueToolCall,
     enqueueGeminiSuccess,
     enqueueGeminiControlledStream,

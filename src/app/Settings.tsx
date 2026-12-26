@@ -592,7 +592,7 @@ const presetFields: { key: PresetText; label: string; hint: string; rows: number
   { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3, advanced: true },
   { key: 'writeDescription', label: '写入工具说明', hint: '告诉模型写入正文的工具做什么、何时调用。', rows: 3, advanced: true },
   { key: 'textDescription', label: '正文参数说明', hint: '写入工具中正文参数的说明。', rows: 3, advanced: true },
-  { key: 'expected', label: '期望输出', hint: '描述模型应当返回的结果。', rows: 3, advanced: true },
+  { key: 'expected', label: '期望输出', hint: '正文保存后，模型最后应回复的内容。没有按此回复不影响正文。', rows: 3, advanced: true },
 ]
 
 function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {

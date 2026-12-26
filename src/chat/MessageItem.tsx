@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Copy, MoreHorizontal, Pencil, RotateCcw, Shuffle } from 'lucide-react'
-import type { Message } from '../contracts'
+import type { Message, Snapshot } from '../contracts'
 import { ContextButton, MessageTime, replyError, RetryQuestionButton, UnansweredQuestionHint, type MessageGroupMeta } from '../shared/MessageActions'
 import { PendingState } from '../shared/PendingState'
 import { Markdown } from './Markdown'
@@ -19,7 +19,7 @@ export type MessageActions = {
   cancel: () => void
 }
 
-export function MessageItem({ message: m, siblings, selected, meta, model, provider, busy, editing, copied, menuOpen, startedAt, unanswered, on }: {
+export function MessageItem({ message: m, siblings, selected, meta, model, provider, busy, editing, copied, menuOpen, generation, unanswered, on }: {
   message: Message
   siblings: Message[]
   selected: boolean
@@ -31,7 +31,8 @@ export function MessageItem({ message: m, siblings, selected, meta, model, provi
   editing: boolean
   copied: boolean
   menuOpen: boolean
-  startedAt?: number
+  /** 正在生成的是这条回复时，引擎记录的开始时间和当前阶段。 */
+  generation?: Snapshot['generation']
   /** 当前路径末尾还没有回答的提问。 */
   unanswered: boolean
   on: MessageActions
@@ -63,7 +64,7 @@ export function MessageItem({ message: m, siblings, selected, meta, model, provi
       ) : reply ? (
         <div className="ch-md">
           {m.text ? <><Markdown text={m.text} />{pending && <span className="ch-caret" aria-hidden="true" />}</>
-            : pending ? <PendingState startedAt={startedAt} onCancel={on.cancel} />
+            : pending ? <PendingState startedAt={generation?.startedAt} stage={generation?.stage} onCancel={on.cancel} />
               : m.status !== 'error' && <p className="ch-muted">（没有内容）</p>}
         </div>
       ) : <div className="ch-user-text">{m.text}</div>}

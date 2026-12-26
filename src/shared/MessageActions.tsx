@@ -59,19 +59,46 @@ export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { c
   }
 }
 
-export function formatMessageTime(message: Pick<Message, 'sentAt' | 'updated'>): {
+const pad = (n: number) => String(n).padStart(2, '0')
+const dayText = (d: Date) => `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
+const clockText = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+
+function durationText(seconds: number): string {
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分${seconds % 60 ? ` ${seconds % 60} 秒` : ''}`
+  return `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ''}`
+}
+
+const replyEnds = { done: '完成', error: '中断', cancelled: '停止' }
+
+/**
+ * The time shown with a message: when a question was sent, or when a reply ended. A reply being
+ * generated has none, and a row without the field shows `updated`. The title of a reply also says
+ * when it was started and how long it took.
+ */
+export function formatMessageTime(message: Pick<Message, 'role' | 'status' | 'sentAt' | 'finishedAt' | 'updated'>): {
   text: string
   iso: string
   title: string
 } | null {
-  const stamp = message.sentAt ?? message.updated
-  const date = new Date(stamp)
+  const { role, status, sentAt, finishedAt, updated } = message
+  if (role === 'assistant' && status === 'pending') return null
+  const known = role === 'assistant' ? finishedAt : sentAt
+  const date = new Date(known ?? updated)
   if (!Number.isFinite(date.getTime())) return null
-  const pad = (n: number) => String(n).padStart(2, '0')
+  const event = known === undefined ? '更新' : role === 'user' || status === 'pending' ? '发送' : replyEnds[status]
+  let title = `${dayText(date)} ${clockText(date)} ${event}`
+  if (role === 'assistant' && finishedAt !== undefined && sentAt !== undefined) {
+    // Whole seconds as displayed, so the duration always matches the two times.
+    const seconds = Math.floor(finishedAt / 1000) - Math.floor(sentAt / 1000)
+    const start = new Date(sentAt)
+    if (seconds > 0) title = `${dayText(start)} ${clockText(start)} 发送，${dayText(start) === dayText(date) ? '' : `${dayText(date)} `}${clockText(date)} ${event}，用时 ${durationText(seconds)}`
+  }
   return {
     text: `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`,
     iso: date.toISOString(),
-    title: date.toLocaleString(),
+    title,
   }
 }
 
