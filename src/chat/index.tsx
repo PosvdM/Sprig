@@ -28,7 +28,8 @@ import './chat.css'
  *
  * 在聊天界面里打字时，高度比没有键盘时少很多就算键盘已弹出，标记为 `data-keyboard`。
  *
- * 底部面板不在 `ref` 里，用 `--keyboard`（键盘盖住的高度）避开键盘。
+ * 底部面板和设置窗口不在 `ref` 里，用 `--view-top`（可视区域上方被推出屏幕的高度）和 `--keyboard`（键盘盖住的高度）
+ * 留在可视区域内。
  */
 function useKeyboardFit(ref: { current: HTMLElement | null }) {
   useEffect(() => {
@@ -44,6 +45,7 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
       const shrunk = still && full - vv.height > 80
       el.style.height = shrunk ? vv.height + 'px' : ''
       el.style.transform = shrunk ? `translateY(${vv.offsetTop}px)` : ''
+      page.style.setProperty('--view-top', shrunk ? `${vv.offsetTop}px` : '0px')
       page.style.setProperty('--keyboard', shrunk ? `${Math.max(0, full - vv.height - vv.offsetTop)}px` : '0px')
       const active = document.activeElement
       const typing = el.contains(active) && Boolean(active?.matches('textarea, input'))
@@ -61,6 +63,7 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
       vv.removeEventListener('scroll', fit)
       el.style.height = ''
       el.style.transform = ''
+      page.style.removeProperty('--view-top')
       page.style.removeProperty('--keyboard')
       el.removeAttribute('data-keyboard')
     }

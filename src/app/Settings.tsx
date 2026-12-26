@@ -79,6 +79,20 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
   useEffect(() => {
     if (narrow && !dialog.current?.contains(document.activeElement)) dialog.current?.focus()
   }, [narrow, shown])
+  // 键盘弹出后窗口变矮，把正在输入的框滚到看得见的地方。
+  const body = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const el = body.current
+    if (!el) return
+    let height = el.clientHeight
+    const observer = new ResizeObserver(() => {
+      const field = document.activeElement
+      if (el.clientHeight < height && el.contains(field) && field?.matches('input, textarea, select')) field.scrollIntoView({ block: 'nearest' })
+      height = el.clientHeight
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [shown])
   return (
     <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div ref={dialog} className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置" tabIndex={-1}>
@@ -100,7 +114,7 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
           <button className="sp-icon" onClick={onClose} aria-label="关闭设置"><X size={18} /></button>
         </header>
         {current && (
-          <main className="sp-body">
+          <main ref={body} className="sp-body">
             {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
             {shown === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
             {shown === 'assistants' && <Assistants state={state} engine={engine} initialId={editAssistantId ?? state.assistantId} />}

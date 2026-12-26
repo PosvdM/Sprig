@@ -832,24 +832,56 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await models.waitFor({ state: 'hidden' })
   }))
 
-  it('20. 手机：键盘只缩小可视区域时，底部面板移到键盘上方', () => withPage(phone, async (page) => {
+  it('20. 手机：弹出键盘时，底部面板和设置窗口留在键盘上方', () => withPage(phone, async (page) => {
+    // 用假的可视区域代替 iOS 的键盘，`top` 是被推出屏幕的高度，`height` 是键盘的高度
+    const keyboard = (top = 0, height = 336) => page.evaluate(([top, height]) => {
+      const vv = window.visualViewport
+      Object.defineProperty(vv, 'height', { configurable: true, value: innerHeight - height })
+      Object.defineProperty(vv, 'offsetTop', { configurable: true, value: top })
+      vv.dispatchEvent(new Event('resize'))
+    }, [top, height])
+    const noKeyboard = () => page.evaluate(() => {
+      delete window.visualViewport.height
+      delete window.visualViewport.offsetTop
+      window.visualViewport.dispatchEvent(new Event('resize'))
+    })
+    const span = async (target) => { const box = await target.boundingBox(); return [Math.round(box.y), Math.round(box.y + box.height)] }
     await page.locator('.ch-model').tap()
     const models = page.getByRole('dialog', { name: '选择当前话题模型' })
     await models.waitFor()
     await page.waitForTimeout(300)
-    const bottom = async () => { const box = await models.boundingBox(); return Math.round(box.y + box.height) }
-    assert.equal(await bottom(), 844)
-    // 用假的可视高度代替 iOS 的键盘
-    await page.evaluate(() => {
-      Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: innerHeight - 336 })
-      window.visualViewport.dispatchEvent(new Event('resize'))
-    })
-    assert.equal(await bottom(), 844 - 336)
-    assert.ok((await models.boundingBox()).y >= 0)
-    await page.evaluate(() => {
-      delete window.visualViewport.height
-      window.visualViewport.dispatchEvent(new Event('resize'))
-    })
-    assert.equal(await bottom(), 844)
+    assert.equal((await span(models))[1], 844)
+    await keyboard()
+    assert.equal((await span(models))[1], 844 - 336)
+    // 剩下的地方放不下整个列表
+    await keyboard(200, 624)
+    const [above, below] = await span(models)
+    assert.equal(below, 844 - 624 + 200)
+    assert.ok(above >= 200, `面板顶部应在可视区域内，实际 ${above}`)
+    await noKeyboard()
+    assert.equal((await span(models))[1], 844)
+    await page.keyboard.press('Escape')
+    await models.waitFor({ state: 'hidden' })
+
+    const dialog = await openSettings(page)
+    await dialog.getByRole('tab', { name: '模型服务' }).tap()
+    const last = dialog.locator('.sp-body input').last()
+    const shows = async () => {
+      await page.waitForTimeout(100)
+      return last.evaluate((el) => { const { left, top, bottom } = el.getBoundingClientRect(); return [top + 3, bottom - 3].every((y) => document.elementFromPoint(left + 20, y) === el) })
+    }
+    await last.evaluate((el) => { el.focus(); el.scrollIntoView({ block: 'end' }) })
+    await keyboard(200)
+    assert.deepEqual(await span(dialog), [200, 844 - 336 + 200])
+    assert.equal(await shows(), true)
+    await noKeyboard()
+    assert.deepEqual(await span(dialog), [0, 844])
+
+    // 横屏时由原生让出键盘的位置，网页只剩一小条
+    await page.setViewportSize({ width: 667, height: 351 })
+    await page.setViewportSize({ width: 667, height: 160 })
+    assert.equal(await shows(), true)
+    await page.setViewportSize({ width: 914, height: 160 })
+    assert.equal(await shows(), true)
   }))
 })
