@@ -176,7 +176,8 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   }, [path.length, last?.id, last?.text, streaming?.text, answers, follow, measure])
   // 顶部删除消息或切到短分支时内容变短，但不触发滚动事件，需要重新计算距离。
   useLayoutEffect(() => { if (!stick.current) measure() }, [conv, measure])
-  // 键盘弹出、输入框变高或窗口变化时，停在底部的继续停在底部。正在编辑消息时改为让编辑框完整露出来。
+  // 键盘弹出、输入框变高或窗口变化时，停在底部的继续停在底部。正在编辑消息时改为让编辑框完整露出来，
+  // 放不下时只保证其中的文本框。
   useEffect(() => {
     const el = scroller.current
     if (!el) return
@@ -186,7 +187,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
       height = el.clientHeight
       const box = el.querySelector('.ch-edit:focus-within')
       if (!box) return stick.current ? follow() : measure()
-      if (shrunk && box.clientHeight < height) box.scrollIntoView({ block: 'nearest' })
+      if (shrunk) (box.clientHeight < height ? box : box.querySelector('textarea'))?.scrollIntoView({ block: 'nearest' })
       measure()
     })
     observer.observe(el)

@@ -70,9 +70,11 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
   const shown = current?.id
   // 宽屏上总有一项打开着，把它记下来。折叠屏合上后仍停在这一项，没保存的内容不会丢。
   useEffect(() => { if (!narrow && !tab) onTab(tabs[0].id) }, [narrow, tab, onTab])
-  // 换页后，刚才点的按钮已不在页面上，焦点放回窗口。
+  // 换页后，刚才点的按钮已不在页面上，焦点放回窗口。窗口变窄时正在输入的，焦点留在原处。
   const dialog = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (narrow) dialog.current?.focus() }, [narrow, shown])
+  useEffect(() => {
+    if (narrow && !dialog.current?.contains(document.activeElement)) dialog.current?.focus()
+  }, [narrow, shown])
   return (
     <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div ref={dialog} className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置" tabIndex={-1}>
