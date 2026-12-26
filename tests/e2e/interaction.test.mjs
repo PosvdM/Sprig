@@ -959,9 +959,15 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
         if (frozen === '点中后') window.addEventListener('click', () => { requestAnimationFrame(busy); busy() }, { capture: true, once: true })
       }, frozen)
       const sent = []
+      const tap = () => sent.push(down(x, y), up())
       for (let i = 0; i < 4; i++) {
-        sent.push(down(x, y), up())
+        tap()
         await page.waitForTimeout(50)
+      }
+      // 等得久了，新内容刚画出来时又点了一下
+      if (frozen === '点中后') {
+        await page.waitForTimeout(1050)
+        tap()
       }
       await Promise.all(sent)
       await page.waitForTimeout(300)
