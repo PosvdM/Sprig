@@ -21,7 +21,7 @@ const [device] = await android.devices()
 device.setDefaultTimeout(60_000)
 const sh = async (cmd) => (await device.shell(cmd)).toString().trim()
 const foreground = async () => (await sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity:"')).includes(PKG)
-const launch = async () => { await sh(`am start -W -n ${PKG}/.MainActivity`); await sleep(1500) }
+const launch = async () => { await sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/.MainActivity`); await sleep(1500) }
 
 let page
 let scale = 1
@@ -31,7 +31,17 @@ const attach = async () => {
   page = await view.page()
   page.setDefaultTimeout(10_000)
   await page.waitForSelector('.ch-scroll')
+  await page.evaluate(() => {
+    window.touches = []
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) addEventListener(type, (e) => { const t = e.changedTouches[0]; window.touches.push([type.slice(5), Math.round(t.clientX), Math.round(t.clientY), e.cancelable, Math.round(e.timeStamp)]) }, { capture: true, passive: true })
+  })
 }
+/** 等画面不再卡顿：连续 10 帧都在 100ms 以内。 */
+const calm = () => page.evaluate(() => new Promise((done) => {
+  let last = performance.now(); let good = 0
+  const tick = (now) => { good = now - last < 100 ? good + 1 : 0; last = now; good >= 10 ? done() : requestAnimationFrame(tick) }
+  requestAnimationFrame(tick)
+}))
 /** 页面坐标换算成屏幕坐标：点一下，看页面收到的位置。 */
 const calibrate = async () => {
   scale = await page.evaluate(() => devicePixelRatio)
@@ -65,6 +75,8 @@ const eq = (actual, expected, what) => { if (JSON.stringify(actual) !== JSON.str
 /** 每项之前回到没有任何一层打开的状态。 */
 const reset = async () => {
   if (!(await foreground())) await launch()
+  if (page.isClosed()) await attach()
+  await page.evaluate(() => { window.touches.length = 0 })
   await page.evaluate(() => { document.querySelector('button[aria-label="关闭设置"]')?.click(); document.querySelector('dialog[open]')?.close() })
   for (let i = 0; i < 4; i++) {
     const s = await state()
@@ -80,7 +92,8 @@ const step = async (name, run) => {
     const note = await run()
     line = `通过  ${name}${note ? '：' + (typeof note === 'string' ? note : JSON.stringify(note)) : ''}`
   } catch (e) {
-    line = `失败  ${name}：${String(e.message ?? e).split('\n')[0]}`
+    const touches = await page.evaluate(() => { const t = window.touches; return [t.length, ...t.slice(0, 4), ...t.slice(-2)] }).catch(() => [])
+    line = `失败  ${name}：${String(e.message ?? e).split('\n')[0]}  触摸 ${JSON.stringify(touches)}`
     await shot('失败-' + name.slice(0, 12).replace(/[\\/:*?"<>|\s]/g, '_')).catch(() => undefined)
   }
   results.push(line)
@@ -100,6 +113,16 @@ await shot('启动')
 
 // 启动后还没有点过任何地方，直接右滑
 scale = await page.evaluate(() => devicePixelRatio)
+await step('刚启动还在卡顿时右滑', async () => {
+  await swipe(150, 400, 350, 400)
+  const touches = await page.evaluate(() => window.touches)
+  return { 侧栏: (await state()).drawer, 移动次数: touches.filter((t) => t[0] === 'move').length, 触摸: touches.slice(0, 3) }
+})
+await sh(`am force-stop ${PKG}`)
+await sleep(1000)
+await launch()
+await attach()
+await calm()
 await step('启动后第一次操作就右滑，再按返回', async () => {
   await swipe(150, 400, 350, 400)
   eq((await state()).drawer, true, '侧栏')
