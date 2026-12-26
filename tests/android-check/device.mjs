@@ -157,6 +157,15 @@ export const openFinger = async () => {
       }
       inject(3, 57, -1, 1, 330, 0)
     },
+    /** 在同一处连点几下，每下按 40ms，隔 80ms 再点。 */
+    async tap(x, y, times = 1) {
+      for (let i = 0; i < times; i++) {
+        inject(3, 57, id++, ...at(x, y), 1, 330, 1)
+        await sleep(40)
+        inject(3, 57, -1, 1, 330, 0)
+        await sleep(80)
+      }
+    },
     close: () => { child.stdin.end(); child.kill() },
   }
 }

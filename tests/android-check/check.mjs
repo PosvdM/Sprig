@@ -292,6 +292,48 @@ await step('更多菜单是底部面板，往下划关闭', async () => {
   await swipe(200, box.y + 12, 200, box.y + 150, 150)
   eq([(await state()).layer.length, await foreground()], [0, true], '层数和是否在应用里')
 })
+/** 用虚拟触摸屏在同一处连点三下，返回页面收到的点击。 */
+const tapFast = async (x, y) => {
+  await calm()
+  await sleep(700)
+  await page.evaluate(() => {
+    window.taps = []
+    window.touches.length = 0
+    if (!window.watching) addEventListener('click', (e) => window.taps.push([e.target.closest('button, [role]')?.textContent.trim().slice(0, 8) ?? e.target.className, Math.round(e.timeStamp), Math.round(performance.now())]), true)
+    window.watching = true
+  })
+  await finger.tap(...px(x, y).split(' ').map(Number), 3)
+  for (let i = 0; i < 20 && (await page.evaluate(() => window.touches.filter((t) => t[0] === '>end').length)) < 3; i++) await sleep(250)
+  await calm()
+  await sleep(500)
+  const taps = await page.evaluate(() => window.taps)
+  eq(await page.evaluate(() => window.touches.filter((t) => t[0] === '>end').length), 3, '收到的点按')
+  return taps
+}
+const middle = (a, b) => {
+  const [from, to] = [Math.max(a.y, b.y), Math.min(a.y + a.height, b.y + b.height)]
+  if (to <= from) throw new Error(`两处没有重叠：${JSON.stringify([a, b])}`)
+  return (from + to) / 2
+}
+await step('连点三下「取消」，不点中下面的模型按钮', async () => {
+  const model = await page.locator('.ch-model').boundingBox()
+  await tap(page.locator('button[aria-label="更多操作"]').last())
+  await tap(page.getByRole('menuitem', { name: '删除消息' }))
+  const cancel = await page.locator('dialog.sp-confirm[open] .sp-btn').first().boundingBox()
+  const taps = await tapFast(model.x + model.width / 2, middle(model, cancel))
+  eq([await page.locator('dialog.sp-confirm[open]').count(), (await state()).layer], [0, []], `确认框和浮层 ${JSON.stringify(taps)}`)
+  return taps
+})
+await step('连点三下「删除消息」，停在确认框', async () => {
+  const count = await page.locator('article.ch-msg').count()
+  await tap(page.locator('button[aria-label="更多操作"]').last())
+  const item = await page.getByRole('menuitem', { name: '删除消息' }).boundingBox()
+  const taps = await tapFast(item.x + item.width * 0.75, item.y + item.height / 2)
+  await shot('连点删除')
+  eq([await page.locator('dialog.sp-confirm[open]').count(), await page.locator('article.ch-msg').count()], [1, count], `确认框和消息数 ${JSON.stringify(taps)}`)
+  middle(item, await page.locator('dialog.sp-confirm[open] .sp-btn').last().boundingBox())
+  return taps
+})
 const openSettings = async (tab) => {
   await page.getByRole('button', { name: '打开话题列表' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
