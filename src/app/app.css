@@ -11,7 +11,7 @@
 .sp-overlay { --edge: 24px; position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: var(--edge); font: 14px/1.6 var(--c-font); background: var(--c-scrim); animation: sp-fade .16s ease-out; }
 .sp-dialog { display: grid; grid-template: auto minmax(0, 1fr) / 196px minmax(0, 1fr); width: min(1000px, 100%); height: min(760px, 100%); overflow: hidden; border-radius: var(--r-l); color: var(--c-ink); background: var(--c-paper); box-shadow: var(--c-shadow); animation: sp-rise .2s cubic-bezier(.2, .8, .2, 1); }
 .sp-dialog:focus { outline: none; }
-.sp-dialog *, .sp-dialog *::before { box-sizing: border-box; }
+.sp-dialog, .sp-dialog *, .sp-dialog *::before { box-sizing: border-box; }
 @keyframes sp-fade { from { opacity: 0 } }
 @keyframes sp-rise { from { opacity: 0; transform: translateY(12px) } }
 
@@ -127,14 +127,11 @@
   .sp-row > input { flex: 1 1 60%; }
   .sp-form input:not([type="checkbox"]), .sp-form select, .sp-form textarea { font-size: 16px; }
 }
-/* 键盘只缩小可视区域时，窗口留在可视区域内，变量由 useKeyboardFit 设置。横屏的手机剩下的地方太矮，由浏览器移到输入框。 */
-@media (min-height: 480px) {
-  .sp-overlay { padding-block: calc(var(--edge) + var(--view-top, 0px)) calc(var(--edge) + var(--keyboard, 0px)); }
-}
-/* 横屏的手机由原生让出键盘的位置后，网页只剩一小条，保存栏跟着内容滚动，给输入框留出位置。 */
-@media (max-height: 320px) {
-  .sp-overlay { --edge: 0px; }
-  .sp-body { scroll-padding-bottom: 12px; }
-  .sp-actions { position: static; }
-}
+/* 键盘弹出时窗口留在键盘上方，变量、data-fit 和 data-tight 由 useKeyboardFit 设置。 */
+:root[data-fit] .sp-overlay { padding-block: calc(var(--edge) + var(--view-top)) calc(var(--edge) + var(--keyboard)); }
+:root[data-fit] .sp-dialog { padding-bottom: 0; }
+/* 横屏的手机只剩一小条，保存栏跟着内容滚动，给输入框留出位置。 */
+:root[data-tight] .sp-overlay { --edge: 0px; }
+:root[data-tight] .sp-body { scroll-padding-bottom: 12px; }
+:root[data-tight] .sp-actions { position: static; }
 @media (prefers-reduced-motion: reduce) { .sp-overlay, .sp-dialog { animation: none } }

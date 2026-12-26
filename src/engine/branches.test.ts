@@ -7,7 +7,7 @@ import { mergeLibraries } from '../sync/merge'
 import { parseRemoteLibraryDocument, serializeLibraryDocument } from '../sync/schema'
 import { pickRowWinner } from '../sync/recovery'
 import { createEngine } from './index'
-import { subtreeIds } from './messageTree'
+import { carriedTurns, subtreeIds } from './messageTree'
 
 type Call = { url: string; init: RequestInit; body: any }
 type Responder = (call: Call) => Response | Promise<Response>
@@ -452,14 +452,68 @@ describe('a question without a reply', () => {
     expect(snap(ctx).topics.find((t) => t.id === snap(ctx).topicId)!.title).toBe('Q1')
   })
 
-  it('still continues after a failed reply', async () => {
+  it('gets another version too when its reply failed without any text', async () => {
     const ctx = await setup()
+    await say(ctx, 'Q1', 'A1')
     ctx.replies.push(() => new Response('{}', { status: 500 }))
+    await ctx.engine.send('Q2')
+    const q2 = byText(ctx, 'Q2')
+    expect(path(ctx)).toEqual(['Q1', 'A1', 'Q2', ''])
+    ctx.replies.push(() => text('B2'))
+    await ctx.engine.send('Q2b')
+    expect(wire(ctx.calls[2])).toEqual(['Q1', 'A1', 'Q2b'])
+    expect(byText(ctx, 'Q2b').parentId).toBe(q2.parentId)
+    expect(path(ctx)).toEqual(['Q1', 'A1', 'Q2b', 'B2'])
+    // The original question stays with its failed reply, which can still be retried.
+    ctx.engine.chooseBranch(q2.id)
+    expect(path(ctx)).toEqual(['Q1', 'A1', 'Q2', ''])
+    ctx.replies.push(() => text('C2'))
+    await ctx.engine.retry(topic(ctx).leafId!)
+    expect(wire(ctx.calls[3])).toEqual(['Q1', 'A1', 'Q2'])
+    expect(path(ctx)).toEqual(['Q1', 'A1', 'Q2', 'C2'])
+  })
+
+  it('gets another version when its reply was stopped before any text, also at the start of a topic', async () => {
+    const ctx = await setup()
+    const running = ctx.engine.send('Q1')
+    ctx.engine.cancel()
+    await running
+    expect(snap(ctx).messages.at(-1)).toMatchObject({ role: 'assistant', status: 'cancelled', text: '' })
+    ctx.replies.push(() => text('B1'))
+    await ctx.engine.send('Q1b')
+    expect(wire(ctx.calls[0])).toEqual(['Q1b'])
+    expect(byText(ctx, 'Q1b').parentId).toBeNull()
+    expect(path(ctx)).toEqual(['Q1b', 'B1'])
+  })
+
+  it('is continued when its failed reply has text', async () => {
+    const ctx = await setup()
+    ctx.replies.push(() => stream([ev({ content: '写到一半' })]))
     await ctx.engine.send('Q1')
+    expect(byText(ctx, '写到一半').status).toBe('error')
     ctx.replies.push(() => text('A2'))
     await ctx.engine.send('Q2')
-    expect(path(ctx)).toEqual(['Q1', '', 'Q2', 'A2'])
-    expect(wire(ctx.calls[1])).toEqual(['Q2'])
+    expect(path(ctx)).toEqual(['Q1', '写到一半', 'Q2', 'A2'])
+    expect(wire(ctx.calls[1])).toEqual(['Q1', '写到一半', 'Q2'])
+  })
+
+  it('is left out of the request when a stored conversation goes on below it', async () => {
+    const at = { updated: 1, topicId: 't', status: 'done', mode: 'chat' } as const
+    const chain: Message[] = [
+      { ...at, id: 'q1', parentId: null, role: 'user', text: 'Q1' },
+      { ...at, id: 'e1', parentId: 'q1', role: 'assistant', text: ' ', status: 'error', error: 'HTTP 500' },
+      { ...at, id: 'q2', parentId: 'e1', role: 'user', text: 'Q2' },
+      { ...at, id: 'q3', parentId: 'q2', role: 'user', text: 'Q3' },
+      { ...at, id: 'a3', parentId: 'q3', role: 'assistant', text: 'A3' },
+    ]
+    const ctx = await setup()
+    await ctx.engine.applyLibrary({ providers: [], assistants: [], presets: [], topics: [{ id: 't', updated: 1, assistantId: snap(ctx).assistantId, title: 't', leafId: 'a3' }], messages: chain })
+    ctx.engine.chooseTopic('t')
+    expect(carriedTurns(chain).flat().map((m) => m.text)).toEqual(['Q3', 'A3'])
+    ctx.replies.push(() => text('A4'))
+    await ctx.engine.send('Q4')
+    expect(wire(ctx.calls[0])).toEqual(['Q3', 'A3', 'Q4'])
+    expect(path(ctx)).toEqual(['Q1', ' ', 'Q2', 'Q3', 'A3', 'Q4', 'A4'])
   })
 })
 

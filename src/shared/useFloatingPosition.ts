@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
+import { visibleSpan } from './keyboard'
 import { useBack } from './useBack'
 import { useMedia } from './useMedia'
 import { useSheetDrag } from './useSheetDrag'
@@ -62,13 +63,17 @@ export function useFloatingPosition({
   useLayoutEffect(() => {
     if (!open || asSheet) return
 
+    let shown: AnchorRect | undefined
     const update = () => {
       const pop = popoverRef.current
-      const rect = anchorPoint ? rectFromPoint(anchorPoint.x, anchorPoint.y) : rectFromElement(anchorEl ?? null)
+      let rect = anchorPoint ? rectFromPoint(anchorPoint.x, anchorPoint.y) : rectFromElement(anchorEl ?? null)
       if (!pop || !rect) return
+      // 键盘弹出时会收起输入框下的一行，其中的按钮量不到位置，沿用收起前的。
+      if (!anchorPoint && !rect.width && !rect.height) rect = shown ?? rect
+      shown = rect
 
       const vw = window.innerWidth
-      const vh = window.innerHeight
+      const { top: upper, bottom: lower } = visibleSpan()
       const pw = Math.min(pop.offsetWidth || 280, vw - margin * 2)
       const ph = pop.offsetHeight || 220
 
@@ -76,25 +81,18 @@ export function useFloatingPosition({
       if (left + pw > vw - margin) left = vw - margin - pw
       if (left < margin) left = margin
 
-      const spaceBelow = vh - rect.bottom - margin
-      const spaceAbove = rect.top - margin
+      const spaceBelow = lower - rect.bottom - margin
+      const spaceAbove = rect.top - upper - margin
 
       let top: number
       if (preferredPlacement === 'top') {
-        if (spaceAbove >= ph + offset || spaceAbove >= spaceBelow) {
-          top = Math.max(margin, rect.top - ph - offset)
-        } else {
-          top = Math.min(vh - margin - ph, rect.bottom + offset)
-        }
+        top = spaceAbove >= ph + offset || spaceAbove >= spaceBelow ? rect.top - ph - offset : rect.bottom + offset
       } else {
-        if (spaceBelow >= ph + offset || spaceBelow >= spaceAbove) {
-          top = Math.min(vh - margin - ph, rect.bottom + offset)
-        } else {
-          top = Math.max(margin, rect.top - ph - offset)
-        }
+        top = spaceBelow >= ph + offset || spaceBelow >= spaceAbove ? rect.bottom + offset : rect.top - ph - offset
       }
 
-      if (top < margin) top = margin
+      if (top + ph > lower - margin) top = lower - margin - ph
+      if (top < upper + margin) top = upper + margin
 
       setStyle({
         position: 'fixed',
@@ -108,10 +106,17 @@ export function useFloatingPosition({
     const raf = window.requestAnimationFrame(update)
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
+    window.addEventListener('sprig:keyboard', update)
+    const vv = window.visualViewport
+    vv?.addEventListener('resize', update)
+    vv?.addEventListener('scroll', update)
     return () => {
       window.cancelAnimationFrame(raf)
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
+      window.removeEventListener('sprig:keyboard', update)
+      vv?.removeEventListener('resize', update)
+      vv?.removeEventListener('scroll', update)
     }
   }, [open, anchorEl, anchorPoint?.x, anchorPoint?.y, popoverRef, align, preferredPlacement, offset, margin, asSheet])
 

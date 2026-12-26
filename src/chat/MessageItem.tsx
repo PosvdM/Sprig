@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Check, Copy, MoreHorizontal, Pencil, RotateCcw, Shuffle } from 'lucide-react'
 import type { Message, Snapshot } from '../contracts'
-import { ContextButton, EffortTag, MessageTime, replyError, ReplyInfo, RetryQuestionButton, UnansweredQuestionHint, type MessageGroupMeta } from '../shared/MessageActions'
+import { ContextButton, EffortTag, MessageTime, replyError, ReplyInfo, RetryQuestionButton, TurnHint, type MessageGroupMeta } from '../shared/MessageActions'
 import { PendingState } from '../shared/PendingState'
 import { Markdown } from './Markdown'
 import { AutoText, Icon, isImeEnter } from './parts'
@@ -19,7 +19,7 @@ export type MessageActions = {
   cancel: () => void
 }
 
-export function MessageItem({ message: m, selected, meta, model, provider, busy, editing, copied, menuOpen, generation, unanswered, switcher, on }: {
+export function MessageItem({ message: m, selected, meta, model, provider, busy, editing, copied, menuOpen, generation, left, switcher, on }: {
   message: Message
   selected: boolean
   meta: MessageGroupMeta
@@ -32,13 +32,14 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
   menuOpen: boolean
   /** 正在生成的是这条回复时，引擎记录的开始时间和当前阶段。 */
   generation?: Snapshot['generation']
-  /** 当前路径末尾还没有回答的提问。 */
-  unanswered: boolean
+  /** 这一轮不会发给模型时的说明，`end` 表示末尾的提问还没有回答。 */
+  left?: 'end' | 'middle'
   /** 有多个版本时，操作栏末尾的切换器。对比卡片的切换器在整组下方。 */
   switcher?: ReactNode
   on: MessageActions
 }) {
   const reply = m.role === 'assistant'
+  const unanswered = !reply && left === 'end'
   const pending = m.status === 'pending'
   const hasText = Boolean(m.text.trim())
   // 正在出字时只显示光标，等待时说明在等什么。
@@ -83,7 +84,7 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
           {reply && !pending && <ReplyInfo message={m} model={meta.compare ? undefined : model} provider={provider} />}
         </div>
       )}
-      {!editing && unanswered && <UnansweredQuestionHint />}
+      {!editing && left && <TurnHint at={left} />}
     </article>
   )
 }

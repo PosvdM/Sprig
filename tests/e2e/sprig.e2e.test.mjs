@@ -421,11 +421,12 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.equal(err1, '回复未完成，请重试。', `读后假 OK 应给出统一错误提示且隐藏工具细节，实际：${err1}`)
       assert.ok(!(await fakeReply1.locator('.ch-md').innerText()).includes('OK'), '假 OK 文本不得被渲染为正文')
 
-      // 3d. 假 OK 场景二：跳过 read_document 和 write_document，直接回 OK -> 必须报错且不泄露工具细节
+      // 3d. 假 OK 场景二：跳过 read_document 和 write_document，直接回 OK -> 必须报错且不泄露工具细节。
+      // 出错的回答没有正文，后一次提问成为前一次的另一个版本，仍是第 3 轮
       mock.enqueueGeminiFakeOkDirect('OK')
       await sendAndWait(page, '假成功测试-直接回OK')
 
-      const fakeReply2 = page.locator('article.ch-msg.is-assistant').nth(3)
+      const fakeReply2 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err2 = (await fakeReply2.locator('.ch-msg-err').innerText()).trim()
       assert.equal(err2, '回复未完成，请重试。', `跳过读取直接假 OK 应给出统一错误提示，实际：${err2}`)
 
@@ -433,7 +434,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       mock.enqueueGeminiEmptyWrite('call_empty_r1', 'call_empty_w1')
       await sendAndWait(page, '假成功测试-空白写入')
 
-      const fakeReply3 = page.locator('article.ch-msg.is-assistant').nth(4)
+      const fakeReply3 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err3 = (await fakeReply3.locator('.ch-msg-err').innerText()).trim()
       assert.equal(err3, '回复未完成，请重试。', `空白 write_document 应给出统一错误提示，实际：${err3}`)
 

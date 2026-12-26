@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CopyPlus, GitBranch, Menu, PanelLeft, Trash2, X } from 'lucide-react'
 import type { Message, ModelChoice, ViewProps } from '../contracts'
-import { subtreeIds } from '../engine/messageTree'
+import { carriedTurns, openQuestion, subtreeIds } from '../engine/messageTree'
 import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
 import { ConfirmDialog, confirmOpen } from '../shared/ConfirmDialog'
 import { deleteMessageRequest, MessageGroup } from '../shared/MessageActions'
@@ -23,14 +23,16 @@ import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
 
 /**
- * 软键盘只缩小可视区域时（iOS、Android Chrome、139 起的 Android WebView），把整个界面压到可视区域内，
- * 输入框贴在键盘上方，顶栏不被推出屏幕。更早的 Android WebView 由 MainActivity 让出键盘的位置，
- * 布局随之缩小，差值为 0，不需要处理。双指缩放时都不处理。
+ * 软键盘弹出时，把整个界面压到键盘上方，输入框贴着键盘，顶栏不被推出屏幕。各平台对键盘的处理不同：
+ *
+ * - iOS：布局和可视区域都不变，由原生部分用 `sprig:keyboard` 事件告诉网页键盘盖住多高。
+ * - Android Chrome 和 139 起的 Android WebView：只缩小可视区域。双指缩放时不处理。
+ * - 更早的 Android WebView：由 MainActivity 让出键盘的位置，布局随之缩小，不需要处理。
  *
  * 在聊天界面里打字时，高度比没有键盘时少很多就算键盘已弹出，标记为 `data-keyboard`。
  *
- * 底部面板和设置窗口不在 `ref` 里，用 `--view-top`（可视区域上方被推出屏幕的高度）和 `--keyboard`（键盘盖住的高度）
- * 留在可视区域内。
+ * 浮层和设置窗口不在 `ref` 里，用 `--view-top`（可视区域上方被推出屏幕的高度）和 `--keyboard`（键盘盖住的高度）
+ * 留在可视区域内。`data-fit` 表示设置窗口也要让位，`data-tight` 表示剩下的地方只有一小条。
  */
 function useKeyboardFit(ref: { current: HTMLElement | null }) {
   useEffect(() => {
@@ -38,34 +40,52 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
     const el = ref.current
     if (!vv || !el) return
     const page = document.documentElement
+    /** 原生部分报告的高度。报告过就不再看可视区域，转屏时它更新得晚，会被当成还有键盘。 */
+    let covered: number | undefined
     let width = 0
+    let height = 0
     let tallest = 0
     const fit = () => {
       const { clientWidth, clientHeight: full } = page
-      const still = !isZoomed()
-      const shrunk = still && full - vv.height > 80
-      el.style.height = shrunk ? vv.height + 'px' : ''
-      el.style.transform = shrunk ? `translateY(${vv.offsetTop}px)` : ''
-      page.style.setProperty('--view-top', shrunk ? `${vv.offsetTop}px` : '0px')
-      page.style.setProperty('--keyboard', shrunk ? `${Math.max(0, full - vv.height - vv.offsetTop)}px` : '0px')
+      const reported = covered !== undefined
+      const still = reported || !isZoomed()
+      const visible = covered === undefined ? vv.height : Math.max(0, full - covered)
+      const top = reported ? 0 : vv.offsetTop
+      const shrunk = still && full - visible > (reported ? 0 : 80)
+      el.style.height = shrunk ? visible + 'px' : ''
+      el.style.transform = shrunk ? `translateY(${top}px)` : ''
+      page.style.setProperty('--view-top', shrunk ? `${top}px` : '0px')
+      page.style.setProperty('--keyboard', shrunk ? `${Math.max(0, full - visible - top)}px` : '0px')
+      // 可视区域缩小时，横屏的手机放不下设置窗口，由浏览器把正在输入的框移到看得见的地方。
+      const fitted = shrunk && (reported || full >= 480)
+      page.toggleAttribute('data-fit', fitted)
+      page.toggleAttribute('data-tight', (fitted ? visible : full) <= 320)
       const active = document.activeElement
-      const typing = el.contains(active) && Boolean(active?.matches('textarea, input'))
+      const field = active?.matches('textarea, input')
+      const typing = field && el.contains(active)
       // 键盘弹出时转屏，还不知道新方向上没有键盘时有多高，用原来的宽度估计。
       const before = clientWidth === width ? tallest : el.hasAttribute('data-keyboard') ? width : 0
-      tallest = typing ? Math.max(full, before) : full
+      tallest = typing && !reported ? Math.max(full, before) : full
+      el.toggleAttribute('data-keyboard', still && tallest - visible > 120)
+      // 浏览器不知道键盘盖住了一部分，不会自己滚到正在输入的框。
+      if (field && reported && shrunk && (visible < height || clientWidth !== width)) active!.scrollIntoView({ block: 'nearest' })
       width = clientWidth
-      el.toggleAttribute('data-keyboard', still && tallest - vv.height > 120)
+      height = visible
     }
+    const onReport = (e: CustomEvent<number>) => { covered = e.detail; fit() }
     vv.addEventListener('resize', fit)
     vv.addEventListener('scroll', fit)
+    window.addEventListener('sprig:keyboard', onReport)
     fit()
     return () => {
       vv.removeEventListener('resize', fit)
       vv.removeEventListener('scroll', fit)
+      window.removeEventListener('sprig:keyboard', onReport)
       el.style.height = ''
       el.style.transform = ''
       page.style.removeProperty('--view-top')
       page.style.removeProperty('--keyboard')
+      for (const name of ['data-fit', 'data-tight']) page.removeAttribute(name)
       el.removeAttribute('data-keyboard')
     }
   }, [ref])
@@ -90,7 +110,16 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const conv = useMemo(() => conversation(state), [state])
   const { topic, path } = conv
   const leaves = useMemo(() => leafCount(conv), [conv])
-  const leafId = topic?.leafId ?? null
+  const carried = useMemo(() => new Set(carriedTurns(path).flat()), [path])
+  /** 当前路径上第 `i` 条所在的轮次不会发给模型时，应显示的说明。提问和回答都不发时只标在回答上。 */
+  const leftOut = (i: number) => {
+    const [m, next] = [path[i], path[i + 1]]
+    if (carried.has(m) || m.status === 'pending' || next?.role === 'assistant') return undefined
+    const open = openQuestion(path)
+    // 提问已删除、只剩回答时，没有可以另建版本的提问，说明和中间的轮次一样。
+    if (next || !open) return 'middle'
+    return open !== m || !conv.children(m.id).length ? 'end' : undefined
+  }
   const model = useMemo(() => resolveEffectiveModel(assistant, topic, providers), [assistant, topic, providers])
 
   const mobile = useMedia('(max-width: 760px)')
@@ -357,7 +386,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
                     model={m.model || model.choice?.model || assistant?.name || '助手'} provider={providerNameFor(providers, m.providerId)}
                     busy={state.busy} editing={editing === m.id} copied={copied === m.id} menuOpen={menu?.message.id === m.id}
                     generation={state.generation?.messageId === m.id ? state.generation : undefined}
-                    unanswered={m.role === 'user' && selected && i === path.length - 1 && leafId === m.id && !conv.children(m.id).length}
+                    left={selected ? leftOut(i) : undefined}
                     on={actions} />
                 )}
               </MessageGroup>

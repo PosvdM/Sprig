@@ -750,6 +750,12 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       await down(x, y)
       await drag(steps.map((dy) => [x, y + dy]))
     }
+    /** 很快地一划。每步之间不等待，等待的时间常比要求的长，会慢到不算快。 */
+    const flick = async (y, ...steps) => {
+      await down(x, y)
+      await drag(steps.map((dy) => [x, y + dy]), 0)
+      await up()
+    }
     const reply = page.locator('article.ch-msg.is-assistant').last()
     const menu = page.getByRole('menu', { name: '消息更多操作' })
     const openMenu = async () => {
@@ -771,8 +777,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal((await menu.boundingBox()).y, box.y)
 
     // 很快地往下一划
-    await pull(box.y + 10, 20, 50, 80)
-    await up()
+    await flick(box.y + 10, 20, 50, 80)
     await menu.waitFor({ state: 'hidden' })
 
     // 慢慢拖过三分之一，也可以从遮罩上往下拖
@@ -798,8 +803,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.waitForTimeout(300)
     assert.equal(await effort.count(), 1)
     assert.equal(await top(), 0)
-    await pull(y + 40, 20, 60, 100)
-    await up()
+    await flick(y + 40, 20, 60, 100)
     await effort.waitFor({ state: 'hidden' })
 
     // 确认框往下拖等于取消
@@ -808,8 +812,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.waitForTimeout(300)
     const ask = await confirm.boundingBox()
     assert.equal(Math.round(ask.y + ask.height), 560)
-    await pull(ask.y + 10, 20, 60, 100)
-    await up()
+    await flick(ask.y + 10, 20, 60, 100)
     await confirm.waitFor({ state: 'hidden' })
     assert.equal(await page.locator('article.ch-msg').count(), count)
 
@@ -893,19 +896,8 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
   }))
 
   it('20. 手机：弹出键盘时，底部面板和设置窗口留在键盘上方', () => withPage(phone, async (page) => {
-    // 用假的可视区域代替 iOS 的键盘，`top` 是被推出屏幕的高度，`height` 是键盘的高度
-    const keyboard = (top = 0, height = 336) => page.evaluate(([top, height]) => {
-      const vv = window.visualViewport
-      Object.defineProperty(vv, 'height', { configurable: true, value: innerHeight - height })
-      Object.defineProperty(vv, 'offsetTop', { configurable: true, value: top })
-      vv.dispatchEvent(new Event('resize'))
-    }, [top, height])
-    const noKeyboard = () => page.evaluate(() => {
-      delete window.visualViewport.height
-      delete window.visualViewport.offsetTop
-      window.visualViewport.dispatchEvent(new Event('resize'))
-    })
-    const span = async (target) => { const box = await target.boundingBox(); return [Math.round(box.y), Math.round(box.y + box.height)] }
+    const keyboard = (top = 0, height = 336) => overlayKeyboard(page, top, height)
+    const noKeyboard = () => overlayKeyboard(page)
     await page.locator('.ch-model').tap()
     const models = page.getByRole('dialog', { name: '选择当前话题模型' })
     await models.waitFor()
@@ -936,6 +928,14 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal(await shows(), true)
     await noKeyboard()
     assert.deepEqual(await span(dialog), [0, 844])
+
+    // 分屏时窗口不高，键盘上方只剩一小条，保存栏跟着内容滚动
+    await page.setViewportSize({ width: 390, height: 520 })
+    await keyboard(0, 260)
+    assert.deepEqual(await span(dialog), [0, 260])
+    assert.equal(await dialog.locator('.sp-actions').evaluate((el) => getComputedStyle(el).position), 'static')
+    assert.equal(await shows(), true)
+    await noKeyboard()
 
     // 横屏时由原生让出键盘的位置，网页只剩一小条
     await page.setViewportSize({ width: 667, height: 351 })
@@ -1110,4 +1110,211 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       assert.equal(await topics.count(), total + 1)
     })
   })
+  /** 用假的可视区域代替安卓的键盘，`top` 是被推出屏幕的高度，`height` 是键盘的高度，不给时收起。 */
+  const overlayKeyboard = (page, top = 0, height = 0) => page.evaluate(([top, height]) => {
+    const vv = window.visualViewport
+    delete vv.height
+    delete vv.offsetTop
+    if (height) {
+      Object.defineProperty(vv, 'height', { configurable: true, value: innerHeight - height })
+      Object.defineProperty(vv, 'offsetTop', { configurable: true, value: top })
+    }
+    vv.dispatchEvent(new Event('resize'))
+  }, [top, height])
+  /** iOS 上由原生部分报告键盘盖住的高度，网页的大小和可视区域都不变。 */
+  const report = async (page, height) => {
+    await page.evaluate((detail) => { window.dispatchEvent(new CustomEvent('sprig:keyboard', { detail })) }, height)
+    await page.waitForTimeout(150)
+  }
+  /** 去掉演示模式的横条和外框，界面和应用里一样占满屏幕，高度可以改。 */
+  const withoutDemoFrame = (page) => page.evaluate(() => {
+    document.querySelector('.sp-demo-badge').style.display = 'none'
+    document.querySelector('.sp-demo-frame').className = ''
+  })
+  const span = async (target) => { const box = await target.boundingBox(); return [Math.round(box.y), Math.round(box.y + box.height)] }
+  /** 输入框的上下边缘都露在外面，没有被盖住，也没有滚出去。 */
+  const shows = (target) => target.evaluate((el) => {
+    const { left, top, bottom } = el.getBoundingClientRect()
+    return [top + 3, bottom - 3].every((y) => document.elementFromPoint(left + 20, y) === el)
+  })
+
+  it('23. iPhone：按原生报告的高度让到键盘上方，聊天、重命名、底部面板和设置里正在输入的框都看得见', () => withPage(phone, async (page) => {
+    await withoutDemoFrame(page)
+    const chat = page.locator('.chat')
+    const options = page.locator('.ch-under')
+    const gap = () => page.locator('.ch-scroll').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+    await page.locator('form.ch-compose textarea').tap()
+    await report(page, 375)
+    assert.deepEqual(await span(chat), [0, 844 - 375])
+    const [, bottom] = await span(page.locator('.ch-compose-box'))
+    assert.ok(bottom <= 844 - 375 && bottom > 844 - 375 - 16, `输入框应贴着键盘，实际底边 ${bottom}`)
+    assert.equal((await span(page.locator('.ch-bar')))[0], 0)
+    assert.equal(await options.isVisible(), false)
+    assert.ok(await gap() < 4)
+    // 换成矮一些的键盘
+    await report(page, 300)
+    assert.deepEqual(await span(chat), [0, 844 - 300])
+    assert.ok(await gap() < 4)
+    await report(page, 0)
+    assert.deepEqual(await span(chat), [0, 844])
+    assert.equal(await options.isVisible(), true)
+
+    // 接着实体键盘时只露出一条工具栏，它已经盖住底部安全区
+    const cdp = await page.context().newCDPSession(page)
+    const below = async () => (await span(chat))[1] - (await span(options))[1]
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } })
+    assert.equal(await below(), 34 + 6)
+    await report(page, 44)
+    assert.deepEqual(await span(chat), [0, 844 - 44])
+    assert.equal(await below(), 6)
+    await report(page, 0)
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
+
+    // 横屏时键盘上方放不下长草稿，压缩文本框，发送按钮仍看得见
+    const text = page.locator('form.ch-compose textarea')
+    const send = page.locator('.ch-send')
+    await page.setViewportSize({ width: 844, height: 390 })
+    await text.fill(Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 行`).join('\n'))
+    await report(page, 232)
+    assert.ok((await span(send))[1] <= 390 - 232, `发送按钮应在键盘上方，实际 ${await span(send)}`)
+    assert.ok((await text.boundingBox()).height >= 40)
+    await report(page, 0)
+    assert.equal((await text.boundingBox()).height > 200, true)
+    await text.fill('')
+    await page.setViewportSize(phone.viewport)
+
+    // 重命名列表靠下的话题
+    await page.setViewportSize({ width: 390, height: 600 })
+    await page.locator('button[aria-label="打开话题列表"]').tap()
+    const row = page.locator('.ch-topic').last()
+    await row.locator('.ch-topic-main').dispatchEvent('contextmenu', { bubbles: true, button: 2 })
+    await page.getByRole('menuitem', { name: '重命名' }).tap()
+    const rename = page.locator('.ch-rename')
+    await rename.waitFor()
+    const [, low] = await span(rename)
+    assert.ok(low > 600 - 250, `键盘应盖住这个话题，实际底边 ${low}`)
+    await report(page, 250)
+    assert.equal(await shows(rename), true)
+    await report(page, 0)
+    await rename.press('Escape')
+    await page.setViewportSize(phone.viewport)
+    await page.keyboard.press('Escape')
+    await page.locator('aside.ch-side.is-open').waitFor({ state: 'detached' })
+
+    await page.locator('.ch-model').tap()
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    await models.waitFor()
+    await models.getByRole('textbox').tap()
+    await report(page, 375)
+    assert.equal((await span(models))[1], 844 - 375)
+    assert.equal(await shows(models.getByRole('textbox')), true)
+    await report(page, 0)
+    assert.equal((await span(models))[1], 844)
+    await page.keyboard.press('Escape')
+    await models.waitFor({ state: 'hidden' })
+
+    // 横屏时是浮层，键盘弹出后它的锚点收起来了，左右位置不变
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.locator('.ch-model').tap()
+    await models.waitFor()
+    await page.waitForTimeout(300)
+    const { x } = await models.boundingBox()
+    await models.getByRole('textbox').tap()
+    await report(page, 232)
+    assert.equal(await options.isVisible(), false)
+    assert.equal((await models.boundingBox()).x, x)
+    const [upper, lower] = await span(models)
+    assert.ok(upper >= 0 && lower <= 390 - 232, `浮层应在键盘上方，实际 ${upper} 到 ${lower}`)
+    assert.equal(await shows(models.getByRole('textbox')), true)
+    await report(page, 0)
+    await page.keyboard.press('Escape')
+    await models.waitFor({ state: 'hidden' })
+    await page.setViewportSize(phone.viewport)
+
+    const dialog = await openSettings(page)
+    await dialog.getByRole('tab', { name: '模型服务' }).tap()
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } })
+    assert.deepEqual(await span(dialog), [0, 844])
+    assert.ok((await span(dialog.getByRole('button', { name: '保存', exact: true })))[1] <= 844 - 34)
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: {} })
+    const field = dialog.locator('.sp-body input').last()
+    await field.evaluate((el) => el.focus({ preventScroll: true }))
+    await report(page, 375)
+    assert.deepEqual(await span(dialog), [0, 844 - 375])
+    assert.equal(await shows(field), true)
+    // 转屏时先报 0，可视区域还是原来方向的高度，不能当成还有键盘
+    await page.evaluate(() => Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 390 }))
+    await report(page, 0)
+    assert.deepEqual(await span(dialog), [0, 844])
+    assert.deepEqual(await span(chat), [0, 844])
+    await page.evaluate(() => { delete window.visualViewport.height })
+    await report(page, 375)
+    // 转屏时先收起，再按新方向的高度报告，剩下的地方只有一小条
+    await report(page, 0)
+    await page.setViewportSize({ width: 844, height: 390 })
+    await report(page, 232)
+    assert.deepEqual(await span(dialog), [0, 390 - 232])
+    assert.equal(await shows(field), true)
+    await report(page, 0)
+    await page.setViewportSize(phone.viewport)
+    await page.waitForTimeout(150)
+    assert.deepEqual(await span(dialog), [0, 844])
+  }))
+
+  it('24. iPad：按原生报告的高度让到键盘上方，浮层和设置窗口跟着移动', () => withPage({ ...phone, viewport: { width: 820, height: 1180 } }, async (page) => {
+    await withoutDemoFrame(page)
+    // 空话题里没有内容滚动，浮层要自己跟着键盘移动
+    await page.getByRole('button', { name: '新话题' }).tap()
+    await page.locator('.ch-model').tap()
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    await models.waitFor()
+    await page.waitForTimeout(300)
+    const before = await span(models)
+    const search = models.getByRole('textbox')
+    await search.tap()
+    // 后一种剩下的地方放不下整个列表
+    for (const height of [337, 940]) {
+      await report(page, height)
+      const [top, bottom] = await span(models)
+      assert.ok(top >= 0 && bottom <= 1180 - height, `浮层应在键盘上方，实际 ${top} 到 ${bottom}`)
+      assert.equal(await shows(search), true)
+      assert.ok((await span(page.locator('.ch-compose-box')))[1] <= 1180 - height)
+    }
+    await report(page, 0)
+    assert.deepEqual(await span(models), before)
+    await page.keyboard.press('Escape')
+    await models.waitFor({ state: 'hidden' })
+
+    const dialog = await openSettings(page)
+    await dialog.getByRole('tab', { name: '模型服务' }).tap()
+    const field = dialog.locator('.sp-body input').last()
+    await field.evaluate((el) => el.focus({ preventScroll: true }))
+    await page.setViewportSize({ width: 1180, height: 820 })
+    await report(page, 400)
+    assert.deepEqual(await span(dialog), [24, 820 - 400 - 24])
+    assert.equal(await shows(field), true)
+  }))
+
+  it('25. 安卓平板：可视区域变矮或被推动时，浮层留在看得见的地方', () => withPage({ ...phone, viewport: { width: 820, height: 1180 } }, async (page) => {
+    await withoutDemoFrame(page)
+    await page.getByRole('button', { name: '新话题' }).tap()
+    await page.locator('.ch-model').tap()
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    await models.waitFor()
+    await page.waitForTimeout(300)
+    const before = await span(models)
+    const search = models.getByRole('textbox')
+    await search.tap()
+    // 后一种剩下的地方放不下整个列表
+    for (const [top, height] of [[0, 450], [80, 880]]) {
+      await overlayKeyboard(page, top, height)
+      await page.waitForTimeout(150)
+      const [upper, lower] = await span(models)
+      assert.ok(upper >= top && lower <= 1180 - height + top, `浮层应在 ${top} 到 ${1180 - height + top} 之间，实际 ${upper} 到 ${lower}`)
+      assert.equal(await shows(search), true)
+    }
+    await overlayKeyboard(page)
+    await page.waitForTimeout(150)
+    assert.deepEqual(await span(models), before)
+  }))
 })

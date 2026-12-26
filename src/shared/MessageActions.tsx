@@ -256,7 +256,11 @@ export function MessageGroup({ active, siblings, view, switcher, children }: {
   )
 }
 
-export const UNANSWERED_QUESTION_HINT = '发送新提问会另建一个版本，保留这条提问。'
+/** 没有回答，或回答出错、停止时一个字都没有的轮次，不会发给模型。 */
+export const TURN_HINTS = {
+  end: '发送新提问会另建一个版本，保留这条提问。',
+  middle: '这一轮不会发给模型。',
+}
 
 export function RetryQuestionButton({ busy, onRetry }: { busy: boolean; onRetry: () => void }) {
   return (
@@ -274,10 +278,10 @@ export function RetryQuestionButton({ busy, onRetry }: { busy: boolean; onRetry:
   )
 }
 
-export function UnansweredQuestionHint() {
+export function TurnHint({ at }: { at: keyof typeof TURN_HINTS }) {
   return (
-    <p className="sp-unanswered-hint" role="note">
-      {UNANSWERED_QUESTION_HINT}
+    <p className="sp-turn-hint" role="note">
+      {TURN_HINTS[at]}
     </p>
   )
 }

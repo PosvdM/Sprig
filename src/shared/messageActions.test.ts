@@ -9,8 +9,8 @@ import {
   replyError,
   ReplyInfo,
   RetryQuestionButton,
-  UNANSWERED_QUESTION_HINT,
-  UnansweredQuestionHint,
+  TURN_HINTS,
+  TurnHint,
 } from './MessageActions'
 
 describe('formatMessageTime', () => {
@@ -229,7 +229,7 @@ describe('replyError', () => {
   })
 })
 
-describe('unanswered trailing question controls', () => {
+describe('turns that requests leave out', () => {
   it('renders retry button with disabled state while busy', () => {
     const idleHtml = renderToStaticMarkup(createElement(RetryQuestionButton, { busy: false, onRetry: () => {} }))
     expect(idleHtml).toContain('sp-retry-question')
@@ -241,9 +241,11 @@ describe('unanswered trailing question controls', () => {
     expect(busyHtml).toContain('正在生成回复')
   })
 
-  it('renders lightweight hint for unanswered trailing question', () => {
-    const html = renderToStaticMarkup(createElement(UnansweredQuestionHint))
-    expect(html).toContain('sp-unanswered-hint')
-    expect(html).toContain(UNANSWERED_QUESTION_HINT)
+  it('says what sending a new question does at the end of the path, and that a turn in the middle is not sent', () => {
+    for (const at of ['end', 'middle'] as const) {
+      const html = renderToStaticMarkup(createElement(TurnHint, { at }))
+      expect(html).toContain('sp-turn-hint')
+      expect(html).toContain(TURN_HINTS[at])
+    }
   })
 })

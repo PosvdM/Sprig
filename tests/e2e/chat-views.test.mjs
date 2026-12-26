@@ -494,7 +494,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       assert.equal((await second.locator('.ch-msg-err').innerText()).trim(), '连接中断，请重试')
       assert.equal(mockA.chatRequests().length, 4)
 
-      // 涩涩模式：写完一段后断开，重发后仍然断开，报错并保留已写的正文
+      // 涩涩模式：写完一段后断开，重发后仍然断开，报错并保留已写的正文。上一轮没有正文，这次提问另建一个版本
       await page.locator('.ch-mode').getByRole('radio', { name: '涩涩', exact: true }).click()
       mockA.enqueueToolCall({ id: 'dr_1', name: 'read_document', argumentsText: '{}' })
       mockA.enqueueToolCall({ id: 'dw_1', name: 'write_document', argumentsText: JSON.stringify({ text: '已经保存的正文' }) })
@@ -505,7 +505,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await pending.locator('.sp-pending', { hasText: '连接中断，正在重试' }).waitFor({ state: 'visible', timeout: 10_000 })
       assert.ok((await pending.locator('.ch-md').innerText()).startsWith('已经保存的正文'))
       await waitIdle(page)
-      const third = page.locator('article.ch-msg.is-assistant').nth(2)
+      const third = page.locator('article.ch-msg.is-assistant').nth(1)
       assert.equal((await third.locator('.ch-md').innerText()).trim(), '已经保存的正文')
       assert.equal((await third.locator('.ch-msg-err').innerText()).trim(), '连接中断，已保留收到的内容')
       assert.equal(mockA.chatRequests().length, 8)
@@ -524,7 +524,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await closing.abortedPromise
       await waitIdle(page)
       assert.equal(await page.locator('.ch-topic-busy').count(), 0)
-      const fourth = page.locator('article.ch-msg.is-assistant').nth(3)
+      const fourth = page.locator('article.ch-msg.is-assistant').nth(2)
       assert.equal((await fourth.locator('.ch-md').innerText()).trim(), '续写的正文')
       assert.equal(await fourth.locator('.ch-stopped').count(), 1)
       chats = mockA.chatRequests()

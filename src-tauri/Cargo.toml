@@ -30,6 +30,14 @@ tauri-plugin-single-instance = "2"
 jni = "0.21"
 ndk-context = "0.1"
 
+# iOS 的软键盘，见 src/keyboard.rs；版本与 wry、tao 使用的一致。
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSValue"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIResponder", "UIScreen", "UIScrollView", "UIView", "UIWindow"] }
+
 [profile.dev]
 debug = 0
 
