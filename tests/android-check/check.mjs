@@ -1,0 +1,228 @@
+// 在安卓模拟器里检查返回键、右滑和软键盘。用法：node tests/android-check/check.mjs <输出目录>
+import fs from 'node:fs'
+import path from 'node:path'
+import { _android as android } from 'playwright-core'
+import { createServer } from 'vite'
+
+const PKG = 'com.posvdm.sprig'
+const out = process.argv[2] ?? 'out'
+fs.mkdirSync(out, { recursive: true })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// 演示话题，和 ?demo=1 相同
+const vite = await createServer({ configFile: false, logLevel: 'silent', appType: 'custom', server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] } })
+const { createEngine } = await vite.ssrLoadModule('/src/engine/index.ts')
+const { demoEngine } = await vite.ssrLoadModule('/src/app/demo.ts')
+const { platform } = await demoEngine(createEngine)
+const seed = { library: await platform.get('library'), ui: await platform.get('ui') }
+await vite.close()
+
+const [device] = await android.devices()
+device.setDefaultTimeout(60_000)
+const sh = async (cmd) => (await device.shell(cmd)).toString().trim()
+const foreground = async () => (await sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity:"')).includes(PKG)
+const launch = async () => { await sh(`am start -W -n ${PKG}/.MainActivity`); await sleep(1500) }
+
+let page
+let scale = 1
+let top = 0
+const attach = async () => {
+  const view = await device.webView({ pkg: PKG })
+  page = await view.page()
+  page.setDefaultTimeout(10_000)
+  await page.waitForSelector('.ch-scroll')
+}
+/** 页面坐标换算成屏幕坐标：点一下，看页面收到的位置。 */
+const calibrate = async () => {
+  scale = await page.evaluate(() => devicePixelRatio)
+  await page.evaluate(() => { addEventListener('pointerdown', (e) => { window.lastPress = [e.clientX, e.clientY] }, { capture: true, once: true }) })
+  await sh('input tap 540 1000')
+  await sleep(300)
+  const [, y] = await page.evaluate(() => window.lastPress)
+  top = 1000 - y * scale
+}
+const px = (x, y) => `${Math.round(x * scale)} ${Math.round(y * scale + top)}`
+const swipe = async (x1, y1, x2, y2, ms = 250) => { await sh(`input swipe ${px(x1, y1)} ${px(x2, y2)} ${ms}`); await sleep(600) }
+const tap = async (target) => {
+  const box = await (typeof target === 'string' ? page.locator(target).first() : target).boundingBox()
+  await sh(`input tap ${px(box.x + box.width / 2, box.y + box.height / 2)}`)
+  await sleep(500)
+}
+const back = async (times = 1) => { await sh(Array(times).fill('input keyevent 4').join('; ')); await sleep(700) }
+const state = () => page.evaluate(() => ({
+  drawer: Boolean(document.querySelector('.ch-side.is-open')),
+  settings: document.querySelector('.sp-dialog h2')?.textContent ?? null,
+  layer: [...document.querySelectorAll('[role=menu], [role=dialog]:not(.sp-dialog), dialog[open]')].map((e) => e.getAttribute('aria-label') ?? e.className),
+  tree: Boolean(document.querySelector('.ch-scrim.is-tree')),
+  keyboard: Boolean(document.querySelector('.chat')?.hasAttribute('data-keyboard')),
+  height: innerHeight,
+}))
+
+const results = []
+let n = 0
+const shot = async (name) => { fs.writeFileSync(path.join(out, `${String(++n).padStart(2, '0')}-${name}.png`), await device.screenshot()) }
+const eq = (actual, expected, what) => { if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${what}：应为 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`) }
+/** 每项之前回到没有任何一层打开的状态。 */
+const reset = async () => {
+  if (!(await foreground())) await launch()
+  await page.evaluate(() => { document.querySelector('button[aria-label="关闭设置"]')?.click(); document.querySelector('dialog[open]')?.close() })
+  for (let i = 0; i < 4; i++) {
+    const s = await state()
+    if (!s.drawer && !s.layer.length && !s.tree) break
+    await page.keyboard.press('Escape')
+    await sleep(300)
+  }
+}
+const step = async (name, run) => {
+  let line
+  try {
+    await reset()
+    const note = await run()
+    line = `通过  ${name}${note ? '：' + (typeof note === 'string' ? note : JSON.stringify(note)) : ''}`
+  } catch (e) {
+    line = `失败  ${name}：${String(e.message ?? e).split('\n')[0]}`
+    await shot('失败-' + name.slice(0, 12).replace(/[\\/:*?"<>|\s]/g, '_')).catch(() => undefined)
+  }
+  results.push(line)
+  console.log(line)
+}
+
+console.log('系统', await sh('getprop ro.build.version.release'), 'WebView', (await sh('dumpsys webviewupdate | grep "Current WebView"')))
+await sh('settings put secure show_ime_with_hard_keyboard 1')
+await launch()
+await attach()
+await page.evaluate(async (seed) => { for (const [name, value] of Object.entries(seed)) await window.__TAURI_INTERNALS__.invoke('kv_set', { name, value }) }, seed)
+await sh(`am force-stop ${PKG}`)
+await sleep(1000)
+await launch()
+await attach()
+await shot('启动')
+
+// 启动后还没有点过任何地方，直接右滑
+scale = await page.evaluate(() => devicePixelRatio)
+await step('启动后第一次操作就右滑，再按返回', async () => {
+  await swipe(150, 400, 350, 400)
+  eq((await state()).drawer, true, '侧栏')
+  await shot('右滑')
+  await back()
+  eq(await foreground(), true, '仍在应用里')
+  eq((await state()).drawer, false, '侧栏')
+})
+await calibrate()
+console.log('缩放', scale, '顶部', top, JSON.stringify(await state()))
+
+await step('没有层打开时，返回离开应用', async () => {
+  await back()
+  eq(await foreground(), false, '在应用里')
+  await launch()
+  eq(await foreground(), true, '回到应用')
+})
+await step('设置：内容页 → 列表 → 关闭 → 离开应用', async () => {
+  await tap('button[aria-label="打开话题列表"]')
+  await tap('button[aria-label="设置"]')
+  eq((await state()).settings, '设置', '标题')
+  await shot('设置列表')
+  await tap(page.getByRole('tab', { name: '外观' }))
+  eq((await state()).settings, '外观', '标题')
+  await back()
+  eq((await state()).settings, '设置', '标题')
+  await back()
+  eq((await state()).settings, null, '标题')
+  eq(await foreground(), true, '仍在应用里')
+  await back()
+  eq(await foreground(), false, '在应用里')
+  await launch()
+})
+await step('连按两次返回', async () => {
+  await tap('button[aria-label="打开话题列表"]')
+  await tap('button[aria-label="设置"]')
+  await tap(page.getByRole('tab', { name: '外观' }))
+  await back(2)
+  eq([(await state()).settings, await foreground()], [null, true], '标题和是否在应用里')
+})
+await step('模型列表', async () => {
+  await tap('.ch-model')
+  eq((await state()).layer.length, 1, '层数')
+  await shot('模型列表')
+  await back()
+  eq([(await state()).layer.length, await foreground()], [0, true], '层数和是否在应用里')
+})
+await step('侧栏里长按话题的菜单', async () => {
+  await tap('button[aria-label="打开话题列表"]')
+  const row = await page.locator('.ch-topic-main').nth(2).boundingBox()
+  const at = px(row.x + 80, row.y + row.height / 2)
+  await sh(`input swipe ${at} ${at} 900`)
+  await sleep(400)
+  eq((await state()).layer, ['话题操作菜单'], '菜单')
+  await shot('长按菜单')
+  await back()
+  eq([(await state()).layer.length, (await state()).drawer], [0, true], '菜单和侧栏')
+  await back()
+  eq([(await state()).drawer, await foreground()], [false, true], '侧栏和是否在应用里')
+})
+await step('删除确认框', async () => {
+  const count = await page.locator('article.ch-msg').count()
+  await tap(page.locator('button[aria-label="更多操作"]').last())
+  await tap(page.getByRole('menuitem', { name: '删除消息' }))
+  eq(await page.locator('dialog.sp-confirm[open]').count(), 1, '确认框')
+  await shot('确认框')
+  await back()
+  eq([await page.locator('dialog.sp-confirm[open]').count(), await page.locator('article.ch-msg').count(), await foreground()], [0, count, true], '确认框、消息数和是否在应用里')
+})
+await step('分支面板', async () => {
+  await tap('.ch-branch-btn')
+  eq((await state()).tree, true, '分支面板')
+  await back()
+  eq([(await state()).tree, await foreground()], [false, true], '分支面板和是否在应用里')
+})
+await step('软键盘弹出时收起选项行，返回先收起键盘', async () => {
+  const before = await state()
+  await tap('form.ch-compose textarea')
+  await sleep(1500)
+  await shot('键盘')
+  const now = await state()
+  eq(now.keyboard, true, '判断为键盘弹出')
+  eq(await page.locator('.ch-under').isVisible(), false, '选项行可见')
+  await back()
+  await sleep(800)
+  eq([await foreground(), (await state()).keyboard], [true, false], '在应用里和键盘')
+  return { 之前: before.height, 弹出: now.height }
+})
+await step('编辑回复时弹出键盘，文本框留在屏幕里', async () => {
+  await tap(page.locator('article.is-assistant button[aria-label="编辑"]').last())
+  await tap('.ch-edit textarea')
+  await sleep(1500)
+  await shot('编辑')
+  const r = await page.evaluate(() => { const b = (s) => { const { top, bottom } = document.querySelector(s).getBoundingClientRect(); return [Math.round(top), Math.round(bottom)] }; return { 可见区: b('.ch-scroll'), 文本框: b('.ch-edit textarea'), 键盘: document.querySelector('.chat').hasAttribute('data-keyboard') } })
+  if (r.文本框[0] < r.可见区[0] - 1 || r.文本框[1] > r.可见区[1] + 1) throw new Error('文本框不在可见区里：' + JSON.stringify(r))
+  await back()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  return r
+})
+await step('正文惯性滚动中右滑', async () => {
+  await sh(`input swipe ${px(200, 300)} ${px(200, 600)} 80; input swipe ${px(120, 400)} ${px(340, 410)} 220`)
+  await sleep(700)
+  return `侧栏${(await state()).drawer ? '拉出' : '没有拉出'}`
+})
+
+// 手势导航
+await sh('cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural')
+await sleep(4000)
+console.log('导航方式', await sh('settings get secure navigation_mode'))
+await step('手势导航：侧栏打开时从左缘返回', async () => {
+  await tap('button[aria-label="打开话题列表"]')
+  await sh('input swipe 2 1200 500 1200 200')
+  await sleep(900)
+  eq([(await state()).drawer, await foreground()], [false, true], '侧栏和是否在应用里')
+})
+for (const x of [2, 20, 40, 60, 80, 120]) await step(`手势导航：没有层打开，从左边 ${x}dp 起手右滑`, async () => {
+  await sh(`input swipe ${Math.round(x * scale)} 1200 ${Math.round(x * scale) + 600} 1200 250`)
+  await sleep(1200)
+  const inside = await foreground()
+  await shot(`左缘${x}`)
+  return inside ? `留在应用里，侧栏${(await state()).drawer ? '拉出' : '没有拉出'}` : '离开应用'
+})
+await shot('结束')
+fs.writeFileSync(path.join(out, 'results.txt'), results.join('\n') + '\n')
+await device.close()
+process.exit(results.some((r) => r.startsWith('失败')) ? 1 : 0)

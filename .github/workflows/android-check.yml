@@ -1,0 +1,110 @@
+# 临时检查：在安卓模拟器里运行调试包，检查返回键、右滑和软键盘。只在 ci/android-emulator 分支上使用。
+name: Android emulator check
+
+on:
+  push:
+    branches: [ci/android-emulator]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: android-check
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: contains(github.event.head_commit.message, '[build]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Set up Rust, JDK and NDK
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-linux-android
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npx tauri android init --ci --skip-targets-install
+      - run: node scripts/native-icon.mjs --install android
+      - name: Install compile SDK platform
+        run: |
+          set -euo pipefail
+          compile_sdk=$(sed -n 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' src-tauri/gen/android/app/build.gradle.kts | head -n 1)
+          platform="android-$compile_sdk"
+          if (( compile_sdk >= 37 )); then platform="android-$compile_sdk.0"; fi
+          [[ -d "$ANDROID_HOME/platforms/$platform" ]] || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;$platform"
+      - run: npx tauri android build --debug --ci --apk --target x86_64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  check:
+    needs: build
+    if: always() && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci
+      - name: Get APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=${{ github.run_id }}
+          if [[ "${{ needs.build.result }}" == skipped ]]; then id=$(cat tests/android-check/apk-run); fi
+          gh run download "$id" --repo "$GITHUB_REPOSITORY" -n debug-apk -D apk
+          ls -la apk
+      - name: Start emulator
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          image="system-images;android-35;google_apis;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n check -k "$image" -d pixel_6 --force
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emulator.log 2>&1 &
+          "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          for i in $(seq 1 100); do [[ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done
+          "$ANDROID_HOME/platform-tools/adb" shell settings put global window_animation_scale 0
+          "$ANDROID_HOME/platform-tools/adb" shell settings put global transition_animation_scale 0
+          "$ANDROID_HOME/platform-tools/adb" install -r apk/app-universal-debug.apk
+      - name: Check
+        run: timeout 900 node tests/android-check/check.mjs out
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p out
+          adb logcat -d > out/logcat.txt || true
+          tail -50 emulator.log > out/emulator.txt || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: result
+          path: out
+          retention-days: 1
