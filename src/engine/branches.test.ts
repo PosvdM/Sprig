@@ -491,7 +491,10 @@ describe('an answered question left selected by a merge', () => {
     const merged = await syncDav({ ...ctx.platform, fetch: folder.fetch }, dav, pickLibrary(snap(ctx)))
     await ctx.engine.applyLibrary(pickLibrary(merged))
   }
-  const later = () => new Promise((r) => setTimeout(r, 5))
+  /** Waits until the wall clock has passed the device's logical clock, which runs ahead after several quick changes. */
+  const later = async (ctx: Ctx) => {
+    while (Date.now() <= topic(ctx).updated) await new Promise((r) => setTimeout(r, 1))
+  }
 
   /**
    * Devices A and B share Q1→A1. B, offline, answers Q1 again (B1); A then deletes A1, its only
@@ -506,7 +509,7 @@ describe('an answered question left selected by a merge', () => {
     const a = { ...ma, engine: await createEngine(ma.platform) }
     b.replies.push(() => text('B1'))
     await b.engine.retry(byText(b, 'A1').id)
-    await later()
+    await later(b)
     deleteOne(a, byText(a, 'A1').id)
     expect(path(a)).toEqual(['Q1'])
     expect(topic(a).updated).toBeGreaterThan(topic(b).updated)

@@ -611,6 +611,12 @@ async function verifyCompareToolbarInView(page, shotPrefix) {
   )
 }
 
+/** 滚到顶部。滚动事件在下一帧才派发，等它过去，之后统计滚动事件时不会算进来。 */
+const scrollToTop = (page) => page.locator('.ch-scroll').evaluate(async (el) => {
+  el.scrollTop = 0
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+})
+
 describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurrency: 1 }, () => {
   let vite
   let mockA
@@ -783,6 +789,13 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
       await wrap.locator('button[aria-label="下一上下文版本"]').click()
       assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
       assert.equal(await notice.count(), 0, '之后的操作成功时，已关闭的旧错误不得重新出现')
+
+      // 停止的回答有正文，同样标出当前上下文，也可以重新设为上下文
+      const stopped = wrap.locator('.sp-version').nth(1)
+      await stopped.locator('button[aria-label="当前上下文"]').waitFor()
+      await wrap.locator('button[aria-label="上一上下文版本"]').click()
+      await stopped.locator('button[aria-label="设为上下文"]').click()
+      assert.equal((await wrap.locator('.sp-compare-pager-num').innerText()).trim(), '2/2')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
@@ -1302,9 +1315,7 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
         assert.equal(await page.locator(btnSel).isVisible(), true, `${label} 长对话未跟随时回底按钮应保持可见`)
 
         // 3. 在顶部切到短分支（2 条消息，不再可滚动，scrollTop 仍为 0 无 scroll 事件）：回底按钮隐藏且后续生成恢复跟随
-        await page.locator('.ch-scroll').evaluate((el) => {
-          el.scrollTop = 0
-        })
+        await scrollToTop(page)
         await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
         await page.evaluate(() => {
           const el = document.querySelector('.ch-scroll')
@@ -1357,9 +1368,7 @@ describe('Sprig 对比区顶部上下文切换器与窄屏细节 E2E', { concurr
         }
         await page.locator('.ch-topic-main', { hasText: '顶部删早期消息回归' }).click()
         await page.locator('article.ch-msg.is-user', { hasText: '第二条提问（删除后缩短）' }).waitFor({ state: 'visible' })
-        await page.locator('.ch-scroll').evaluate((el) => {
-          el.scrollTop = 0
-        })
+        await scrollToTop(page)
         await page.locator(btnSel).waitFor({ state: 'visible', timeout: 5000 })
 
         await page.evaluate(() => {

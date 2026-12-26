@@ -13,20 +13,49 @@ import {
 } from './MessageActions'
 
 describe('formatMessageTime', () => {
-  it('formats sentAt as MM/DD HH:mm', () => {
-    const stamp = new Date(2026, 2, 5, 9, 7, 0).getTime()
-    const out = formatMessageTime({ sentAt: stamp, updated: stamp + 60_000 })
+  const at = (h: number, m: number, s = 0, day = 5) => new Date(2026, 2, day, h, m, s).getTime()
+
+  it('shows when a question was sent', () => {
+    const out = formatMessageTime({ role: 'user', status: 'done', sentAt: at(9, 7, 3), updated: at(9, 8) })
     expect(out?.text).toBe('03/05 09:07')
+    expect(out?.title).toBe('2026/03/05 09:07:03 发送')
   })
 
-  it('falls back to updated when sentAt is absent on legacy messages', () => {
+  it('shows when a reply ended, with its start and duration in the title', () => {
+    const reply = { role: 'assistant' as const, sentAt: at(13, 38, 20) + 900, updated: at(15, 0) }
+    const out = formatMessageTime({ ...reply, status: 'done', finishedAt: at(13, 39, 5) + 100 })
+    expect(out?.text).toBe('03/05 13:39')
+    expect(out?.title).toBe('2026/03/05 13:38:20 发送，13:39:05 完成，用时 45 秒')
+    const title = (status: Message['status'], finishedAt: number) => formatMessageTime({ ...reply, status, finishedAt })?.title
+    expect(title('error', at(13, 40, 38))).toBe('2026/03/05 13:38:20 发送，13:40:38 中断，用时 2 分 18 秒')
+    expect(title('cancelled', at(13, 40, 20))).toBe('2026/03/05 13:38:20 发送，13:40:20 停止，用时 2 分')
+    expect(title('done', at(14, 38, 20))).toBe('2026/03/05 13:38:20 发送，14:38:20 完成，用时 1 小时')
+    expect(title('done', at(0, 43, 20, 6))).toBe('2026/03/05 13:38:20 发送，2026/03/06 00:43:20 完成，用时 11 小时 5 分')
+  })
+
+  it('leaves out the start when a reply took no time or its start is unknown', () => {
+    const base = { role: 'assistant' as const, status: 'done' as const, updated: at(15, 0) }
+    expect(formatMessageTime({ ...base, sentAt: at(9, 7), finishedAt: at(9, 7) })?.title).toBe('2026/03/05 09:07:00 完成')
+    expect(formatMessageTime({ ...base, sentAt: at(9, 8), finishedAt: at(9, 7) })?.title).toBe('2026/03/05 09:07:00 完成')
+    expect(formatMessageTime({ ...base, finishedAt: at(9, 7) })?.title).toBe('2026/03/05 09:07:00 完成')
+  })
+
+  it('has no time while a reply is being generated', () => {
+    expect(formatMessageTime({ role: 'assistant', status: 'pending', sentAt: at(9, 7), updated: at(9, 8) })).toBeNull()
+  })
+
+  it('falls back to updated on messages of older versions', () => {
     const stamp = new Date(2026, 10, 19, 21, 35, 0).getTime()
-    const out = formatMessageTime({ updated: stamp })
-    expect(out?.text).toBe('11/19 21:35')
+    const question = formatMessageTime({ role: 'user', status: 'done', updated: stamp })
+    const reply = formatMessageTime({ role: 'assistant', status: 'done', sentAt: stamp - 60_000, updated: stamp })
+    for (const out of [question, reply]) {
+      expect(out?.text).toBe('11/19 21:35')
+      expect(out?.title).toBe('2026/11/19 21:35:00 更新')
+    }
   })
 
   it('returns null for invalid timestamps', () => {
-    expect(formatMessageTime({ updated: Number.NaN })).toBeNull()
+    expect(formatMessageTime({ role: 'user', status: 'done', updated: Number.NaN })).toBeNull()
   })
 })
 
@@ -108,6 +137,12 @@ describe('formatCacheUsage', () => {
       expect(out?.title).toBeTruthy()
       expect(out?.title).not.toMatch(TOOL_OR_MODE_LEAK)
     }
+  })
+
+  it('says that the rate is still to come while a request of a done reply runs', () => {
+    const reply = { role: 'assistant' as const, status: 'done' as const }
+    expect(formatCacheUsage(reply, true)?.title).toBe(formatCacheUsage({ ...reply, status: 'pending' })?.title)
+    expect(formatCacheUsage(reply, false)?.title).not.toBe(formatCacheUsage(reply, true)?.title)
   })
 
   it('ignores cacheUsage on non-done assistant messages and shows placeholder', () => {

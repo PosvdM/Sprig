@@ -261,7 +261,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
     }
   })
 
-  it('2. 流式生成中途取消保留已收到内容，且后续上下文跳过已取消轮次', async () => {
+  it('2. 流式生成中途取消保留已收到内容，后续请求带上保留的片段', async () => {
     mock.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
@@ -298,14 +298,18 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       ])
       assert.equal(aborted, true, '点击停止生成后底层 HTTP 流应被中止')
 
-      // 取消后再发正常消息，断言上下文跳过已取消的轮次
+      // 取消后再发正常消息，断言请求带上已取消回复中保留的片段
       mock.enqueueStreamText(['恢复后的正常回复'], 15)
       await sendAndWait(page, '取消后的下一句')
       assert.equal((await page.locator('article.ch-msg.is-assistant').nth(1).locator('.ch-md').innerText()).trim(), '恢复后的正常回复')
 
       const chats = mock.chatRequests()
       assert.equal(chats.length, 2)
-      assert.deepEqual(chats[1].body.messages, [{ role: 'user', content: '取消后的下一句' }])
+      assert.deepEqual(chats[1].body.messages, [
+        { role: 'user', content: '请开始一段很长的回复' },
+        { role: 'assistant', content: '半途停下的回复片段' },
+        { role: 'user', content: '取消后的下一句' },
+      ])
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

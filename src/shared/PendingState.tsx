@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import { Square } from 'lucide-react'
+import type { GenerationStage } from '../contracts'
 import { elapsedSeconds } from './pending'
 import './shared.css'
 
@@ -52,9 +53,13 @@ const ElapsedSeconds = memo(function ElapsedSeconds({ startedAt }: { startedAt: 
   )
 })
 
+const stageLabels: Record<GenerationStage, string> = { thinking: '正在思考', reconnecting: '连接中断，正在重试' }
+
 export interface PendingStateProps {
   /** Engine-recorded `Snapshot.generation.startedAt` when matched by message ID. */
   startedAt?: number
+  /** `Snapshot.generation.stage` of the same generation. */
+  stage?: GenerationStage
   /** Optional cancel handler for stopping directly from the waiting indicator. */
   onCancel?: () => void
   className?: string
@@ -62,6 +67,7 @@ export interface PendingStateProps {
 
 export const PendingState = memo(function PendingState({
   startedAt,
+  stage,
   onCancel,
   className,
 }: PendingStateProps) {
@@ -79,7 +85,7 @@ export const PendingState = memo(function PendingState({
 
       <span className="sp-pending-text">
         <span className="sp-pending-label" role="status" aria-live="polite" aria-atomic="true">
-          正在等待回复
+          {stage ? stageLabels[stage] : '正在等待回复'}
           {!hasTimer ? '…' : ''}
         </span>
         {hasTimer && <ElapsedSeconds startedAt={startedAt} />}

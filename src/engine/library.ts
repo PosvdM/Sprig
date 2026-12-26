@@ -2,7 +2,7 @@
 import type { Assistant, Library, Message, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
 import { cleanLevels, cleanOverrides, isEffort } from '../reasoning'
 import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
-import { branchChoices, isSentAt, messageCacheUsage } from '../sync/schema'
+import { branchChoices, isMessageTime, messageCacheUsage, messageFinishedAt } from '../sync/schema'
 
 export const DEFAULT_PROVIDER_ID = 'provider-default'
 export const DEFAULT_ASSISTANT_ID = 'assistant-default'
@@ -90,9 +90,9 @@ export function isLibraryShape(value: unknown): boolean {
 
 /**
  * Keeps only the five library arrays and drops malformed rows. A message keeps `sentAt` only when
- * `isSentAt` accepts it, so the views can always format it or fall back to `updated`, and keeps
- * `cacheUsage` only as `messageCacheUsage` returns it. A topic keeps `branchChoices` only as
- * `branchChoices` returns it.
+ * `isMessageTime` accepts it, so the views can always format it or fall back to `updated`, and
+ * keeps `finishedAt` and `cacheUsage` only as `messageFinishedAt` and `messageCacheUsage` return
+ * them. A topic keeps `branchChoices` only as `branchChoices` returns it.
  */
 export function normalize(value: unknown): Library {
   const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
@@ -116,8 +116,12 @@ export function normalize(value: unknown): Library {
     if (key === 'messages') {
       kept = kept.map((r) => {
         let m = r as Message
-        if ('sentAt' in m && !isSentAt(m.sentAt)) {
+        if ('sentAt' in m && !isMessageTime(m.sentAt)) {
           const { sentAt: _invalid, ...rest } = m
+          m = rest
+        }
+        if ('finishedAt' in m && messageFinishedAt(m) === undefined) {
+          const { finishedAt: _invalid, ...rest } = m
           m = rest
         }
         if ('cacheUsage' in m) {

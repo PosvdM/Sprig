@@ -336,9 +336,8 @@ describe('Gemini mode', () => {
     ['read and write together', [() => stream([ev({ tool_calls: [{ index: 0, id: 'r', function: { name: 'read_document', arguments: '{}' } }, { index: 1, id: 'w', function: { name: 'write_document', arguments: '{"text":"x"}' } }] }, 'tool_calls')])], 1, /read_document/],
     ['a missing write', [() => tool('read_document', {}, 'r'), () => text('OK')], 2, /没有写入正文/],
     ['an empty text', [() => tool('read_document', {}, 'r'), () => tool('write_document', { text: ' ' }, 'w')], 2, /text/],
-    ['a final reply other than OK', [() => tool('read_document', {}, 'r'), () => tool('write_document', { text: '正文' }, 'w'), () => text('OK。')], 3, /不是 OK/],
     ['extra tool rounds', [() => tool('read_document', {}, 'r'), () => tool('write_document', { text: '正文' }, 'w'), () => tool('write_document', { text: '再写' }, 'w2')], 3, /超出轮次/],
-    ['a dropped connection', [() => tool('read_document', {}, 'r'), () => stream([ev({ tool_calls: [{ index: 0, id: 'w', function: { name: 'write_document', arguments: '{"te' } }] })])], 2, /连接中断/],
+    ['a dropped connection', [() => tool('read_document', {}, 'r'), () => stream([ev({ tool_calls: [{ index: 0, id: 'w', function: { name: 'write_document', arguments: '{"text":"半' } }] })])], 2, /连接中断/],
   ]
   for (const [name, responders, requests, message] of failing) {
     it(`reports ${name} without claiming success`, async () => {

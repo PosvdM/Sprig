@@ -239,20 +239,24 @@ describe('a reply is done only after it is stored', () => {
     expect(stored.messages.find((m) => m.id === reply(ctx).id)!.status).toBe('error')
   })
 
-  it('does not report a Gemini turn done when the OK trace cannot be stored', async () => {
+  it('does not report a Gemini turn done when its text cannot be stored', async () => {
+    const seen: string[] = []
     const ctx = await setup({
       set: (name, value) => {
         if (name === 'library' && value.includes('"content":"OK"')) throw new Error('disk full')
       },
     })
     useGemini(ctx)
+    ctx.engine.subscribe(() => {
+      const m = reply(ctx)
+      if (m?.role === 'assistant') seen.push(m.status)
+    })
     okTurn(ctx, '正文', 1)
     await ctx.engine.send('写')
-    expect(ctx.calls).toHaveLength(3)
-    expect(reply(ctx)).toMatchObject({ status: 'error', error: '回复保存失败，请重试', text: '正文' })
+    expect(ctx.calls).toHaveLength(2)
+    expect(reply(ctx)).toMatchObject({ status: 'error', error: '正文保存失败', text: '正文' })
+    expect(seen).not.toContain('done')
     expect(ctx.engine.getSnapshot().busy).toBe(false)
-    const stored = JSON.parse(ctx.store.get('library')!) as Library
-    expect(stored.messages.find((m) => m.id === reply(ctx).id)!.status).toBe('pending')
   })
 
   it('stores the Gemini OK trace before reporting done', async () => {
@@ -336,7 +340,7 @@ describe('presets of Gemini-mode assistants', () => {
 })
 
 describe('editing Gemini replies', () => {
-  it('drops an incomplete trace so the edited text is replayed as plain context', async () => {
+  it('completes the trace of a failed reply that had read the document', async () => {
     const ctx = await setup()
     useGemini(ctx)
     ctx.replies.push(() => tool('read_document', {}, 'r'), () => text('不写'))
@@ -347,8 +351,21 @@ describe('editing Gemini replies', () => {
     await ctx.engine.edit(failed.id, '手写正文')
     const edited = reply(ctx)
     expect(edited).toMatchObject({ status: 'done', text: '手写正文' })
-    expect(edited.trace).toBeUndefined()
     expect(edited.error).toBeUndefined()
+    expect(traceComplete(edited.trace)).toBe(true)
+    okTurn(ctx, '第二段', 2)
+    await ctx.engine.send('续写')
+    expect(ctx.calls.at(-3)!.body.messages.slice(1, 7)).toEqual(edited.trace)
+    expect(JSON.stringify(edited.trace)).not.toContain('不写')
+  })
+
+  it('replays the edited text as plain context when the failed reply had not read the document', async () => {
+    const ctx = await setup()
+    useGemini(ctx)
+    ctx.replies.push(() => text('不读'))
+    await ctx.engine.send('写')
+    await ctx.engine.edit(reply(ctx).id, '手写正文')
+    expect(reply(ctx).trace).toBeUndefined()
     okTurn(ctx, '第二段', 2)
     await ctx.engine.send('续写')
     expect(ctx.calls.at(-3)!.body.messages.slice(1, 3)).toEqual([

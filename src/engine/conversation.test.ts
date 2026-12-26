@@ -380,7 +380,7 @@ describe('streamed document', () => {
     expect(path(ctx)[1].trace).toHaveLength(6)
   })
 
-  it('stores a cancelled document with its partial text and never replays it', async () => {
+  it('stores a cancelled document with its partial text and replays it as written', async () => {
     const ctx = await setup()
     toGemini(ctx)
     ctx.replies.push(
@@ -399,11 +399,16 @@ describe('streamed document', () => {
     expect(reopened.getSnapshot().messages.find((m) => m.id === cancelled.id)).toMatchObject({ status: 'cancelled', text: '半截正文' })
     okTurn(ctx, '二', 'r2', 'w2')
     await ctx.engine.send('b')
-    expect(wire(ctx.calls.at(-1)!)).not.toContain('半截')
-    expect(reads(ctx.calls.at(-1)!)).toEqual([doc('b')])
+    // The cancelled turn is now the first one on the path, so it carries the document parts.
+    expect(reads(ctx.calls.at(-1)!)).toEqual([doc('a'), plain('b')])
+    expect(ctx.calls.at(-1)!.body.messages.slice(4, 7)).toEqual([
+      { role: 'assistant', content: null, tool_calls: [{ id: 'w', type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text: '半截正文' }) } }] },
+      { role: 'tool', tool_call_id: 'w', content: JSON.stringify({ saved: true, characters: 4 }) },
+      { role: 'assistant', content: 'OK' },
+    ])
   })
 
-  it('marks an interrupted reply as an error after a restart and skips it', async () => {
+  it('marks an interrupted reply as an error after a restart and skips it when no text was saved', async () => {
     const ctx = await setup()
     ctx.replies.push((call) => abortable(call, [ev({ content: '收到一半' })]))
     const running = ctx.engine.send('a')

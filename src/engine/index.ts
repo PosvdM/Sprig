@@ -1,17 +1,19 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
-import type { Assistant, CacheUsage, Engine, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import type { Assistant, CacheUsage, Engine, GenerationStage, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
 import { cleanLevels, modelLevels, resolveReasoning } from '../reasoning'
 import { documentPreview } from './documentStream'
 import { subtreeIds } from './messageTree'
 import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize, topicModel } from './library'
-import { SafeError, apiRoot, httpError, originOf, readReply, rejectsUsageOption, type Reply, type ToolCall } from './net'
-import { isCacheUsage } from '../sync/schema'
+import { ConnectionError, SafeError, apiRoot, httpError, originOf, readReply, rejectsUsageOption, type Reply, type ToolCall } from './net'
+import { isCacheUsage, isMessageTime } from '../sync/schema'
 
 export { defaultPreset, topicModel } from './library'
 
 const LIBRARY_KEY = 'library'
 const STREAM_SAVE_MS = 1000
+/** Wait before a request that lost its connection is sent again, so a device that just woke up is back on its network. */
+export const RECONNECT_MS = 2000
 const UI_KEY = 'ui'
 /** Marks the title of a topic made by forkTopic; a fork of a fork keeps a single prefix. */
 export const FORK_PREFIX = '分支 · '
@@ -29,8 +31,10 @@ type DocumentParts = { prefix: string; setting: string }
 // request is sent to; the assistant supplies the system prompt and sampling settings. `inject` is
 // set when this turn's own read_document result carries the document parts in requests, because
 // no earlier turn on the path can carry them. `usage` sums the cache use reported by the turn's
-// requests so far, and is null once a request reported none.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; reasoningEffort?: Message['reasoningEffort']; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null }
+// requests so far, and is null once a request reported none. `partial` is the response being read,
+// kept when it breaks off. `started` is set once text was shown, and `reconnected` once a request of
+// the turn was sent again after losing its connection.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; reasoningEffort?: Message['reasoningEffort']; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null; partial?: Reply; started?: boolean; reconnected?: boolean }
 // Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
 type ChoiceSource = 'default' | 'topic' | 'retry'
 
@@ -88,23 +92,52 @@ export function storedRequest(content: unknown): string | undefined {
 }
 
 /**
- * Index of the first read_document result in a trace whose content `storedRequest` accepts, or -1.
- * A tool result answers a call of the assistant step just before it, so a provider that reuses
- * call ids across steps or turns (such as `call_0` for every call) still maps each result to its
- * own call.
+ * Index of the first read_document result in a trace, or -1. A tool result answers a call of the
+ * assistant step just before it, so a provider that reuses call ids across steps or turns (such as
+ * `call_0` for every call) still maps each result to its own call.
  */
-export function readResultIndex(trace: readonly Wire[]): number {
+function readStepIndex(trace: readonly Wire[]): number {
   let calls = new Map<unknown, unknown>()
   for (let i = 0; i < trace.length; i++) {
     const step = trace[i] as any
     if (step?.role === 'assistant') {
       calls = new Map((Array.isArray(step.tool_calls) ? step.tool_calls : []).map((c: any) => [c?.id, c?.function?.name]))
-    } else if (step?.role === 'tool' && calls.get(step.tool_call_id) === 'read_document') {
-      return storedRequest(step.content) === undefined ? -1 : i
-    }
+    } else if (step?.role === 'tool' && calls.get(step.tool_call_id) === 'read_document') return i
   }
   return -1
 }
+
+/** `readStepIndex` when `storedRequest` accepts the content of that result, else -1. */
+export function readResultIndex(trace: readonly Wire[]): number {
+  const at = readStepIndex(trace)
+  return at >= 0 && storedRequest(trace[at].content) !== undefined ? at : -1
+}
+
+const writeReceipt = (text: string) => JSON.stringify({ saved: true, characters: text.length })
+
+/**
+ * A complete trace that says `text` was written, made from the trace of a reply that may have
+ * broken off: its steps up to the read_document result, one write_document call with its receipt,
+ * and the plain reply `closing`. The same input always gives the same steps, so later requests
+ * repeat them unchanged. Undefined when the trace has no read_document result.
+ */
+export function writtenTrace(trace: unknown, text: string, closing: string): Wire[] | undefined {
+  if (!Array.isArray(trace)) return undefined
+  const at = readStepIndex(trace)
+  if (at < 0) return undefined
+  const begun = (Array.isArray(trace[at + 1]?.tool_calls) ? trace[at + 1].tool_calls : []).find((c: any) => c?.function?.name === 'write_document')?.id
+  const callId = typeof begun === 'string' && begun ? begun : `${trace[at].tool_call_id}_write`
+  const out: Wire[] = [
+    ...trace.slice(0, at + 1),
+    { role: 'assistant', content: null, tool_calls: [{ id: callId, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text }) } }] },
+    { role: 'tool', tool_call_id: callId, content: writeReceipt(text) },
+    { role: 'assistant', content: closing },
+  ]
+  return traceComplete(out) ? out : undefined
+}
+
+/** The plain reply that ends a Gemini turn. */
+const closingOf = (p?: Preset) => p?.expected?.trim() || 'OK'
 
 /**
  * A read_document result: the preset's document prefix, the assistant's system prompt and the
@@ -160,8 +193,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   if (!lib.providers.length) lib.providers.push(defaultProvider())
   if (!lib.presets.length) lib.presets.push(defaultPreset())
   if (!lib.assistants.length) lib.assistants.push(defaultAssistant())
-  // A reply still pending at load time was interrupted by closing the app.
-  lib.messages = lib.messages.map((m) => (m.status === 'pending' ? { ...m, status: 'error', error: '应用关闭时回复未完成', updated: now() } : m))
+  // A reply still pending at load time was interrupted by closing the app, some time after its last save.
+  lib.messages = lib.messages.map((m) => (m.status === 'pending' ? { ...m, status: 'error', error: '应用关闭时回复未完成', ...(isMessageTime(m.updated) ? { finishedAt: m.updated } : {}), updated: now() } : m))
 
   let assistantId = ''
   let topicId = ''
@@ -215,6 +248,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     for (const fn of [...listeners]) fn()
   }
 
+  const setStage = (stage?: GenerationStage) => {
+    if (!generation || generation.stage === stage) return
+    const { stage: _before, ...rest } = generation
+    generation = stage ? { ...rest, stage } : rest
+    emit()
+  }
+
   // Writes are serialized; each write stores the newest state, and a failed write rejects its callers.
   let queue: Promise<void> = Promise.resolve()
   const persist = (): Promise<void> => {
@@ -243,6 +283,19 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   const fail = (text: string) => {
     setError(text)
     emit()
+  }
+  /** Stores the library as it is now and tells whether that worked. */
+  const stored = () => persist().then(() => true, () => false)
+  /**
+   * Marks a reply whose text is complete as done and stores it; views show it as pending until the
+   * write has finished. On false the caller records why the reply is not done.
+   */
+  const settle = async (messageId: string, patch: Partial<Message>) => {
+    patchMessage(messageId, { ...patch, status: 'done', finishedAt: Date.now() })
+    finalizing = messageId
+    const ok = await stored()
+    finalizing = ''
+    return ok
   }
 
   const topicsOf = (aid: string) => live(lib.topics).filter((t) => t.assistantId === aid).sort((a, b) => b.updated - a.updated)
@@ -471,24 +524,27 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   }
 
   /**
-   * Request context for the given path; turns without a finished reply are skipped. With `parts`,
-   * the first finished Gemini turn whose trace is complete and has a stored read_document result
-   * carries them in that result, and `injected` is true. The stored traces are not changed.
+   * Request context for the given path. A turn counts when its reply is done, or broke off or was
+   * stopped after some text; other turns are skipped. In Gemini mode a complete trace of a Gemini
+   * reply is replayed as it is, whatever the status of the reply, and any other as `writtenTrace`
+   * makes it from the text and `closing`; a reply without such a trace is sent as plain text. With
+   * `parts`, the first replayed trace that has a stored read_document result carries them in that
+   * result, and `injected` is true. The stored traces are not changed.
    */
-  const contextFor = (history: Message[], mode: Mode, parts?: DocumentParts): { wire: Wire[]; injected: boolean } => {
+  const contextFor = (history: Message[], mode: Mode, closing: string, parts?: DocumentParts): { wire: Wire[]; injected: boolean } => {
     const out: Wire[] = []
     let injected = false
     for (let i = 0; i < history.length; i++) {
       const m = history[i]
       if (m.role !== 'user') continue
       const reply = history[i + 1]
-      if (!reply || reply.role !== 'assistant' || reply.status !== 'done') continue
+      if (reply?.role !== 'assistant' || reply.status === 'pending' || (reply.status !== 'done' && !reply.text.trim())) continue
       i++
-      if (!(mode === 'gemini' && reply.mode === 'gemini' && traceComplete(reply.trace))) {
+      const trace = mode !== 'gemini' || reply.mode !== 'gemini' ? undefined : traceComplete(reply.trace) ? (reply.trace as Wire[]) : writtenTrace(reply.trace, reply.text, closing)
+      if (!trace) {
         out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
         continue
       }
-      const trace = reply.trace as Wire[]
       const at = parts && !injected ? readResultIndex(trace) : -1
       if (at < 0) {
         out.push(...trace)
@@ -565,7 +621,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       })
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') throw e
-      throw new SafeError('无法连接服务')
+      throw new ConnectionError('无法连接服务，请检查网络后重试')
     }
     if (!res.ok) {
       const status = res.status
@@ -582,7 +638,26 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   // Their requests leave the field out and report no cache use.
   const noUsageOption = new Set<string>()
 
-  const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void): Promise<Reply> => {
+  /** Resolves after `ms`; a stop ends the wait as an AbortError. */
+  const pause = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      const stop = () => {
+        clearTimeout(timer)
+        reject(new DOMException('aborted', 'AbortError'))
+      }
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', stop)
+        resolve()
+      }, ms)
+      if (signal.aborted) stop()
+      else signal.addEventListener('abort', stop, { once: true })
+    })
+
+  /**
+   * Sends one request of a turn and reads its response. When the connection fails before any text
+   * of the reply was shown, the request is sent once more; this happens at most once per turn.
+   */
+  const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void = () => undefined): Promise<Reply> => {
     const a = turn.assistant
     if (!find('providers', turn.providerId)) throw new SafeError('模型服务不存在，请重新选择模型')
     if (!turn.model.trim()) throw new SafeError('请先选择模型')
@@ -591,34 +666,55 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (typeof a.temperature === 'number') body.temperature = a.temperature
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
-    const reply: Reply = { content: '', toolCalls: [], finished: false }
     const service = `${turn.providerId}\0${find('providers', turn.providerId)!.baseUrl}\0${turn.model}`
     const post = (usageOption: boolean) =>
       request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body) }, signal, usageOption)
-    let res: Response
-    try {
-      ;({ res } = await post(!noUsageOption.has(service)))
-    } catch (e) {
-      // Sent once more without the field only when the service rejected it by name before
-      // generating anything; any other failure is reported as it is.
-      if (!(e instanceof UsageOptionRejected)) throw e
-      noUsageOption.add(service)
-      ;({ res } = await post(false))
+    const attempt = async (): Promise<Reply> => {
+      const reply: Reply = { content: '', toolCalls: [], finished: false }
+      let res: Response
+      try {
+        ;({ res } = await post(!noUsageOption.has(service)))
+      } catch (e) {
+        // Sent once more without the field only when the service rejected it by name before
+        // generating anything; any other failure is reported as it is.
+        if (!(e instanceof UsageOptionRejected)) throw e
+        noUsageOption.add(service)
+        ;({ res } = await post(false))
+      }
+      if (generation?.stage === 'reconnecting') setStage()
+      turn.partial = reply
+      await readReply(res, reply, () => {
+        onDelta(reply)
+        if (turn.started) setStage()
+        else if (reply.thinking) setStage('thinking')
+      })
+      turn.partial = undefined
+      turn.usage = turn.usage && reply.usage ? { promptTokens: turn.usage.promptTokens + reply.usage.promptTokens, cachedTokens: turn.usage.cachedTokens + reply.usage.cachedTokens } : null
+      return reply
     }
-    ;(turn as any).reply = reply
-    await readReply(res, reply, () => onDelta(reply))
-    turn.usage = turn.usage && reply.usage ? { promptTokens: turn.usage.promptTokens + reply.usage.promptTokens, cachedTokens: turn.usage.cachedTokens + reply.usage.cachedTokens } : null
-    return reply
+    try {
+      return await attempt()
+    } catch (e) {
+      if (!(e instanceof ConnectionError) || turn.started || turn.reconnected) throw e
+      turn.reconnected = true
+      turn.partial = undefined
+      setStage('reconnecting')
+      await pause(RECONNECT_MS, signal)
+      return attempt()
+    }
   }
 
   // Both modes save partial text at the same cadence for recovery after interruption.
-  const streamText = (messageId: string) => {
+  const streamText = (turn: Turn) => {
     let last = ''
     let savedAt = Date.now()
     return (text: string) => {
       if (last === text) return
       last = text
-      patchMessage(messageId, { text })
+      // Blank text before the first word shows nothing, so the reply still counts as waiting.
+      if (!turn.started && !text.trim()) return
+      turn.started = true
+      patchMessage(turn.messageId, { text })
       emit()
       if (Date.now() - savedAt >= STREAM_SAVE_MS) {
         savedAt = Date.now()
@@ -627,21 +723,30 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     }
   }
 
-  const runChat = async (turn: Turn, signal: AbortSignal) => {
+  /** The turn's `cacheUsage` as a patch; sums past the safe integers are left out. */
+  const usageOf = (turn: Turn): Partial<Message> => (isCacheUsage(turn.usage) ? { cacheUsage: { ...turn.usage } } : {})
+
+  /** Runs a chat turn and stores the reply. Resolves to false when the reply could not be stored. */
+  const runChat = async (turn: Turn, signal: AbortSignal): Promise<boolean> => {
     const sys = turn.assistant.system.trim()
     const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
-    const publish = streamText(turn.messageId)
+    const publish = streamText(turn)
     const reply = await complete(turn, messages, false, signal, (r) => publish(r.content))
     publish(reply.content)
+    if (await settle(turn.messageId, usageOf(turn))) return true
+    patchMessage(turn.messageId, { status: 'error', error: '回复保存失败，请重试' })
+    return false
   }
 
   const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
 
   /**
-   * Gemini mode: read_document → write_document → final reply equal to preset.expected.
-   * The caller marks the message done after storing the full trace.
+   * Runs a Gemini turn: read_document → write_document → a plain closing reply. The reply is done
+   * and stored with its full trace as soon as the text was written. The closing request that
+   * follows only lets the provider see the end of the turn, which keeps its prompt cache usable for
+   * the next one, so a failure or a stop there changes nothing. Resolves as `runChat` does.
    */
-  const runGemini = async (turn: Turn, signal: AbortSignal) => {
+  const runGemini = async (turn: Turn, signal: AbortSignal): Promise<boolean> => {
     const p = turn.preset
     if (!p) throw new SafeError(MISSING_PRESET)
     const trace: Wire[] = [{ role: 'user', content: p.instruction }]
@@ -654,14 +759,13 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     let readStep: Wire | undefined
     let readSent = ''
     const sent = () => (readStep ? trace.map((s) => (s === readStep ? { ...s, content: readSent } : s)) : trace)
-    const ask = async (onDelta: (r: Reply) => void = () => undefined) => {
+    const ask = async (onDelta?: (r: Reply) => void) => {
       try {
         return await complete(turn, [...base, ...sent()], true, signal, onDelta)
       } catch (e) {
-        const partial = (turn as any).reply as Reply | undefined
+        const { partial } = turn
         if (partial && (partial.content || partial.toolCalls.length)) trace.push(assistantWire(partial))
         keep()
-        ;(turn as any).reply = undefined
         throw e
       }
     }
@@ -673,7 +777,6 @@ export async function createEngine(platform: Platform): Promise<Engine> {
 
     // Step 1: the model must call read_document alone.
     let r = await ask()
-    ;(turn as any).reply = undefined
     if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有读取文档，直接回复了内容' : '模型没有读取文档', r)
     if (r.toolCalls.length !== 1 || r.toolCalls[0].function.name !== 'read_document') reject('模型没有先单独调用 read_document', r)
     const read = r.toolCalls[0]
@@ -687,14 +790,19 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     keep()
     emit()
 
-    // Preview only the body. A complete, validated call is still required before acknowledging it.
-    const preview = documentPreview()
-    const publish = streamText(turn.messageId)
-    r = await ask(({ toolCalls }) => {
-      const fn = toolCalls[0]?.function
-      if (toolCalls.length === 1 && fn?.name === 'write_document') publish(preview(fn.arguments))
+    // Step 2: preview only the body. A complete, validated call is still required before acknowledging it.
+    const publish = streamText(turn)
+    let preview = documentPreview()
+    let response: Reply | undefined
+    r = await ask((next) => {
+      // A request that was sent again starts its arguments over.
+      if (response !== next) {
+        response = next
+        preview = documentPreview()
+      }
+      const fn = next.toolCalls[0]?.function
+      if (next.toolCalls.length === 1 && fn?.name === 'write_document') publish(preview(fn.arguments))
     })
-    ;(turn as any).reply = undefined
     if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有写入正文，直接回复了内容' : '模型没有写入正文', r)
     const write = r.toolCalls[0] as ToolCall
     if (r.toolCalls.length !== 1 || write.function.name !== 'write_document') reject('模型调用工具的顺序不对', r)
@@ -706,25 +814,32 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     }
     if (typeof text !== 'string' || !text.trim()) reject('write_document 的 text 参数缺失或为空', r)
     trace.push(assistantWire(r))
-    patchMessage(turn.messageId, { text: text as string, trace: trace.map((t) => ({ ...t })) })
-    emit()
-    try {
-      await persist()
-    } catch {
-      trace.push({ role: 'tool', tool_call_id: write.id, content: JSON.stringify({ saved: false }) })
+    turn.started = true
+    const body = text as string
+    const receipt: Wire = { role: 'tool', tool_call_id: write.id, content: writeReceipt(body) }
+    const closing = closingOf(p)
+    if (!(await settle(turn.messageId, { text: body, trace: [...trace, receipt, { role: 'assistant', content: closing }] }))) {
+      trace.push({ ...receipt, content: JSON.stringify({ saved: false }) })
       keep()
       throw new SafeError('正文保存失败')
     }
-    trace.push({ role: 'tool', tool_call_id: write.id, content: JSON.stringify({ saved: true, characters: (text as string).length }) })
-    keep()
+    trace.push(receipt)
+    emit()
 
-    // Step 3: the final plain reply must equal the expected text.
-    r = await ask()
-    ;(turn as any).reply = undefined
-    if (r.toolCalls.length) reject('模型在保存后继续调用工具，超出轮次', r)
-    if (r.content.trim() !== p.expected) reject(`模型最后的回复不是 ${p.expected}`, r)
-    trace.push(assistantWire(r))
-    keep()
+    // Step 3: the closing request.
+    try {
+      r = await complete(turn, [...base, ...sent()], true, signal)
+    } catch {
+      patchMessage(turn.messageId, usageOf(turn))
+      return stored()
+    }
+    // A model that goes on writing had not finished the text it saved.
+    if (r.toolCalls.some((c) => c.function.name === 'write_document')) throw new SafeError('模型在保存后继续调用工具，超出轮次')
+    // The reply is kept as the model wrote it when it matches, so the next request repeats it exactly.
+    if (!r.toolCalls.length && r.content.trim() === closing) trace.push(assistantWire(r))
+    else trace.push({ role: 'assistant', content: closing })
+    patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })), ...usageOf(turn) })
+    return stored()
   }
 
   /**
@@ -749,8 +864,9 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   /**
    * Creates the pending assistant reply under `userMessage` and runs one turn. The model is
    * `choice` when given (a retry), else the topic's override, else the assistant's default; the
-   * reply records the provider and model it is sent to. The engine stays busy until the final
-   * state of the reply is stored; a reply that cannot be stored is marked as an error instead of done.
+   * reply records the provider and model it is sent to. The engine stays busy until the last request
+   * of the turn has ended and the reply is stored; a reply that cannot be stored is marked as an
+   * error instead of done.
    * `index` is the caller's index of the topic when the library has not changed since it was built.
    */
   const generate = async (topic: Topic, userMessage: Message, choice?: ModelChoice, keepSelection = false, index?: TopicIndex) => {
@@ -783,7 +899,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     }
     const problem = mode === 'gemini' && !preset ? MISSING_PRESET : choiceProblem(picked, source)
     // No request is sent on a problem; the reply records why, and retry works once the cause is fixed.
-    const row: Message = problem || !target ? { ...reply, status: 'error', error: problem ?? '请重新选择模型' } : reply
+    const row: Message = problem || !target ? { ...reply, status: 'error', error: problem ?? '请重新选择模型', finishedAt: reply.sentAt } : reply
     upsert('messages', row)
     indexAdd(ix, row)
     // A comparison must not detach the conversation that already follows the original reply.
@@ -806,7 +922,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const prefix = preset && typeof preset.documentPrefix === 'string' ? preset.documentPrefix.trim() : ''
     const setting = assistant.system.trim()
     const parts = mode === 'gemini' && (prefix || setting) ? { prefix, setting } : undefined
-    const context = contextFor(pathTo(ix, userMessage.parentId), mode, parts)
+    const context = contextFor(pathTo(ix, userMessage.parentId), mode, closingOf(preset), parts)
     const turn: Turn = {
       messageId: reply.id,
       topicId: topic.id,
@@ -830,48 +946,29 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     try {
       await persist()
     } catch {
-      patchMessage(reply.id, { status: 'error', error: '保存失败' })
+      patchMessage(reply.id, { status: 'error', error: '保存失败', finishedAt: Date.now() })
       busy = false
       generation = undefined
       activeTopicId = ''
       controller = null
       return fail('保存失败')
     }
-    let ok = false
+    let ok: boolean
     try {
-      if (mode === 'gemini') await runGemini(turn, signal)
-      else await runChat(turn, signal)
-      ok = true
+      ok = await (mode === 'gemini' ? runGemini : runChat)(turn, signal)
     } catch (e) {
-      const partial = (turn as any).reply as Reply | undefined
-      if (partial && mode === 'chat') patchMessage(reply.id, { text: partial.content })
-      if (signal.aborted) patchMessage(reply.id, { status: 'cancelled' })
-      else patchMessage(reply.id, { status: 'error', error: e instanceof SafeError ? e.message : '请求失败' })
+      const text = e instanceof ConnectionError && turn.started ? '连接中断，已保留收到的内容' : e instanceof SafeError ? e.message : '请求失败'
+      patchMessage(reply.id, { finishedAt: Date.now(), ...(signal.aborted ? { status: 'cancelled' } : { status: 'error', error: text }) })
+      ok = await stored()
     }
-    if (ok) {
-      // The sums of all requests of the turn; a sum past the safe integers is left out.
-      const usage = turn.usage
-      patchMessage(reply.id, { status: 'done', ...(isCacheUsage(usage) ? { cacheUsage: { ...usage } } : {}) })
-      finalizing = reply.id
-    }
-    let stored = true
-    try {
-      await persist()
-    } catch {
-      stored = false
-    }
-    finalizing = ''
-    if (!stored) {
-      if (ok) patchMessage(reply.id, { status: 'error', error: '回复保存失败，请重试' })
-      setError('保存失败')
-    }
+    if (!ok) setError('保存失败')
     busy = false
     generation = undefined
     activeTopicId = ''
     controller = null
     emit()
-    // Stores the error state once the disk accepts writes again; success clears the save error.
-    if (!stored) save()
+    // Stores the newest state once the disk accepts writes again; success clears the save error.
+    if (!ok) save()
   }
 
   const guard = (): boolean => {
@@ -991,25 +1088,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         await generate(topic, user)
         return
       }
-      // Editing a reply creates a finished sibling. A complete Gemini trace is kept with the new
-      // text in write_document; an incomplete one is dropped, so the reply is replayed as plain text.
-      // The copy was not generated, so it has no cache use.
+      // Editing a reply creates a finished sibling. A Gemini reply whose trace has a read_document
+      // result gets a complete trace with the new text; any other is replayed as plain text. The
+      // copy was not generated, so it has no cache use and is finished when it is saved.
       const { trace: original, error: _error, cacheUsage: _usage, reasoningEffort: _effort, ...rest } = m
-      let trace: Record<string, unknown>[] | undefined
-      if (m.status === 'done' && traceComplete(original)) {
-        const pendingWrites = new Set<string>()
-        trace = original!.map((step) => {
-          const s = structuredClone(step) as any
-          for (const call of s.tool_calls ?? []) {
-            if (call.function?.name !== 'write_document') continue
-            call.function.arguments = JSON.stringify({ text })
-            pendingWrites.add(call.id)
-          }
-          if (s.role === 'tool' && pendingWrites.delete(s.tool_call_id)) s.content = JSON.stringify({ saved: true, characters: text.length })
-          return s
-        })
-      }
-      const copy: Message = { ...rest, id: id(), sentAt: Date.now(), updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
+      const assistant = find('assistants', topic.assistantId)
+      const trace = writtenTrace(structuredClone(original), text, closingOf(assistant && presetFor(assistant)))
+      const at = Date.now()
+      const copy: Message = { ...rest, id: id(), sentAt: at, finishedAt: at, updated: now(), text, status: 'done', ...(trace ? { trace } : {}) }
       upsert('messages', copy)
       upsert('topics', { ...select(topic, indexTopic(topic.id), copy.id), updated: now() })
       emit()
@@ -1096,14 +1182,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       if (!find('assistants', source.assistantId)) return fail('助手不存在')
       const history = pathTo(indexTopic(source.id), m.id)
       // A reply still being generated or stored is not copied, so the copy never shows a state the original later loses.
-      if (history.some((x) => x.status === 'pending' || x.id === finalizing)) return fail('正在生成回复，请稍候或先停止')
+      if (history.some((x) => x.id === generation?.messageId)) return fail('正在生成回复，请稍候或先停止')
       const tid = id()
       let parentId: string | null = null
       // contextFor replays complete turns. Leave the last question in the composer until sent.
       if (m.role === 'user') history.pop()
       const copies = history.map((x) => {
         const { base: _base, deleted: _deleted, ...rest } = x
-        const copy: Message = { ...structuredClone(rest), id: id(), sentAt: x.sentAt ?? x.updated, updated: now(), topicId: tid, parentId }
+        const copy: Message = { ...structuredClone(rest), id: id(), sentAt: x.sentAt ?? x.updated, ...(x.role === 'assistant' ? { finishedAt: x.finishedAt ?? x.updated } : {}), updated: now(), topicId: tid, parentId }
         parentId = copy.id
         return copy
       })

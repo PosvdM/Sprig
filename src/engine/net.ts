@@ -6,8 +6,9 @@ export type ToolCall = { id: string; type: 'function'; function: { name: string;
 /**
  * `usage`: the prompt cache use from the last usage object the response reported; null when that
  * object lacks a usable prompt or cached token count, absent when the response reported none.
+ * `thinking`: the response has sent some of the model's reasoning. Its text is not kept.
  */
-export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; usage?: CacheUsage | null }
+export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; thinking?: boolean; usage?: CacheUsage | null }
 
 /**
  * The prompt cache use in an OpenAI-compatible `usage` object, or null. The cached count is
@@ -137,6 +138,9 @@ export async function rejectsUsageOption(res: Response, signal?: AbortSignal): P
 /** Thrown for failures whose message is safe to show to the user. */
 export class SafeError extends Error {}
 
+/** The service could not be reached, or the response broke off before it was complete. */
+export class ConnectionError extends SafeError {}
+
 /** Returns the API root ending in /v1, accepting a base URL with or without /v1. */
 export function apiRoot(baseUrl: string): string {
   const url = checkUrl(baseUrl)
@@ -194,6 +198,7 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
     if (!choice) return
     const part = full ? choice.message : choice.delta
     if (part && typeof part.content === 'string') reply.content = full ? part.content : reply.content + part.content
+    if (part?.reasoning_content || part?.reasoning) reply.thinking = true
     for (const [n, call] of (Array.isArray(part?.tool_calls) ? part.tool_calls : []).entries()) {
       const index = typeof call.index === 'number' ? call.index : n
       const slot = (calls[index] ??= { id: '', name: '', args: '' })
@@ -233,7 +238,7 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
       chunk = await reader.read()
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') throw e
-      throw new SafeError('连接中断，已保留收到的内容')
+      throw new ConnectionError('连接中断，请重试')
     }
     buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: !chunk.done })
     if (mode === null && buffer.trim()) mode = buffer.trimStart().startsWith('{') ? 'json' : 'sse'
@@ -253,7 +258,7 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
     try {
       body = JSON.parse(buffer)
     } catch {
-      throw new SafeError('连接中断，已保留收到的内容')
+      throw new ConnectionError('连接中断，请重试')
     }
     if (body?.error) throw new SafeError('服务端返回错误')
     if (body?.usage != null) reply.usage = reportedUsage(body.usage)
@@ -263,5 +268,5 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
     return
   }
   if (buffer.trim()) line(buffer)
-  if (!reply.finished) throw new SafeError('连接中断，已保留收到的内容')
+  if (!reply.finished) throw new ConnectionError('连接中断，请重试')
 }

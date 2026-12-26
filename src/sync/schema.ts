@@ -53,9 +53,18 @@ function isNonEmptyString(value: unknown): value is string {
 /** Largest time a `Date` can hold, in milliseconds. */
 const MAX_DATE_MS = 8.64e15
 
-/** True for a usable `Message.sentAt`: a time in milliseconds that a `Date` can hold. */
-export function isSentAt(value: unknown): value is number {
+/** True for a usable `Message.sentAt` or `Message.finishedAt`: a time in milliseconds that a `Date` can hold. */
+export function isMessageTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_DATE_MS
+}
+
+/**
+ * The message's `finishedAt`, or undefined. It is kept only on a settled assistant reply; as for
+ * `sentAt`, an invalid value is dropped without rejecting the row.
+ */
+export function messageFinishedAt(message: Pick<Message, 'role' | 'status'> & { finishedAt?: unknown }): number | undefined {
+  const { role, status, finishedAt } = message
+  return role === 'assistant' && status !== 'pending' && isMessageTime(finishedAt) ? finishedAt : undefined
 }
 
 /**
@@ -359,7 +368,9 @@ export function sanitizeMessage(raw: unknown): Message | null {
     out.model = raw.model
   }
   if (out.role === 'assistant' && isEffort(raw.reasoningEffort)) out.reasoningEffort = raw.reasoningEffort
-  if (isSentAt(raw.sentAt)) out.sentAt = raw.sentAt
+  if (isMessageTime(raw.sentAt)) out.sentAt = raw.sentAt
+  const finishedAt = messageFinishedAt({ role: out.role, status: out.status, finishedAt: raw.finishedAt })
+  if (finishedAt !== undefined) out.finishedAt = finishedAt
   if (raw.providerId !== undefined) {
     out.providerId = raw.providerId
   }

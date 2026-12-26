@@ -41,7 +41,7 @@ function isPresetRow(row: Row): row is Preset {
  * 旧版同步时会忽略这些字段，同时保留原来的 updated。
  */
 export function legacyDroppedFields(row: Row): readonly string[] {
-  if (isMessageRow(row)) return ['providerId', 'sentAt', 'cacheUsage', 'reasoningEffort']
+  if (isMessageRow(row)) return ['providerId', 'sentAt', 'finishedAt', 'cacheUsage', 'reasoningEffort']
   if (isTopicRow(row)) return ['modelOverride', 'branchChoices', 'reasoningOverrides']
   if ('models' in row) return ['reasoningLevels']
   if ('presetId' in row) return ['reasoningEffort']
