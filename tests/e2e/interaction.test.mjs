@@ -750,6 +750,12 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       await down(x, y)
       await drag(steps.map((dy) => [x, y + dy]))
     }
+    /** 很快地一划。每步之间不等待，等待的时间常比要求的长，会慢到不算快。 */
+    const flick = async (y, ...steps) => {
+      await down(x, y)
+      await drag(steps.map((dy) => [x, y + dy]), 0)
+      await up()
+    }
     const reply = page.locator('article.ch-msg.is-assistant').last()
     const menu = page.getByRole('menu', { name: '消息更多操作' })
     const openMenu = async () => {
@@ -771,8 +777,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal((await menu.boundingBox()).y, box.y)
 
     // 很快地往下一划
-    await pull(box.y + 10, 20, 50, 80)
-    await up()
+    await flick(box.y + 10, 20, 50, 80)
     await menu.waitFor({ state: 'hidden' })
 
     // 慢慢拖过三分之一，也可以从遮罩上往下拖
@@ -798,8 +803,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.waitForTimeout(300)
     assert.equal(await effort.count(), 1)
     assert.equal(await top(), 0)
-    await pull(y + 40, 20, 60, 100)
-    await up()
+    await flick(y + 40, 20, 60, 100)
     await effort.waitFor({ state: 'hidden' })
 
     // 确认框往下拖等于取消
@@ -808,8 +812,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.waitForTimeout(300)
     const ask = await confirm.boundingBox()
     assert.equal(Math.round(ask.y + ask.height), 560)
-    await pull(ask.y + 10, 20, 60, 100)
-    await up()
+    await flick(ask.y + 10, 20, 60, 100)
     await confirm.waitFor({ state: 'hidden' })
     assert.equal(await page.locator('article.ch-msg').count(), count)
 
