@@ -30,8 +30,9 @@ export type Topic = Row & { assistantId: string; title: string; leafId: string |
 // `finishedAt`: only on a settled reply, when its text was complete, or when it failed or was stopped. Older replies
 // without it fall back to `updated`.
 /**
- * Prompt cache use of one generated reply, summed over its requests (one in chat mode, three in
- * Gemini mode) from the usage each provider reported. A failed request is not counted.
+ * Prompt cache use of one generated reply, summed over its requests (one in chat mode; in Gemini
+ * mode one to read, one per write and one to end) from the usage each provider reported. A failed
+ * request is not counted.
  * `promptTokens` is a positive safe integer and `cachedTokens` a safe integer from 0 to
  * `promptTokens`; the hit rate is `cachedTokens / promptTokens`. Absent when any answered request
  * reported no complete usage.
@@ -45,9 +46,9 @@ export type Library = { providers: Provider[]; assistants: Assistant[]; presets:
 // errorSeq: with `error`, increases each time an error is raised, so a view can tell a repeated error from one the
 // user has dismissed; never stored or synced.
 // generation: while busy, the reply being generated and when it started (`Date.now()`); never stored or synced. `stage`
-// is set while its request has shown no text: the model is sending its thinking, or the connection failed and the request
-// is about to be sent again. A Gemini reply is already done while its closing request runs.
-export type GenerationStage = 'thinking' | 'reconnecting'
+// is set while the running request has added no text: the model is sending its thinking, the connection failed and the
+// request is about to be sent again, or a Gemini reply waits for what follows the text written so far.
+export type GenerationStage = 'thinking' | 'reconnecting' | 'more'
 export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string; errorSeq?: number; keyRevision?: number; generation?: { messageId: string; startedAt: number; stage?: GenerationStage } }
 export interface Engine {
   getSnapshot(): Snapshot

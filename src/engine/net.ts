@@ -192,8 +192,18 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
   let mode: 'sse' | 'json' | null = null
   let done = false
   const calls: { id: string; name: string; args: string }[] = []
+  // The call that further chunks with the same index belong to.
+  const slots = new Map<number, (typeof calls)[number]>()
+  // Some services send no id, or one id for all calls of a response. Each call gets its own here,
+  // since the result that answers a call refers to it by id.
   const sync = () => {
-    reply.toolCalls = calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } }))
+    const ids = new Set<string>()
+    reply.toolCalls = calls.map((c, i) => {
+      let id = c.id || `call_${i}`
+      while (ids.has(id)) id += `_${i}`
+      ids.add(id)
+      return { id, type: 'function', function: { name: c.name, arguments: c.args } }
+    })
   }
   const applyChoice = (choice: any, full: boolean) => {
     if (!choice) return
@@ -202,7 +212,13 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
     if (part?.reasoning_content || part?.reasoning) reply.thinking = true
     for (const [n, call] of (Array.isArray(part?.tool_calls) ? part.tool_calls : []).entries()) {
       const index = typeof call.index === 'number' ? call.index : n
-      const slot = (calls[index] ??= { id: '', name: '', args: '' })
+      let slot = slots.get(index)
+      // Some services number every call 0, so a name with another id starts the next call.
+      if (!slot || (slot.id && call.id && call.id !== slot.id && call.function?.name)) {
+        slot = { id: '', name: '', args: '' }
+        slots.set(index, slot)
+        calls.push(slot)
+      }
       if (call.id) slot.id = call.id
       if (call.function?.name) slot.name = full ? call.function.name : slot.name + call.function.name
       if (typeof call.function?.arguments === 'string') slot.args = full ? call.function.arguments : slot.args + call.function.arguments

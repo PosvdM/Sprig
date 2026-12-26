@@ -17,7 +17,7 @@ export const RECONNECT_MS = 2000
 /** Most write_document calls in one turn, so a model that never ends its turn is stopped. */
 export const MAX_WRITES = 100
 /** Why a Gemini reply is incomplete when the service ended the response before the model did. */
-const CUT_SHORT = { length: '达到输出上限，没有写完', content_filter: '后面的内容被服务商拦截，没有写完' }
+const CUT_SHORT = { length: '达到输出上限，没有写完', content_filter: '内容被服务商拦截，没有写完' }
 const UI_KEY = 'ui'
 /** Marks the title of a topic made by forkTopic; a fork of a fork keeps a single prefix. */
 export const FORK_PREFIX = '分支 · '
@@ -160,9 +160,14 @@ export function writtenTrace(trace: unknown, text: string, closing: string): Wir
   let written = ''
   let rest = text
   for (;;) {
-    const calls = callsOf(trace[end])
+    const calls = trace[end]?.role === 'assistant' ? callsOf(trace[end]) : []
     const parts = calls.map((c) => textOf(c) ?? '')
-    const confirmed = calls.length > 0 && calls.every((c, i) => parts[i] && trace[end + 1 + i]?.tool_call_id === c.id && trace[end + 1 + i].content === writeReceipt(parts[i]))
+    const ids = new Set(calls.map((c) => c?.id).filter(Boolean))
+    const answered = (c: any, i: number) => {
+      const step = trace[end + 1 + i]
+      return step?.role === 'tool' && step.tool_call_id === c.id && step.content === writeReceipt(parts[i])
+    }
+    const confirmed = calls.length > 0 && ids.size === calls.length && calls.every((c, i) => parts[i] && answered(c, i))
     const next = confirmed ? parts.reduce(append, written) : ''
     const after = confirmed ? textAfter(text, next) : undefined
     if (after === undefined) break
@@ -717,6 +722,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const service = `${turn.providerId}\0${find('providers', turn.providerId)!.baseUrl}\0${turn.model}`
+    const shown = turn.text
     const post = (usageOption: boolean) =>
       request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body) }, signal, usageOption)
     const attempt = async (): Promise<Reply> => {
@@ -731,18 +737,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         noUsageOption.add(service)
         ;({ res } = await post(false))
       }
-      if (generation?.stage === 'reconnecting') setStage()
+      if (generation?.stage === 'reconnecting') setStage(shown ? 'more' : undefined)
       turn.partial = reply
       await readReply(res, reply, () => {
         onDelta(reply)
-        if (turn.text) setStage()
+        if (turn.text !== shown) setStage()
         else if (reply.thinking) setStage('thinking')
       })
       turn.partial = undefined
       turn.usage = turn.usage && reply.usage ? { promptTokens: turn.usage.promptTokens + reply.usage.promptTokens, cachedTokens: turn.usage.cachedTokens + reply.usage.cachedTokens } : null
       return reply
     }
-    const shown = turn.text
     try {
       return await attempt()
     } catch (e) {
@@ -818,7 +823,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const reject = (text: string, r: Reply): never => {
       trace.push(assistantWire(r))
       keep()
-      throw new SafeError(text)
+      throw new SafeError(r.cut ? CUT_SHORT[r.cut] : text)
     }
 
     // Step 1: the model must call read_document alone.
@@ -854,6 +859,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         if (next.toolCalls.every(isWrite)) publish(next.toolCalls.map((c, i) => (previews[i] ??= documentPreview())(c.function.arguments)).reduce(append, body))
       })
       if (writes && !r.toolCalls.length) {
+        // Not added to the trace, where a plain reply would pass for the end of the turn.
         if (r.cut) throw new SafeError(CUT_SHORT[r.cut])
         break
       }
@@ -866,6 +872,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       finishedAt = Date.now()
       writes += parts.length
       publish(body)
+      setStage('more')
       const receipts = r.toolCalls.map((c, i): Wire => ({ role: 'tool', tool_call_id: c.id, content: writeReceipt(parts[i]) }))
       patchMessage(turn.messageId, { trace: [...trace, ...receipts] })
       if (!(await stored())) {

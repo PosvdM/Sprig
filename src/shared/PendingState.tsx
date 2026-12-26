@@ -53,7 +53,7 @@ const ElapsedSeconds = memo(function ElapsedSeconds({ startedAt }: { startedAt: 
   )
 })
 
-const stageLabels: Record<GenerationStage, string> = { thinking: '正在思考', reconnecting: '连接中断，正在重试' }
+const stageLabels: Record<GenerationStage, string> = { thinking: '正在思考', reconnecting: '连接中断，正在重试', more: '正在等待后面的内容' }
 
 export interface PendingStateProps {
   /** Engine-recorded `Snapshot.generation.startedAt` when matched by message ID. */

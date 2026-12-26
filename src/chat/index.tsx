@@ -173,7 +173,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
       // 到了第一个或最后一个版本，箭头不可用，焦点放到中间的版本数字上。
       if (button) (button.disabled ? el.querySelector<HTMLElement>('.ch-ver-num') : button)?.focus({ preventScroll: true })
     } else if (stick.current) follow()
-  }, [path.length, last?.id, last?.text, streaming?.text, answers, follow, measure])
+  }, [path.length, last?.id, last?.text, streaming?.text, state.generation?.stage, answers, follow, measure])
   // 顶部删除消息或切到短分支时内容变短，但不触发滚动事件，需要重新计算距离。
   useLayoutEffect(() => { if (!stick.current) measure() }, [conv, measure])
   // 键盘弹出、输入框变高或窗口变化时，停在底部的继续停在底部。正在编辑消息时改为让编辑框完整露出来，

@@ -164,11 +164,13 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       const reqCountBeforeEdit = mockA.chatRequests().length
       const editedReply = page.locator('article.ch-msg.is-assistant').nth(0)
       await editedReply.locator('button[aria-label="编辑"]').click()
-      await editedReply.locator('.ch-edit textarea').fill('第一轮手工润色版回答。')
+      await editedReply.locator('.ch-edit textarea').fill('\n　　第一轮手工润色版回答。\n')
       await editedReply.getByRole('button', { name: '保存为新版本' }).click()
 
       assert.equal(mockA.chatRequests().length, reqCountBeforeEdit, '编辑助手回复不得发送网络请求')
       assert.equal((await editedReply.locator('.ch-md').innerText()).trim(), '第一轮手工润色版回答。')
+      const saved = JSON.parse(await page.evaluate(() => localStorage.getItem('sprig:library')))
+      assert.ok(saved.messages.some((m) => m.text === '　　第一轮手工润色版回答。'), '保存时保留首行缩进，去掉首尾的空行')
       assert.equal(await versionNumber(editedReply), '2/2')
       assert.equal(await page.locator('article.ch-msg.is-user').count(), 1)
 
@@ -433,9 +435,8 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       }
 
       stream.release()
-      // 第一段写完后等下一段，仍标为生成中
+      // 第一段写完后接着写下一段，仍标为生成中
       await pending.locator('.ch-md', { hasText: '第一片增量正文，第二片继续拼接，第三片完整收尾。' }).waitFor({ state: 'visible', timeout: 10_000 })
-      assert.equal(await pending.locator('.ch-caret').count(), 1)
       assert.equal(await pending.locator('.sp-message-time').count(), 0)
       await waitIdle(page)
       const final = page.locator('article.ch-msg.is-assistant').first()
@@ -499,7 +500,11 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       mockA.enqueueToolCall({ id: 'dw_1', name: 'write_document', argumentsText: JSON.stringify({ text: '已经保存的正文' }) })
       mockA.enqueueDropped()
       mockA.enqueueDropped()
-      await sendAndWait(page, '写一段')
+      await page.locator('form.ch-compose textarea').fill('写一段')
+      await page.locator('button.ch-send[aria-label="发送"]').click()
+      await pending.locator('.sp-pending', { hasText: '连接中断，正在重试' }).waitFor({ state: 'visible', timeout: 10_000 })
+      assert.ok((await pending.locator('.ch-md').innerText()).startsWith('已经保存的正文'))
+      await waitIdle(page)
       const third = page.locator('article.ch-msg.is-assistant').nth(2)
       assert.equal((await third.locator('.ch-md').innerText()).trim(), '已经保存的正文')
       assert.equal((await third.locator('.ch-msg-err').innerText()).trim(), '连接中断，已保留收到的内容')
@@ -512,6 +517,8 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await page.locator('form.ch-compose textarea').fill('接着写')
       await page.locator('button.ch-send[aria-label="发送"]').click()
       await pending.locator('.ch-md', { hasText: '续写的正文' }).waitFor()
+      await pending.locator('.sp-pending', { hasText: '正在等待后面的内容' }).waitFor()
+      assert.equal(await pending.locator('.ch-caret').count(), 0)
       assert.equal(await page.locator('.ch-topic-busy').count(), 1)
       await page.locator('button.ch-send.is-stop').click()
       await closing.abortedPromise

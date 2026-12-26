@@ -388,7 +388,18 @@ describe('the thinking stage', () => {
     )
     await ctx.engine.send('Q')
     expect(last(ctx).status).toBe('done')
-    expect(stages).toEqual([undefined, 'thinking', undefined])
+    expect(stages).toEqual([undefined, 'thinking', undefined, 'more', 'thinking'])
+  })
+
+  it('gives way to waiting for more once a Gemini reply has text', async () => {
+    const ctx = await setup()
+    setMode(ctx, 'gemini')
+    const stages = stagesOf(ctx)
+    const second = () => stream([ev({ role: 'assistant' }), ev({ reasoning_content: '想' }), callEv('write_document', '{"text":"二"}', 'w2'), ev({}, 'tool_calls'), DONE])
+    ctx.replies.push(() => read(), () => write('一', 'w1'), refused, second, () => text('OK'))
+    await hurry(() => ctx.engine.send('写'))
+    expect(last(ctx)).toMatchObject({ status: 'done', text: '一\n\n二' })
+    expect(stages).toEqual([undefined, 'more', 'reconnecting', 'more', 'thinking', undefined, 'more'])
   })
 })
 
@@ -471,7 +482,7 @@ describe('a Gemini reply is complete when the model confirms it', () => {
       ['a refusal', [() => text('抱歉，我不能继续。')], '模型没有确认写完，正文可能不完整'],
       ['an empty reply', [() => text('')], '模型没有确认写完，正文可能不完整'],
       ['the output limit', [() => stream([ev({}, 'length'), DONE])], '达到输出上限，没有写完'],
-      ['the content filter', [() => stream([ev({ content: '抱歉' }, 'content_filter'), DONE])], '后面的内容被服务商拦截，没有写完'],
+      ['the content filter', [() => stream([ev({ content: '抱歉' }, 'content_filter'), DONE])], '内容被服务商拦截，没有写完'],
     ]
     for (const [name, responders, error] of outcomes) {
       const ctx = await setupGemini()
@@ -481,6 +492,33 @@ describe('a Gemini reply is complete when the model confirms it', () => {
       expect(snap(ctx).busy, name).toBe(false)
       await expectReplayed(ctx, ctx.calls[2])
     }
+  })
+
+  it('says why when the service cut a response short', async () => {
+    const cut = (args: string, reason: string) => () => stream([callEv('write_document', args, 'wc'), ev({}, reason), DONE])
+    const cases: [string, Responder[], string, string][] = [
+      ['the second write', [() => write('一', 'w1'), cut('{"text":"二二', 'length')], '一\n\n二二', '达到输出上限，没有写完'],
+      ['the first write', [cut('{"text":"一', 'content_filter')], '一', '内容被服务商拦截，没有写完'],
+      ['a response without a write', [() => stream([ev({ content: '' }, 'length'), DONE])], '', '达到输出上限，没有写完'],
+    ]
+    for (const [name, responders, body, error] of cases) {
+      const ctx = await setupGemini()
+      ctx.replies.push(() => read(), ...responders)
+      await ctx.engine.send('写')
+      expect(last(ctx), name).toMatchObject({ status: 'error', text: body, error })
+      if (!body) continue
+      // The part that was cut short is replayed as written, after everything that was sent before.
+      const next = ctx.calls.length
+      ctx.replies.push(() => read('rn'), () => write('续', 'wn'), () => text('OK'))
+      await ctx.engine.send('续写')
+      expect(sent(ctx.calls[next]).slice(0, sent(ctx.calls[next - 1]).length), name).toEqual(sent(ctx.calls[next - 1]))
+      expect(traceComplete(sent(ctx.calls[next]).slice(1, -1)), name).toBe(true)
+    }
+    // A whole write counts even when the response was cut right after it.
+    const ctx = await setupGemini()
+    ctx.replies.push(() => read(), cut('{"text":"一"}', 'length'), () => text('OK'))
+    await ctx.engine.send('写')
+    expect(last(ctx)).toMatchObject({ status: 'done', text: '一' })
   })
 
   it('keeps its text when it is stopped after a write', async () => {
@@ -517,6 +555,28 @@ describe('a Gemini reply is complete when the model confirms it', () => {
     expect(writesOf(last(ctx))).toEqual(['一', '二', '三'])
     expect(sent(ctx.calls[2]).slice(-2)).toEqual([0, 1].map((i) => ({ role: 'tool', tool_call_id: `w${i}`, content: JSON.stringify({ saved: true, characters: 1 }) })))
     await expectReplayed(ctx, ctx.calls[3])
+  })
+
+  it('tells the writes of one response apart when the service numbers them badly', async () => {
+    const call = (index: number | undefined, id: string | undefined, t: string) => ({ index, id, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text: t }) } })
+    const together = (...calls: object[]) => [ev({ tool_calls: calls })]
+    const apart = (...calls: object[]) => calls.map((c) => ev({ tool_calls: [c] }))
+    const responses: [string, string[]][] = [
+      ['one id for all', together(call(0, 'call_0', '一'), call(1, 'call_0', '二'), call(2, 'call_0', '三'))],
+      ['no ids', together(call(0, undefined, '一'), call(1, '', '二'), call(2, undefined, '三'))],
+      ['index 0 for all', apart(call(0, 'a', '一'), call(0, 'b', '二'), call(0, 'c', '三'))],
+      ['no index', apart(call(undefined, 'a', '一'), call(undefined, 'b', '二'), call(undefined, 'c', '三'))],
+      ['an index that starts at 1', together(call(1, 'a', '一'), call(2, 'b', '二'), call(3, 'c', '三'))],
+    ]
+    for (const [name, chunks] of responses) {
+      const ctx = await setupGemini()
+      ctx.replies.push(() => read('call_0'), () => stream([...chunks, ev({}, 'tool_calls'), DONE]), () => write('四', 'call_0'), () => text('OK'))
+      await ctx.engine.send('写')
+      expect(last(ctx), name).toMatchObject({ status: 'done', text: '一\n\n二\n\n三\n\n四' })
+      expect(writesOf(last(ctx)), name).toEqual(['一', '二', '三', '四'])
+      expect(traceComplete(last(ctx).trace), name).toBe(true)
+      await expectReplayed(ctx, ctx.calls[3])
+    }
   })
 
   it('starts a new paragraph with each write and keeps its indentation', async () => {
@@ -659,6 +719,15 @@ describe('writtenTrace', () => {
       ['the first paragraph continued', '一一\n\n二', step('w1', '一一\n\n二')],
     ]
     for (const [name, body, steps] of cases) expect(writtenTrace(trace, body, 'OK'), name).toEqual([...opening, ...steps, closing])
+    // A trace that names its calls badly is not trusted beyond the read_document result.
+    const [call, receipt] = step('w1', '一') as any[]
+    const named = (id: unknown) => [{ ...call, tool_calls: [{ ...call.tool_calls[0], id }] }, { ...receipt, tool_call_id: id }]
+    const twice = [{ ...call, tool_calls: [call.tool_calls[0], call.tool_calls[0]] }, receipt, receipt]
+    for (const steps of [named(undefined), named(undefined).slice(0, 1), named(''), twice, [{ ...call, role: 'user' }, receipt]]) {
+      const made = writtenTrace([...opening, ...steps, closing], '一', 'OK')
+      expect(traceComplete(made)).toBe(true)
+      expect(made).toHaveLength(opening.length + 3)
+    }
     // A write that was not confirmed is made again.
     const unsaved = [...opening, ...step('w1', '一'), step('w2', '二')[0], { role: 'tool', tool_call_id: 'w2', content: '{"saved":false}' }]
     expect(writtenTrace(unsaved, '一\n\n二', 'OK')).toEqual(trace)

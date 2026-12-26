@@ -41,6 +41,10 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
   const reply = m.role === 'assistant'
   const pending = m.status === 'pending'
   const hasText = Boolean(m.text.trim())
+  // 正在出字时只显示光标，等待时说明在等什么。
+  const progress = pending && (hasText && !generation?.stage
+    ? <span className="ch-caret" aria-hidden="true" />
+    : <PendingState startedAt={generation?.startedAt} stage={generation?.stage} onCancel={on.cancel} />)
 
   return (
     <article id={'ch-m-' + m.id} className={'ch-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing ? ' is-editing' : '')}>
@@ -57,9 +61,8 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
         <EditBox isReply={reply} initial={m.text} disabled={busy} onCancel={() => on.edit(null)} onSave={text => on.save(m, text)} />
       ) : reply ? (
         <div className="ch-md">
-          {hasText ? <><Markdown text={m.text} />{pending && <span className="ch-caret" aria-hidden="true" />}</>
-            : pending ? <PendingState startedAt={generation?.startedAt} stage={generation?.stage} onCancel={on.cancel} />
-              : m.status !== 'error' && <p className="ch-muted">（没有内容）</p>}
+          {hasText ? <Markdown text={m.text} /> : !pending && m.status !== 'error' && <p className="ch-muted">（没有内容）</p>}
+          {progress}
         </div>
       ) : <div className="ch-bubble"><div className="ch-user-text">{m.text}</div><MessageTime message={m} /></div>}
 
@@ -77,7 +80,7 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
             <Icon label="更多操作" active={menuOpen} onClick={e => on.more(m, e.currentTarget)}><MoreHorizontal size={15} /></Icon>
           </>}
           {switcher}
-          {reply && !pending && <ReplyInfo message={m} generating={Boolean(generation)} model={meta.compare ? undefined : model} provider={provider} />}
+          {reply && !pending && <ReplyInfo message={m} model={meta.compare ? undefined : model} provider={provider} />}
         </div>
       )}
       {!editing && unanswered && <UnansweredQuestionHint />}
@@ -88,17 +91,19 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
 function EditBox({ initial, isReply, disabled, onSave, onCancel }: { initial: string; isReply: boolean; disabled: boolean; onSave: (text: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial)
   const ready = Boolean(text.trim()) && !disabled
+  // 回复的首行缩进属于正文，只去掉开头的空行。
+  const save = () => onSave(isReply ? text.replace(/^\s*\n/, '').trimEnd() : text.trim())
   return (
     <div className="ch-edit">
       <AutoText value={text} onChange={setText} autoFocus label={isReply ? '编辑回复' : '编辑提问'}
         onKeyDown={e => {
           if (e.key === 'Escape') { e.stopPropagation(); onCancel() }
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isImeEnter(e) && ready) { e.preventDefault(); onSave(text.trim()) }
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isImeEnter(e) && ready) { e.preventDefault(); save() }
         }} />
       <div className="ch-edit-act">
         <span>{isReply ? '保存为同级新版本，不重新请求' : '保存后生成新的分支并发送'}</span>
         <button type="button" className="sp-btn" onClick={onCancel}>取消</button>
-        <button type="button" className="sp-btn is-primary" disabled={!ready} onClick={() => onSave(text.trim())}>{isReply ? '保存为新版本' : '保存并发送'}</button>
+        <button type="button" className="sp-btn is-primary" disabled={!ready} onClick={save}>{isReply ? '保存为新版本' : '保存并发送'}</button>
       </div>
     </div>
   )
