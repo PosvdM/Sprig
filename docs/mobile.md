@@ -35,6 +35,8 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 - 普通数据和桌面端一样存在应用数据目录的 `sprig.db`，`rusqlite` 的 `bundled` 特性随应用编译 SQLite。
 - 原生 HTTP（`tauri-plugin-http`）和 `capabilities/default.json` 的地址范围在各平台相同。
 - 安卓的系统返回键由 Tauri 的 `back-button` 事件通知页面，监听它的权限在 `capabilities/android.json` 中，只对安卓生效。应用监听期间系统不处理返回键，所以只在有浮层、设置或侧栏打开时监听。没有用 WebView 的后退历史代替：`canGoBack()` 会跳过未经点按就添加的条目，右滑拉出侧栏时没有点按。
+- 安卓上内容铺满全屏，状态栏、导航栏和软键盘都会盖在网页上。139 起的 WebView 用 `safe-area-inset` 和可视区域[告诉网页](https://developer.android.com/develop/ui/views/layout/webapps/understand-window-insets)要避开多少。更早的不处理键盘，136 以前的还只报告刘海，不报告状态栏和导航栏。在 139 以前的 WebView 上，`src-tauri/android/MainActivity.kt` 因此把网页缩到系统栏和键盘以内。
+- `tauri android init` 生成的工程用模板里的 `MainActivity.kt`，init 后要运行 `node scripts/android-activity.mjs` 替换。生成的文件与脚本记下的模板不同时，脚本报错，不替换。
 - 桌面端单实例插件（`tauri-plugin-single-instance`）只在桌面目标启用，Android 和 iOS 不引入该依赖。
 - `tauri.conf.json` 的窗口尺寸只对桌面端生效。`bundle.targets` 只列了 `nsis`，移动端打包不读取它。
 - `npm run dev` 固定监听 `127.0.0.1:1420`。在 iPhone、iPad 真机上运行 `tauri ios dev` 时，开发服务器需要监听 Tauri CLI 通过 `TAURI_DEV_HOST` 给出的局域网地址，目前的脚本不支持；出包不受影响。
@@ -81,6 +83,7 @@ export NDK_HOME="$ANDROID_HOME/ndk/<版本号>"
 npm ci
 npx tauri android init                              # 生成 src-tauri/gen/android/
 node scripts/native-icon.mjs --install android      # 换上应用图标
+node scripts/android-activity.mjs                   # 换上避开系统栏和软键盘的 MainActivity.kt
 npx tauri android build --apk --target aarch64      # 发布版，未签名
 ```
 

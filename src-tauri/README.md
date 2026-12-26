@@ -9,6 +9,7 @@
 | `src/lib.rs` | 最先注册桌面端单实例插件 `tauri-plugin-single-instance`（`#[cfg(desktop)]`），再注册 `tauri-plugin-http` 和命令 `kv_get`、`kv_set`、`secret_get`、`secret_set` |
 | `src/store.rs` | 普通数据：应用数据目录下的 `sprig.db`，表 `kv(name TEXT PRIMARY KEY, value TEXT)` |
 | `src/secret.rs`、`src/secret/sealed_files.rs` | 秘密：Windows 凭据管理器（DPAPI 按当前用户加密）、macOS 和 iOS 钥匙串，服务名取 `tauri.conf.json` 的 `identifier`（`com.posvdm.sprig`），由 `secret::init` 在启动时设置；Android 用 Keystore 中的 AES 密钥加密，见 [`docs/mobile.md`](../docs/mobile.md#秘密存储) |
+| `android/MainActivity.kt` | 安卓的主 Activity，在旧版 WebView 上让网页避开系统栏和软键盘。由 `scripts/android-activity.mjs` 装进生成的工程，见 [`docs/mobile.md`](../docs/mobile.md#其他平台差异) |
 | `capabilities/android.json` | 只对安卓生效，开放监听系统返回键的两个命令 |
 | `capabilities/default.json` | 主窗口权限，只开放 `http:default`，地址限定为 HTTPS 和回环 HTTP |
 | `src/platform/index.ts` | `createPlatform()`：Tauri 中用 `tauri.ts`，浏览器中用 `browser.ts` |
