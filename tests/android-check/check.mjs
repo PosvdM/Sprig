@@ -33,7 +33,15 @@ const attach = async () => {
   await page.waitForSelector('.ch-scroll')
   await page.evaluate(() => {
     window.touches = []
-    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) addEventListener(type, (e) => { const t = e.changedTouches[0]; window.touches.push([type.slice(5), Math.round(t.clientX), Math.round(t.clientY), e.cancelable, Math.round(e.timeStamp)]) }, { capture: true, passive: true })
+    const side = () => document.querySelector('.ch-side')
+    const look = () => [side()?.style.transform ?? '', side()?.classList.contains('is-open') ? 'open' : '', Math.round(performance.now())]
+    const log = (phase) => (e) => { const t = e.changedTouches[0]; window.touches.push([phase + e.type.slice(5), Math.round(t.clientX), Math.round(t.clientY), e.cancelable ? '可取消' : '不可取消', e.defaultPrevented ? '已取消' : '', Math.round(e.timeStamp), ...look()]) }
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+      addEventListener(type, log('>'), { capture: true, passive: true })
+      addEventListener(type, log('<'), { passive: true })
+    }
+    addEventListener('scroll', (e) => window.touches.push(['scroll', e.target.className ?? 'doc', ...look()]), { capture: true, passive: true })
+    new MutationObserver(() => window.touches.push(['side', ...look()])).observe(side(), { attributes: true })
   })
 }
 /** 等画面不再卡顿：连续 10 帧都在 100ms 以内。 */
@@ -111,13 +119,22 @@ await launch()
 await attach()
 await shot('启动')
 
-// 启动后还没有点过任何地方，直接右滑
+// 冷启动后隔不同时间右滑
 scale = await page.evaluate(() => devicePixelRatio)
-await step('刚启动还在卡顿时右滑', async () => {
-  await swipe(150, 400, 350, 400)
-  const touches = await page.evaluate(() => window.touches)
-  return { 侧栏: (await state()).drawer, 移动次数: touches.filter((t) => t[0] === 'move').length, 触摸: touches.slice(0, 3) }
-})
+for (const wait of [0, 500, 1500, 3000, 6000]) {
+  await sh(`am force-stop ${PKG}`)
+  await sleep(1000)
+  await sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/.MainActivity`)
+  await attach()
+  await sleep(wait)
+  await page.evaluate(() => { window.touches.length = 0; window.touches.push(['info', visualViewport.scale, visualViewport.height, innerWidth, matchMedia('(max-width: 760px)').matches, getSelection()?.type, document.activeElement?.className, Math.round(performance.now())]) })
+  await sh(`input swipe ${px(150, 400)} ${px(350, 400)} 250`)
+  await sleep(900)
+  const line = `冷启动后 ${wait}ms 右滑：侧栏${(await state()).drawer ? '拉出' : '没有拉出'}`
+  results.push(line)
+  console.log(line, JSON.stringify(await page.evaluate(() => window.touches)))
+  if (!(await state()).drawer) { await swipe(150, 400, 350, 400); const again = `  再滑一次：${(await state()).drawer ? '拉出' : '没有拉出'}`; results.push(again); console.log(again) }
+}
 await sh(`am force-stop ${PKG}`)
 await sleep(1000)
 await launch()
