@@ -31,10 +31,9 @@ function formatCachePercent(cachedTokens: number, promptTokens: number): string 
 
 /**
  * The cache hit rate shown at the end of a reply, or null for a user message. Only a done reply
- * with a valid `cacheUsage` gets a number; any other reply shows a dash. `generating`: a request of
- * the reply is still running, which can go on after its text is done.
+ * with a valid `cacheUsage` gets a number; any other reply shows a dash.
  */
-export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }, generating = message.status === 'pending'): FormattedCacheRate | null {
+export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { cacheUsage?: unknown }): FormattedCacheRate | null {
   if (message.role !== 'assistant') return null
   const usage = messageCacheUsage(message)
   if (usage) {
@@ -46,7 +45,7 @@ export function formatCacheUsage(message: Pick<Message, 'role' | 'status'> & { c
     }
   }
   const title =
-    generating
+    message.status === 'pending'
       ? '生成完成后显示缓存命中率'
       : message.status === 'error' || message.status === 'cancelled'
         ? '回复未完成，无缓存命中统计'
@@ -111,8 +110,8 @@ export function MessageTime({ message }: { message: Message }) {
 }
 
 /** 回答末尾的说明：时间、模型、思考等级和缓存命中率。对比卡片的模型和思考等级在卡片顶部，省略 `model`。 */
-export function ReplyInfo({ message, generating, model, provider }: { message: Message; generating?: boolean; model?: string; provider?: string }) {
-  const cache = formatCacheUsage(message, generating)
+export function ReplyInfo({ message, model, provider }: { message: Message; model?: string; provider?: string }) {
+  const cache = formatCacheUsage(message)
   return (
     <span className="sp-reply-info">
       <MessageTime message={message} />

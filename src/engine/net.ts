@@ -7,8 +7,9 @@ export type ToolCall = { id: string; type: 'function'; function: { name: string;
  * `usage`: the prompt cache use from the last usage object the response reported; null when that
  * object lacks a usable prompt or cached token count, absent when the response reported none.
  * `thinking`: the response has sent some of the model's reasoning. Its text is not kept.
+ * `cut`: the service ended the response before the model did, at its output limit or by filtering it.
  */
-export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; thinking?: boolean; usage?: CacheUsage | null }
+export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; thinking?: boolean; cut?: 'length' | 'content_filter'; usage?: CacheUsage | null }
 
 /**
  * The prompt cache use in an OpenAI-compatible `usage` object, or null. The cached count is
@@ -191,22 +192,43 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
   let mode: 'sse' | 'json' | null = null
   let done = false
   const calls: { id: string; name: string; args: string }[] = []
+  // The call that further chunks with the same index belong to.
+  const slots = new Map<number, (typeof calls)[number]>()
+  // Some services send no id, or one id for all calls of a response. Each call gets its own here,
+  // since the result that answers a call refers to it by id.
   const sync = () => {
-    reply.toolCalls = calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } }))
+    const ids = new Set<string>()
+    reply.toolCalls = calls.map((c, i) => {
+      let id = c.id || `call_${i}`
+      while (ids.has(id)) id += `_${i}`
+      ids.add(id)
+      return { id, type: 'function', function: { name: c.name, arguments: c.args } }
+    })
   }
   const applyChoice = (choice: any, full: boolean) => {
     if (!choice) return
     const part = full ? choice.message : choice.delta
     if (part && typeof part.content === 'string') reply.content = full ? part.content : reply.content + part.content
     if (part?.reasoning_content || part?.reasoning) reply.thinking = true
+    const seen = new Set<number>()
     for (const [n, call] of (Array.isArray(part?.tool_calls) ? part.tool_calls : []).entries()) {
       const index = typeof call.index === 'number' ? call.index : n
-      const slot = (calls[index] ??= { id: '', name: '', args: '' })
-      if (call.id) slot.id = call.id
+      const id = call.id ? String(call.id) : ''
+      let slot = slots.get(index)
+      // Some services number every call 0. A name then starts the next call when it comes with
+      // another id, or when this chunk already has a call with that number.
+      if (!slot || (call.function?.name && (seen.has(index) || (slot.id && id && id !== slot.id)))) {
+        slot = { id: '', name: '', args: '' }
+        slots.set(index, slot)
+        calls.push(slot)
+      }
+      seen.add(index)
+      if (id) slot.id = id
       if (call.function?.name) slot.name = full ? call.function.name : slot.name + call.function.name
       if (typeof call.function?.arguments === 'string') slot.args = full ? call.function.arguments : slot.args + call.function.arguments
     }
     if (choice.finish_reason) reply.finished = true
+    if (choice.finish_reason === 'length' || choice.finish_reason === 'content_filter') reply.cut = choice.finish_reason
     sync()
   }
   const line = (text: string) => {

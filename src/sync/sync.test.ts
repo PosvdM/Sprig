@@ -21,6 +21,7 @@ import {
   syncDav,
 } from './index'
 import { decryptSecretsEnvelope } from './crypto'
+import { defaultPreset, LEGACY_WRITING } from '../engine/library'
 
 function makeProvider(overrides: Partial<Provider> = {}): Provider {
   return {
@@ -391,6 +392,20 @@ describe('syncDav plaintext, concurrency, and active state protection', () => {
     // No-op sync on Device B should not issue a third PUT
     const putsBefore = server.putCount
     await syncDav(devB.platform, DEFAULT_DAV, mergedB)
+    expect(server.putCount).toBe(putsBefore)
+  })
+
+  it('does not upload when the remote library only has the preset text of an older version', async () => {
+    const server = createFakeDavServer()
+    const dev = createMemoryPlatform(server.fetch)
+    const local = await syncDav(dev.platform, DEFAULT_DAV, makeLibrary({ presets: [defaultPreset()] }))
+    const file = server.files.get('/sprig/library.v1.json')!
+    // A device with the older version keeps its own text and uploads it.
+    const remote = JSON.parse(file.body)
+    remote.library.presets = [{ ...defaultPreset(), ...LEGACY_WRITING }]
+    server.files.set('/sprig/library.v1.json', { ...file, body: JSON.stringify(remote) })
+    const putsBefore = server.putCount
+    expect((await syncDav(dev.platform, DEFAULT_DAV, local)).presets).toEqual([defaultPreset()])
     expect(server.putCount).toBe(putsBefore)
   })
 
