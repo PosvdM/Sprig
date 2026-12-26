@@ -7,8 +7,9 @@ export type ToolCall = { id: string; type: 'function'; function: { name: string;
  * `usage`: the prompt cache use from the last usage object the response reported; null when that
  * object lacks a usable prompt or cached token count, absent when the response reported none.
  * `thinking`: the response has sent some of the model's reasoning. Its text is not kept.
+ * `cut`: the service ended the response before the model did, at its output limit or by filtering it.
  */
-export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; thinking?: boolean; usage?: CacheUsage | null }
+export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; thinking?: boolean; cut?: 'length' | 'content_filter'; usage?: CacheUsage | null }
 
 /**
  * The prompt cache use in an OpenAI-compatible `usage` object, or null. The cached count is
@@ -207,6 +208,7 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
       if (typeof call.function?.arguments === 'string') slot.args = full ? call.function.arguments : slot.args + call.function.arguments
     }
     if (choice.finish_reason) reply.finished = true
+    if (choice.finish_reason === 'length' || choice.finish_reason === 'content_filter') reply.cut = choice.finish_reason
     sync()
   }
   const line = (text: string) => {

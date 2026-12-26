@@ -62,9 +62,11 @@ const api = http.createServer(async (req, res) => {
     const content = JSON.parse(last.content)
     if (content.request !== undefined) {
       if (String(content.request).includes('跳过写入')) return streamText(req, res, 'OK', 1, 10)
-      const text = `## 春日小记\n\n${content.request}。\n\n风从河面吹来，柳枝刚冒出新芽。`
-      return toolCall(res, 'write_document', { text })
+      return toolCall(res, 'write_document', { text: `## 春日小记\n\n${content.request}。` })
     }
+    // The second write of the turn follows the receipt of the first, which follows the read result.
+    const written = msgs.findLast((m) => m.role === 'tool' && m !== last)
+    if (content.saved === true && JSON.parse(written.content).request !== undefined) return toolCall(res, 'write_document', { text: '风从河面吹来，柳枝刚冒出新芽。' })
     if (content.saved === true) return streamText(req, res, 'OK', 1, 10)
     return streamText(req, res, '无法处理', 1, 10)
   }

@@ -399,7 +399,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
     }
   })
 
-  it('4. 涩涩模式真实分片流式增量显示正文，且全程隐藏工具、步骤、模式标签与 OK', async () => {
+  it('4. 涩涩模式正文分段写入、流式增量显示，且全程隐藏工具、步骤、模式标签与 OK', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
@@ -415,6 +415,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
 
       const stream = mockA.enqueueGeminiControlledStream({
         chunks: ['第一片增量正文，', '第二片继续拼接，', '第三片完整收尾。'],
+        more: ['第二段另起一行。'],
         readId: 'sr_1',
         writeId: 'sw_1',
       })
@@ -432,10 +433,16 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       }
 
       stream.release()
+      // 第一段写完后等下一段，仍标为生成中
+      await pending.locator('.ch-md', { hasText: '第一片增量正文，第二片继续拼接，第三片完整收尾。' }).waitFor({ state: 'visible', timeout: 10_000 })
+      assert.equal(await pending.locator('.ch-caret').count(), 1)
+      assert.equal(await pending.locator('.sp-message-time').count(), 0)
       await waitIdle(page)
       const final = page.locator('article.ch-msg.is-assistant').first()
-      assert.equal((await final.locator('.ch-md').innerText()).trim(), '第一片增量正文，第二片继续拼接，第三片完整收尾。')
+      assert.deepEqual(await final.locator('.ch-md p').allInnerTexts(), ['第一片增量正文，第二片继续拼接，第三片完整收尾。', '第二段另起一行。'])
       assert.ok(!(await final.innerText()).includes('OK'))
+      assert.equal(await final.locator('.ch-msg-err, .ch-caret').count(), 0)
+      assert.equal(mockA.chatRequests().length, 4)
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
@@ -443,7 +450,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
     }
   })
 
-  it('5. 正文出现前断线自动重发一次，涩涩模式收尾请求断线不影响已保存的正文，回复显示完成时间和用时', async () => {
+  it('5. 正文出现前断线自动重发一次，涩涩模式没写完就断线或停止时保留已写的正文，回复显示完成时间和用时', async () => {
     mockA.reset()
     const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
     try {
@@ -486,35 +493,37 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       assert.equal((await second.locator('.ch-msg-err').innerText()).trim(), '连接中断，请重试')
       assert.equal(mockA.chatRequests().length, 4)
 
-      // 涩涩模式：正文保存后，最后等 OK 的请求断开，回复仍然完成
+      // 涩涩模式：写完一段后断开，重发后仍然断开，报错并保留已写的正文
       await page.locator('.ch-mode').getByRole('radio', { name: '涩涩', exact: true }).click()
       mockA.enqueueToolCall({ id: 'dr_1', name: 'read_document', argumentsText: '{}' })
       mockA.enqueueToolCall({ id: 'dw_1', name: 'write_document', argumentsText: JSON.stringify({ text: '已经保存的正文' }) })
       mockA.enqueueDropped()
+      mockA.enqueueDropped()
       await sendAndWait(page, '写一段')
       const third = page.locator('article.ch-msg.is-assistant').nth(2)
       assert.equal((await third.locator('.ch-md').innerText()).trim(), '已经保存的正文')
-      assert.equal(await third.locator('.ch-msg-err').count(), 0)
-      assert.equal(mockA.chatRequests().length, 7, '收尾请求断开后不应重发')
+      assert.equal((await third.locator('.ch-msg-err').innerText()).trim(), '连接中断，已保留收到的内容')
+      assert.equal(mockA.chatRequests().length, 8)
 
-      // 下一轮请求从上一轮的收尾请求接下去。收尾请求没结束时，正文已完成，话题仍标为生成中
+      // 下一轮请求从断开的那次接下去。写完一段后停止，正文保留
       mockA.enqueueToolCall({ id: 'dr_2', name: 'read_document', argumentsText: '{}' })
       mockA.enqueueToolCall({ id: 'dw_2', name: 'write_document', argumentsText: JSON.stringify({ text: '续写的正文' }) })
       const closing = mockA.enqueueHungStream('')
       await page.locator('form.ch-compose textarea').fill('接着写')
       await page.locator('button.ch-send[aria-label="发送"]').click()
-      const fourth = page.locator('article.ch-msg.is-assistant:not(.is-pending)', { hasText: '续写的正文' })
-      await fourth.locator('.sp-message-time').waitFor({ state: 'attached' })
-      assert.equal(await page.locator('button.ch-send.is-stop').count(), 1)
+      await pending.locator('.ch-md', { hasText: '续写的正文' }).waitFor()
       assert.equal(await page.locator('.ch-topic-busy').count(), 1)
       await page.locator('button.ch-send.is-stop').click()
       await closing.abortedPromise
       await waitIdle(page)
       assert.equal(await page.locator('.ch-topic-busy').count(), 0)
-      assert.equal(await fourth.locator('.ch-stopped, .ch-msg-err').count(), 0)
+      const fourth = page.locator('article.ch-msg.is-assistant').nth(3)
+      assert.equal((await fourth.locator('.ch-md').innerText()).trim(), '续写的正文')
+      assert.equal(await fourth.locator('.ch-stopped').count(), 1)
       chats = mockA.chatRequests()
-      assert.deepEqual(chats[7].body.messages, [
-        ...chats[6].body.messages,
+      assert.deepEqual(chats[7].body, chats[6].body)
+      assert.deepEqual(chats[8].body.messages, [
+        ...chats[7].body.messages,
         { role: 'assistant', content: 'OK' },
         { role: 'user', content: '请处理本轮文档。' },
       ])

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Library, Message, Platform, Snapshot } from '../contracts'
 import { mergeLibraries } from '../sync/merge'
 import { messageFinishedAt, parseRemoteLibraryDocument, serializeLibraryDocument } from '../sync/schema'
-import { RECONNECT_MS, createEngine, traceComplete, writtenTrace } from './index'
+import { MAX_WRITES, RECONNECT_MS, createEngine, traceComplete, writtenTrace } from './index'
 
 type Call = { url: string; init: RequestInit; body: any }
 type Responder = (call: Call) => Response | Promise<Response>
@@ -334,24 +334,32 @@ describe('a connection that fails before any text', () => {
     expect(snap(ctx).busy).toBe(false)
   })
 
-  it('is tried again in either step of a Gemini turn, once per turn', async () => {
+  it('is tried again in every request of a Gemini turn that added no text yet, once each', async () => {
     const ctx = await setup()
     setMode(ctx, 'gemini')
-    ctx.replies.push(refused, () => read(), () => write('正文'), () => text('OK'))
-    await hurry(() => ctx.engine.send('一'))
-    expect(last(ctx)).toMatchObject({ status: 'done', text: '正文' })
-
-    // The arguments had begun, but none of the text was there yet; they start over.
-    ctx.replies.push(() => read('r2'), () => stream([callEv('write_document', '{"te', 'lost')]), () => write('第二篇', 'w2'), () => text('OK'))
-    await hurry(() => ctx.engine.send('二'))
-    expect(last(ctx)).toMatchObject({ status: 'done', text: '第二篇' })
+    // The arguments of the lost call had begun, but none of the text was there yet; they start over.
+    const lost = () => stream([callEv('write_document', '{"te', 'lost')])
+    ctx.replies.push(refused, () => read(), lost, () => write('一', 'w1'), refused, () => write('二', 'w2'), () => stream([ev({ content: 'O' })]), () => text('OK'))
+    await hurry(() => ctx.engine.send('写'))
+    expect(last(ctx)).toMatchObject({ status: 'done', text: '一\n\n二' })
+    expect(last(ctx).error).toBeUndefined()
     expect(traceComplete(last(ctx).trace)).toBe(true)
     expect(JSON.stringify(last(ctx).trace)).not.toContain('lost')
-    expect(sent(ctx.calls.at(-2)!)).toEqual(sent(ctx.calls.at(-3)!))
+    // The lost requests were the 1st, 3rd, 5th and 7th.
+    for (const n of [0, 2, 4, 6]) expect(sent(ctx.calls[n + 1]), `request ${n}`).toEqual(sent(ctx.calls[n]))
 
-    ctx.replies.push(refused, () => read('r3'), refused, () => write('不应再发'))
-    await hurry(() => ctx.engine.send('三'))
+    ctx.replies.push(() => read('r3'), refused, refused, () => write('不应再发'))
+    await hurry(() => ctx.engine.send('再写'))
     expect(last(ctx)).toMatchObject({ status: 'error', error: '无法连接服务，请检查网络后重试', text: '' })
+    expect(ctx.replies).toHaveLength(1)
+  })
+
+  it('is not tried again once the request added to the text of a Gemini reply', async () => {
+    const ctx = await setup()
+    setMode(ctx, 'gemini')
+    ctx.replies.push(() => read(), () => write('一', 'w1'), () => stream([callEv('write_document', '{"text":"二', 'w2')]), () => write('不应再发'))
+    await ctx.engine.send('写')
+    expect(last(ctx)).toMatchObject({ status: 'error', error: '连接中断，已保留收到的内容', text: '一\n\n二' })
     expect(ctx.replies).toHaveLength(1)
   })
 })
@@ -384,93 +392,147 @@ describe('the thinking stage', () => {
   })
 })
 
-describe('a Gemini reply is complete once its text is stored', () => {
+describe('a Gemini reply is complete when the model confirms it', () => {
   const setupGemini = async () => {
     const ctx = await setup()
     setMode(ctx, 'gemini')
     return ctx
   }
-  /** Runs a turn up to the closing request, which `closing` answers. */
-  const turn = (ctx: Ctx, closing: Responder, body = '正文') => {
-    ctx.replies.push(() => read('r', usageEv(1000, 100)), () => write(body, 'w', usageEv(1000, 200)), closing)
-    return ctx.engine.send('写')
+  /** The texts of the write_document calls in the trace of a reply. */
+  const writesOf = (m: Message) =>
+    (m.trace as any[]).flatMap((step) => step.tool_calls ?? []).filter((c) => c.function.name === 'write_document').map((c) => JSON.parse(c.function.arguments).text)
+  /** Checks that the next turn repeats `request`, the last one sent after a write, and then the end of that turn. */
+  const expectReplayed = async (ctx: Ctx, request: Call, closing = 'OK') => {
+    const next = ctx.calls.length
+    ctx.replies.push(() => read('rn'), () => write('续', 'wn'), () => text('OK'))
+    await ctx.engine.send('续写')
+    expect(sent(ctx.calls[next])).toEqual([...sent(request), { role: 'assistant', content: closing }, { role: 'user', content: '请处理本轮文档。' }])
   }
 
-  it('is done and stored while the closing request still runs', async () => {
+  it('shows each text as it is written, stores it with its trace, and is done with the closing reply', async () => {
     const ctx = await setupGemini()
-    let closing!: ReturnType<typeof held>
-    const running = turn(ctx, (call) => (closing = held(call, [])).response)
-    await until(() => ctx.calls.length === 3)
-    expect(last(ctx)).toMatchObject({ status: 'done', text: '正文', finishedAt: expect.any(Number) })
+    const open: ReturnType<typeof held>[] = []
+    const hold = (...chunks: string[]): Responder => (call) => {
+      open.push(held(call, chunks))
+      return open.at(-1)!.response
+    }
+    ctx.replies.push(() => read('r', usageEv(1000, 100)), () => write('第一段', 'w1', usageEv(1000, 200)), hold(callEv('write_document', '{"text":"第二', 'w2')), hold())
+    const running = ctx.engine.send('写')
+    await until(() => last(ctx).text === '第一段\n\n第二')
+    expect(last(ctx).status).toBe('pending')
+    expect(storedReply(ctx)).toMatchObject({ status: 'pending', text: '第一段' })
+    expect(writesOf(storedReply(ctx))).toEqual(['第一段'])
+    // The app may be closed now: the text is kept.
+    expect(last(await reopen(ctx))).toMatchObject({ status: 'error', text: '第一段' })
+
+    open[0].release([ev({ tool_calls: [{ index: 0, function: { arguments: '段"}' } }] }), ev({}, 'tool_calls'), usageEv(1000, 300), DONE])
+    await until(() => open.length === 2)
+    expect(last(ctx)).toMatchObject({ status: 'pending', text: '第一段\n\n第二段' })
+    expect(writesOf(storedReply(ctx))).toEqual(['第一段', '第二段'])
     expect(snap(ctx).busy).toBe(true)
-    expect(storedReply(ctx)).toEqual(last(ctx))
-    expect(traceComplete(storedReply(ctx).trace)).toBe(true)
-    // The reply can still become an error, so it is not copied yet.
-    expect(ctx.engine.forkTopic(last(ctx).id)).toBeUndefined()
-    expect(snap(ctx).error).toMatch(/正在生成回复/)
-    // The app may be closed now: nothing is lost.
-    expect(last(await reopen(ctx))).toMatchObject({ status: 'done', text: '正文' })
-    const { finishedAt } = last(ctx)
     await new Promise((r) => setTimeout(r, 10))
-    closing.release([ev({ content: 'OK' }), ev({}, 'stop'), usageEv(1000, 300), DONE])
+    const closing = Date.now()
+    open[1].release([ev({ content: 'OK' }), ev({}, 'stop'), usageEv(1000, 400), DONE])
     await running
     expect(snap(ctx).busy).toBe(false)
-    expect(last(ctx)).toMatchObject({ status: 'done', finishedAt, cacheUsage: { promptTokens: 3000, cachedTokens: 600 } })
+    expect(last(ctx)).toMatchObject({ status: 'done', text: '第一段\n\n第二段', cacheUsage: { promptTokens: 4000, cachedTokens: 1000 } })
+    expect(last(ctx).finishedAt).toBeLessThan(closing)
     expect(storedReply(ctx)).toEqual(last(ctx))
+
+    for (let i = 1; i < ctx.calls.length; i++) expect(sent(ctx.calls[i]).slice(0, sent(ctx.calls[i - 1]).length)).toEqual(sent(ctx.calls[i - 1]))
+    await expectReplayed(ctx, ctx.calls[3])
   })
 
-  it('stays done whatever the closing request returns, and is replayed as finished', async () => {
-    const outcomes: [string, Responder, number][] = [
-      ['another text', () => text('OK。', usageEv(1000, 300)), 600],
-      ['a refusal', () => text('抱歉，我不能继续。', usageEv(1000, 300)), 600],
-      ['nothing', () => text('', usageEv(1000, 300)), 600],
-      ['a second read', () => read('r9', usageEv(1000, 300)), 600],
-      ['an HTTP error', () => new Response('{}', { status: 500 }), 300],
-      ['a refused connection', refused, 300],
-      ['a dropped connection', () => stream([ev({ content: 'O' })]), 300],
-    ]
-    for (const [name, closing, cached] of outcomes) {
+  it('is done with a closing reply that has the expected text, and is replayed with that text alone', async () => {
+    for (const closing of ['OK。', '全部写完了。\nOK']) {
       const ctx = await setupGemini()
-      await turn(ctx, closing)
-      expect(last(ctx), name).toMatchObject({ status: 'done', text: '正文', cacheUsage: { promptTokens: cached === 600 ? 3000 : 2000, cachedTokens: cached } })
-      expect(last(ctx).error, name).toBeUndefined()
-      expect(snap(ctx).error, name).toBeUndefined()
-      expect(ctx.calls, name).toHaveLength(3)
-      ctx.replies.push(() => read('r2'), () => write('续', 'w2'), () => text('OK'))
-      await ctx.engine.send('续写')
-      const before = sent(ctx.calls[2])
-      expect(sent(ctx.calls[3]), name).toEqual([...before, { role: 'assistant', content: 'OK' }, { role: 'user', content: '请处理本轮文档。' }])
+      ctx.replies.push(() => read(), () => write('正文'), () => text(closing))
+      await ctx.engine.send('写')
+      expect(last(ctx)).toMatchObject({ status: 'done', text: '正文' })
+      expect(last(ctx).error).toBeUndefined()
+      await expectReplayed(ctx, ctx.calls[2])
     }
   })
 
   it('keeps the closing reply as the model wrote it when it matches', async () => {
     const ctx = await setupGemini()
-    await turn(ctx, () => text('OK\n'))
-    expect(last(ctx).trace!.at(-1)).toEqual({ role: 'assistant', content: 'OK\n' })
+    ctx.replies.push(() => read(), () => write('正文'), () => text('OK\n'))
+    await ctx.engine.send('写')
+    await expectReplayed(ctx, ctx.calls[2], 'OK\n')
   })
 
-  it('stays done when the closing request is stopped', async () => {
+  it('is an error with its text kept when the turn breaks off after a write, and is replayed as finished', async () => {
+    const outcomes: [string, Responder[], string][] = [
+      ['an HTTP error', [() => new Response('{}', { status: 500 })], '请求失败（HTTP 500，服务端错误）'],
+      ['two refused connections', [refused, refused], '连接中断，已保留收到的内容'],
+      ['two dropped connections', [() => stream([ev({ content: 'O' })]), () => stream([ev({ content: 'O' })])], '连接中断，已保留收到的内容'],
+      ['a second read', [() => read('r9')], '模型调用工具的顺序不对'],
+      ['a write without text', [() => write(' ', 'w9')], 'write_document 的 text 参数缺失或为空'],
+      ['a refusal', [() => text('抱歉，我不能继续。')], '模型没有确认写完，正文可能不完整'],
+      ['an empty reply', [() => text('')], '模型没有确认写完，正文可能不完整'],
+      ['the output limit', [() => stream([ev({}, 'length'), DONE])], '达到输出上限，没有写完'],
+      ['the content filter', [() => stream([ev({ content: '抱歉' }, 'content_filter'), DONE])], '后面的内容被服务商拦截，没有写完'],
+    ]
+    for (const [name, responders, error] of outcomes) {
+      const ctx = await setupGemini()
+      ctx.replies.push(() => read(), () => write('正文'), ...responders)
+      await hurry(() => ctx.engine.send('写'))
+      expect(last(ctx), name).toMatchObject({ status: 'error', text: '正文', error, finishedAt: expect.any(Number) })
+      expect(snap(ctx).busy, name).toBe(false)
+      await expectReplayed(ctx, ctx.calls[2])
+    }
+  })
+
+  it('keeps its text when it is stopped after a write', async () => {
     const ctx = await setupGemini()
-    const running = turn(ctx, (call) => held(call, []).response)
+    ctx.replies.push(() => read(), () => write('正文'), (call) => held(call, [ev({ content: 'O' })]).response)
+    const running = ctx.engine.send('写')
     await until(() => ctx.calls.length === 3)
     ctx.engine.cancel()
     await running
-    expect(last(ctx)).toMatchObject({ status: 'done', text: '正文' })
-    expect(snap(ctx)).toMatchObject({ busy: false })
+    expect(last(ctx)).toMatchObject({ status: 'cancelled', text: '正文' })
+    expect(snap(ctx).busy).toBe(false)
     expect(storedReply(ctx)).toEqual(last(ctx))
+    await expectReplayed(ctx, ctx.calls[2])
   })
 
-  it('is an error when the model goes on writing, with the write step kept as sent for the next turn', async () => {
+  it('repeats every write as the model sent it, also after the turn broke off', async () => {
     for (const [args, beside] of [['{"text":"正文"}', ''], ['{"text": "正文"}', ''], ['{"text":"\\u6b63\\u6587"}', ''], ['{"text":"正文"}', '我来写']]) {
       const ctx = await setupGemini()
-      ctx.replies.push(() => read(), () => stream([ev({ content: beside }), callEv('write_document', args, 'w'), ev({}, 'tool_calls'), DONE]), () => write('后半', 'w9'))
+      const first = () => stream([ev({ content: beside }), callEv('write_document', args, 'w'), ev({}, 'tool_calls'), DONE])
+      ctx.replies.push(() => read(), first, () => write('后半', 'w9'), () => new Response('{}', { status: 500 }))
       await ctx.engine.send('写')
-      expect(last(ctx)).toMatchObject({ status: 'error', text: '正文' })
-      expect(last(ctx).error).toMatch(/超出轮次/)
-      ctx.replies.push(() => read('r2'), () => write('续', 'w2'), () => text('OK'))
-      await ctx.engine.send('续写')
-      expect(sent(ctx.calls[3])).toEqual([...sent(ctx.calls[2]), { role: 'assistant', content: 'OK' }, { role: 'user', content: '请处理本轮文档。' }])
+      expect(last(ctx)).toMatchObject({ status: 'error', text: '正文\n\n后半' })
+      expect(sent(ctx.calls[3]).slice(0, sent(ctx.calls[2]).length)).toEqual(sent(ctx.calls[2]))
+      await expectReplayed(ctx, ctx.calls[3])
     }
+  })
+
+  it('takes several writes from one response', async () => {
+    const ctx = await setupGemini()
+    const pair = ev({ tool_calls: ['一', '二'].map((t, i) => ({ index: i, id: `w${i}`, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text: t }) } })) })
+    ctx.replies.push(() => read(), () => stream([pair, ev({}, 'tool_calls'), DONE]), () => write('三', 'w3'), () => text('OK'))
+    await ctx.engine.send('写')
+    expect(last(ctx)).toMatchObject({ status: 'done', text: '一\n\n二\n\n三' })
+    expect(writesOf(last(ctx))).toEqual(['一', '二', '三'])
+    expect(sent(ctx.calls[2]).slice(-2)).toEqual([0, 1].map((i) => ({ role: 'tool', tool_call_id: `w${i}`, content: JSON.stringify({ saved: true, characters: 1 }) })))
+    await expectReplayed(ctx, ctx.calls[3])
+  })
+
+  it('starts a new paragraph with each write and keeps its indentation', async () => {
+    const ctx = await setupGemini()
+    ctx.replies.push(() => read(), () => write('　　一。\n', 'w1'), () => write('\n \n　　二。', 'w2'), () => write('三。\n四。', 'w3'), () => text('OK'))
+    await ctx.engine.send('写')
+    expect(last(ctx).text).toBe('　　一。\n\n　　二。\n\n三。\n四。')
+  })
+
+  it('stops a model that never ends its turn', async () => {
+    const ctx = await setupGemini()
+    ctx.replies.push(() => read(), ...Array.from({ length: MAX_WRITES + 1 }, (_, i) => () => write(`${i}`, `w${i}`)))
+    await ctx.engine.send('写')
+    expect(last(ctx)).toMatchObject({ status: 'error', error: `已写 ${MAX_WRITES} 段仍未写完，停止继续写入` })
+    expect(last(ctx).text.split('\n\n')).toHaveLength(MAX_WRITES)
+    expect(ctx.calls).toHaveLength(MAX_WRITES + 1)
   })
 })
 
@@ -579,6 +641,27 @@ describe('writtenTrace', () => {
       expect(trace.slice(0, 3)).toEqual(opening)
     }
     expect(writtenTrace(opening, '文', '好')).toEqual(fresh)
+  })
+
+  it('keeps the confirmed writes the text still starts with, and writes the rest at once', () => {
+    const step = (id: string, t: string) => [
+      { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text: t }) } }] },
+      { role: 'tool', tool_call_id: id, content: JSON.stringify({ saved: true, characters: t.length }) },
+    ]
+    const closing = { role: 'assistant', content: 'OK' }
+    const trace = [...opening, ...step('w1', '一'), ...step('w2', '二'), closing]
+    const cases: [string, string, unknown[]][] = [
+      ['unchanged', '一\n\n二', [...step('w1', '一'), ...step('w2', '二')]],
+      ['a paragraph added', '一\n\n二\n\n三', [...step('w1', '一'), ...step('w2', '二'), ...step('call_0_write3', '三')]],
+      ['the last paragraph changed', '一\n\n贰', [...step('w1', '一'), ...step('w2', '贰')]],
+      ['the last paragraph removed', '一', step('w1', '一')],
+      ['the first paragraph changed', '壹\n\n二', step('w1', '壹\n\n二')],
+      ['the first paragraph continued', '一一\n\n二', step('w1', '一一\n\n二')],
+    ]
+    for (const [name, body, steps] of cases) expect(writtenTrace(trace, body, 'OK'), name).toEqual([...opening, ...steps, closing])
+    // A write that was not confirmed is made again.
+    const unsaved = [...opening, ...step('w1', '一'), step('w2', '二')[0], { role: 'tool', tool_call_id: 'w2', content: '{"saved":false}' }]
+    expect(writtenTrace(unsaved, '一\n\n二', 'OK')).toEqual(trace)
   })
 
   it('needs a read_document result', () => {

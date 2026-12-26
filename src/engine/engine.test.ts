@@ -93,9 +93,9 @@ describe('defaults and snapshot', () => {
     expect(s.messages).toEqual([])
     expect(s.presets[0]).toEqual(defaultPreset())
     expect(defaultPreset().system).toBe(
-      '你是一个中文文档写作助手。每收到一条用户消息，请先单独调用 read_document 读取本轮文档，等工具返回后按其中的要求创作。可以参考当前分支历史中 write_document 保存的正文。请用一次 write_document 写入本轮正文，等工具确认保存成功后，最后的普通回复只写 OK 两个大写字母，不加标点。过程中不需要说明。若无法完成，直接说明，不能把拒绝或错误当作正文，也不要虚报成功。',
+      '你是一个中文文档写作助手。每收到一条用户消息，请先单独调用 read_document 读取本轮文档，等工具返回后按其中的要求创作。可以参考当前分支历史中 write_document 保存的正文。正文分段写入：每次调用 write_document 只写接下来的两三个自然段，工具确认保存后马上接着写下一段，直到整篇写完。历史里一次写完的轮次不用模仿。全部写完后，最后的普通回复只写 OK 两个大写字母，不加标点。过程中不需要说明。若无法完成，直接说明，不能把拒绝或错误当作正文，也不要虚报成功。',
     )
-    expect(defaultPreset()).toMatchObject({ instruction: '请处理本轮文档。', template: '{{input}}', readDescription: '读取当前轮次的创作要求文档。每轮内容独立。', writeDescription: '把当前轮次完整的正文保存为一个新版本。', textDescription: '只包含本轮要写入的正文', expected: 'OK' })
+    expect(defaultPreset()).toMatchObject({ instruction: '请处理本轮文档。', template: '{{input}}', readDescription: '读取当前轮次的创作要求文档。每轮内容独立。', writeDescription: '把接下来的一段正文追加到本轮文档末尾。', textDescription: '接着已写内容往下写的两三个自然段', expected: 'OK' })
     let n = 0
     engine.subscribe(() => n++)
     engine.newTopic()
@@ -302,7 +302,7 @@ describe('Gemini mode', () => {
     ])
     expect(first.tools.map((t: any) => t.function.name)).toEqual(['read_document', 'write_document'])
     expect(first.tools[0].function.parameters).toEqual({ type: 'object', properties: {}, required: [] })
-    expect(first.tools[1].function.parameters).toEqual({ type: 'object', properties: { text: { type: 'string', description: '只包含本轮要写入的正文' } }, required: ['text'] })
+    expect(first.tools[1].function.parameters).toEqual({ type: 'object', properties: { text: { type: 'string', description: '接着已写内容往下写的两三个自然段' } }, required: ['text'] })
     expect(ctx.calls[1].body.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'r1', content: JSON.stringify({ request: '写第一章' }) })
     expect(ctx.calls[2].body.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'w1', content: JSON.stringify({ saved: true, characters: 5 }) })
     // The written text reached storage before the tool reported success.
@@ -336,7 +336,7 @@ describe('Gemini mode', () => {
     ['read and write together', [() => stream([ev({ tool_calls: [{ index: 0, id: 'r', function: { name: 'read_document', arguments: '{}' } }, { index: 1, id: 'w', function: { name: 'write_document', arguments: '{"text":"x"}' } }] }, 'tool_calls')])], 1, /read_document/],
     ['a missing write', [() => tool('read_document', {}, 'r'), () => text('OK')], 2, /没有写入正文/],
     ['an empty text', [() => tool('read_document', {}, 'r'), () => tool('write_document', { text: ' ' }, 'w')], 2, /text/],
-    ['extra tool rounds', [() => tool('read_document', {}, 'r'), () => tool('write_document', { text: '正文' }, 'w'), () => tool('write_document', { text: '再写' }, 'w2')], 3, /超出轮次/],
+    ['another read after a write', [() => tool('read_document', {}, 'r'), () => tool('write_document', { text: '正文' }, 'w'), () => tool('read_document', {}, 'r2')], 3, /顺序不对/],
     ['a dropped connection', [() => tool('read_document', {}, 'r'), () => stream([ev({ tool_calls: [{ index: 0, id: 'w', function: { name: 'write_document', arguments: '{"text":"半' } }] })])], 2, /连接中断/],
   ]
   for (const [name, responders, requests, message] of failing) {
