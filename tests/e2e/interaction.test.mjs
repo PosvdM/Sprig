@@ -652,6 +652,18 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal(await title(), '模型服务')
     assert.equal(await name.inputValue(), '没保存的名称')
     assert.ok(await name.evaluate((el) => el === document.activeElement))
+
+    // 输入框正好在底部固定的保存栏后面，获得焦点后移到它上面
+    await page.setViewportSize({ width: 390, height: 480 })
+    const last = dialog.locator('.sp-body input').last()
+    const covered = () => last.evaluate((el) => el.getBoundingClientRect().bottom > el.closest('.sp-dialog').querySelector('.sp-actions').getBoundingClientRect().top)
+    await last.evaluate((el) => {
+      const body = el.closest('.sp-body')
+      body.scrollTop += el.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom + 4
+    })
+    assert.equal(await covered(), true)
+    await last.evaluate((el) => el.focus())
+    assert.equal(await covered(), false)
   }))
 
   it('17. 手机：系统返回键每次关闭最后打开的一层', () => withPage(phone, async (page) => {
