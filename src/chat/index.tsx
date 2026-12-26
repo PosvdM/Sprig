@@ -110,13 +110,14 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const { topic, path } = conv
   const leaves = useMemo(() => leafCount(conv), [conv])
   const carried = useMemo(() => new Set(carriedTurns(path).flat()), [path])
-  /** 当前路径上第 `i` 条所在的轮次不会发给模型时，这一轮在末尾还是中间。提问和回答都不发时只标在回答上。 */
+  /** 当前路径上第 `i` 条所在的轮次不会发给模型时，应显示的说明。提问和回答都不发时只标在回答上。 */
   const leftOut = (i: number) => {
     const [m, next] = [path[i], path[i + 1]]
     if (carried.has(m) || m.status === 'pending' || next?.role === 'assistant') return undefined
-    if (next) return 'middle'
     const open = openQuestion(path)
-    return open && (open !== m || !conv.children(m.id).length) ? 'end' : undefined
+    // 提问已删除、只剩回答时，没有可以另建版本的提问，说明和中间的轮次一样。
+    if (next || !open) return 'middle'
+    return open !== m || !conv.children(m.id).length ? 'end' : undefined
   }
   const model = useMemo(() => resolveEffectiveModel(assistant, topic, providers), [assistant, topic, providers])
 

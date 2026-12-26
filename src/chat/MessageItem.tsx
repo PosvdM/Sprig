@@ -32,7 +32,7 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
   menuOpen: boolean
   /** 正在生成的是这条回复时，引擎记录的开始时间和当前阶段。 */
   generation?: Snapshot['generation']
-  /** 这一轮不会发给模型时，在当前路径的末尾还是中间。 */
+  /** 这一轮不会发给模型时的说明，`end` 表示末尾的提问还没有回答。 */
   left?: 'end' | 'middle'
   /** 有多个版本时，操作栏末尾的切换器。对比卡片的切换器在整组下方。 */
   switcher?: ReactNode

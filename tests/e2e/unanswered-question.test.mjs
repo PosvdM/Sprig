@@ -545,6 +545,21 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
       assert.deepEqual(mockA.chatRequests().at(-1).body.messages.map((m) => m.content), ['断在中途的提问', '断在中途的回答', '接着写'])
       assert.deepEqual(await hints(page), ['', SKIPPED_HINT, '', SKIPPED_HINT, SKIPPED_HINT, '', '', '', ''])
 
+      // 一台设备删掉提问，另一台在同步前重答，合并后只剩回答
+      await page.evaluate(() => {
+        const library = JSON.parse(localStorage.getItem('sprig:library'))
+        const { topicId } = JSON.parse(localStorage.getItem('sprig:ui'))
+        library.messages = [
+          { id: 'gone', updated: 1, topicId, parentId: null, role: 'user', text: '', deleted: true, status: 'done', mode: 'chat' },
+          { id: 'alone', updated: 2, sentAt: 2, topicId, parentId: 'gone', role: 'assistant', text: '只剩回答', status: 'done', mode: 'chat' },
+        ]
+        library.topics = library.topics.map((t) => (t.id === topicId ? { ...t, leafId: 'alone', updated: t.updated + 1 } : t))
+        localStorage.setItem('sprig:library', JSON.stringify(library))
+      })
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.locator('#ch-m-alone').waitFor()
+      assert.deepEqual(await hints(page), [SKIPPED_HINT])
+
       guards.assertClean(getBlockedExternalUrls)
     } finally {
       await context.close()
