@@ -1,10 +1,11 @@
 /* 消息时间、并排对比和未回答提问的样式。颜色和圆角变量见 src/app/theme.css。 */
 
 .sp-message-time, .sp-reply-info { font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--c-muted); user-select: none; }
-/* 回答末尾的时间、模型、思考等级和缓存命中率，用间隔号分开。 */
-.sp-reply-info { display: inline-flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+/* 回答末尾的时间、模型、思考等级和缓存命中率，用间隔号分开。左边多占一个间隔号的宽度并裁掉，折行后行首的间隔号就不显示。 */
+.sp-reply-info { --sp-dot: 15px; display: inline-flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: calc(100% + var(--sp-dot)); margin-left: calc(-1 * var(--sp-dot)); clip-path: inset(0 0 0 var(--sp-dot)); }
 .sp-reply-info > * { min-width: 0; white-space: nowrap; }
-.sp-reply-info > * + *::before { content: "·"; margin: 0 6px; color: var(--c-muted); }
+.sp-reply-info > :first-child { margin-left: var(--sp-dot); }
+.sp-reply-info > * + *::before { content: "·"; display: inline-block; width: var(--sp-dot); text-align: center; color: var(--c-muted); }
 .sp-reply-info .sp-message-time { color: var(--c-ink-2); }
 .sp-reply-model { overflow: hidden; text-overflow: ellipsis; }
 .sp-effort-tag { white-space: nowrap; color: var(--c-muted); user-select: none; }

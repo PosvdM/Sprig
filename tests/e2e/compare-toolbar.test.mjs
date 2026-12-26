@@ -1483,10 +1483,31 @@ describe('Sprig 对比区版本切换器与窄屏细节 E2E', { concurrency: 1 }
       await sendAndWait(page, '接着丙版问')
       assert.deepEqual(mockA.chatRequests().at(-1).body.messages.filter((m) => m.role !== 'system').map((m) => m.content), ['第一轮提问', long('丙版', 14), '接着丙版问'])
 
+      // 用键盘切换时焦点留在原来的按钮上。到了第一个版本，箭头不可用，焦点换到版本数字
+      const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim())
+      await switcher.getByRole('button', { name: '上一版本' }).focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await versionNumber(switcher), '2/3')
+      assert.equal(await focused(), '上一版本')
+      await page.keyboard.press('Enter')
+      assert.match(await focused(), /^第 1 个版本/)
       // 原来的后续还在甲版的分支里
-      await switcher.getByRole('button', { name: '上一版本' }).click()
-      await switcher.getByRole('button', { name: '上一版本' }).click()
       assert.equal(await page.locator('article.ch-msg.is-user').nth(1).locator('.ch-user-text').innerText(), '接着甲版问')
+      // 从版本列表里选，关闭后焦点回到版本数字
+      await page.keyboard.press('Enter')
+      const list = page.getByRole('dialog', { name: /^同级版本列表/ })
+      await list.waitFor()
+      await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'option')
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Enter')
+      await list.waitFor({ state: 'hidden' })
+      assert.equal(await versionNumber(switcher), '2/3')
+      assert.match(await focused(), /^第 2 个版本/)
+      await switcher.getByRole('button', { name: '并排' }).focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await focused(), '单独')
+      await page.keyboard.press('Enter')
+      assert.equal(await focused(), '并排')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

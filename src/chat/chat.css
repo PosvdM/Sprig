@@ -129,7 +129,7 @@
 
 .ch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; min-height: 28px; margin: 6px 0 0 -7px; }
 .ch-tools .ch-icon { width: 28px; height: 28px; }
-.ch-tools .sp-reply-info { margin-left: 8px; }
+.ch-tools .sp-reply-info { margin-left: calc(8px - var(--sp-dot)); }
 /* 提问的操作平时隐藏，但一直占位，悬停显现时不改变布局。这一行就是提问和回答之间的间距。 */
 .ch-msg.is-user .ch-tools { justify-content: flex-end; max-width: 100%; margin: 2px 0 0; opacity: 0; transition: opacity .15s; }
 .ch-msg.is-user:is(:hover, :focus-within) .ch-tools, .ch-msg.is-user .ch-tools:has(.ch-ver, .sp-retry-question, .is-on) { opacity: 1; }
@@ -276,7 +276,7 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-btree { --row: 42px; }
   .ch-tree-head .ch-icon { width: 38px; height: 38px; }
   .ch-tools { margin-left: -10px; }
-  .ch-tools .sp-reply-info { margin-left: 10px; }
+  .ch-tools .sp-reply-info { margin-left: calc(10px - var(--sp-dot)); }
   .ch-tools .ch-icon { width: 36px; height: 36px; }
   .ch-ver, .ch-ver button, .ch-view { height: 32px; }
   .ch-ver button:not(.ch-ver-num) { width: 32px; }
@@ -290,7 +290,7 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-topic:not(.is-on) > .ch-icon { position: absolute; pointer-events: none; }
   .ch-topic.is-on > .ch-icon { opacity: 1; }
   .ch-topic.is-on > .ch-topic-main { padding-right: 4px; }
-  .ch-topic .ch-topic-end { visibility: visible !important; }
+  .ch-topic:is(.is-on, :not(:has(> .ch-icon:is(:focus-visible, .is-on)))) .ch-topic-end { visibility: visible !important; }
 }
 /* 手机弹出键盘时收起输入框下的选项，把高度留给正文。键盘已盖住屏幕底部，不再需要安全区。 */
 @media (hover: none) and (max-width: 760px), (hover: none) and (max-height: 480px) {

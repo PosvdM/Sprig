@@ -14,7 +14,7 @@ import { MessageItem, type MessageActions } from './MessageItem'
 import { Icon, Sprig } from './parts'
 import { Sidebar } from './Sidebar'
 import { conversation, leafCount, redactText, topicsOf } from './tree'
-import { useDrawerSwipe } from './useDrawerSwipe'
+import { isZoomed, useDrawerSwipe } from './useDrawerSwipe'
 import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
 
@@ -46,13 +46,15 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
     let tallest = 0
     const fit = () => {
       const { clientWidth, clientHeight: full } = document.documentElement
-      const still = Math.abs(vv.scale - 1) < 0.01
+      const still = !isZoomed()
       const shrunk = still && full - vv.height > 80
       el.style.height = shrunk ? vv.height + 'px' : ''
       el.style.transform = shrunk ? `translateY(${vv.offsetTop}px)` : ''
       const active = document.activeElement
       const typing = el.contains(active) && Boolean(active?.matches('textarea, input'))
-      tallest = typing && clientWidth === width ? Math.max(tallest, full) : full
+      // 键盘弹出时转屏，还不知道新方向上没有键盘时有多高，用原来的宽度估计。
+      const before = clientWidth === width ? tallest : el.hasAttribute('data-keyboard') ? width : 0
+      tallest = typing ? Math.max(full, before) : full
       width = clientWidth
       el.toggleAttribute('data-keyboard', still && tallest - vv.height > 120)
     }
@@ -158,32 +160,46 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     setAway(false)
     el.scrollTo({ top: el.scrollHeight, behavior })
   }, [])
-  // 切换版本或显示方式后，版本切换器留在原来的屏幕位置，可以在原处接着点。
-  const held = useRef<{ switcher: string; top: number } | null>(null)
-  const switcherTop = (parentId: string) =>
-    scroller.current?.querySelector(`[data-switch="${CSS.escape(parentId)}"]`)?.getBoundingClientRect().top
+  // 切换版本或显示方式会换掉版本切换器。新的留在原来的屏幕位置，焦点留在原来的按钮上，可以在原处接着操作。
+  const held = useRef<{ parentId: string; top: number; button: number } | null>(null)
+  const switcherOf = (parentId: string) => scroller.current?.querySelector(`[data-switch="${CSS.escape(parentId)}"]`)
   const holdSwitch = (m: Message) => {
-    const switcher = m.parentId ?? ''
-    const top = switcherTop(switcher)
-    held.current = top === undefined ? null : { switcher, top }
+    const parentId = m.parentId ?? ''
+    const el = switcherOf(parentId)
+    if (!el) return
+    const from = versions?.anchorEl ?? document.activeElement
+    held.current = { parentId, top: el.getBoundingClientRect().top, button: Array.from(el.querySelectorAll('button')).findIndex(b => b === from) }
+    // 选中的版本没变时不会重新布局，这次记录作废。
+    requestAnimationFrame(() => { held.current = null })
   }
   useLayoutEffect(() => { follow() }, [state.topicId, follow])
   useLayoutEffect(() => {
     const before = held.current
     held.current = null
-    const top = before && switcherTop(before.switcher)
-    if (before && scroller.current && typeof top === 'number') {
-      scroller.current.scrollTop += top - before.top
+    const el = before && switcherOf(before.parentId)
+    if (before && el && scroller.current) {
+      scroller.current.scrollTop += el.getBoundingClientRect().top - before.top
       measure()
+      const button = el.querySelectorAll('button')[before.button]
+      // 到了第一个或最后一个版本，箭头不可用，焦点放到中间的版本数字上。
+      if (button) (button.disabled ? el.querySelector<HTMLElement>('.ch-ver-num') : button)?.focus({ preventScroll: true })
     } else if (stick.current) follow()
   }, [path.length, last?.id, last?.text, streaming?.text, answers, follow, measure])
   // 顶部删除消息或切到短分支时内容变短，但不触发滚动事件，需要重新计算距离。
   useLayoutEffect(() => { if (!stick.current) measure() }, [conv, measure])
-  // 键盘弹出、输入框变高或窗口变化时，停在底部的继续停在底部。
+  // 键盘弹出、输入框变高或窗口变化时，停在底部的继续停在底部。正在编辑消息时改为让编辑框完整露出来。
   useEffect(() => {
     const el = scroller.current
     if (!el) return
-    const observer = new ResizeObserver(() => { if (stick.current) follow(); else measure() })
+    let height = el.clientHeight
+    const observer = new ResizeObserver(() => {
+      const shrunk = el.clientHeight < height
+      height = el.clientHeight
+      const box = el.querySelector('.ch-edit:focus-within')
+      if (!box) return stick.current ? follow() : measure()
+      if (shrunk && box.clientHeight < height) box.scrollIntoView({ block: 'nearest' })
+      measure()
+    })
     observer.observe(el)
     return () => observer.disconnect()
   }, [follow, measure])
@@ -220,10 +236,9 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
 
   const retry = (m: Message, choice?: ModelChoice) => {
     if (state.busy) return
+    if (m.role === 'user') stick.current = true
     // 单独显示时直接切到新回答，它就是对话的末尾。并排显示时保留原来的上下文，由用户比较后再选。
-    const select = answers === 'single'
-    if (m.role === 'user' || select) stick.current = true
-    run(() => engine.retry(m.id, choice, { select }))
+    run(() => engine.retry(m.id, choice, { select: answers === 'single' }))
   }
 
   const locate = (id: string) => {

@@ -134,6 +134,7 @@ export function useFloatingPosition({
 
 /** 打开中的浮层，后打开的在末尾。 */
 const layers: object[] = []
+export const layerOpen = () => layers.length > 0
 
 /** 吃掉这次按下随后产生的点击。没有产生点击时（如滑动或右键），下一次按下前失效，不影响键盘触发的点击。 */
 function swallowClick() {

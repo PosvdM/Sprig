@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
-import { openAssistants, openSettings } from './ui.mjs'
+import { askDeleteMessage, openAssistants, openSettings } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -19,6 +19,8 @@ async function freePort() {
  */
 async function finger(context, page) {
   const cdp = await context.newCDPSession(page)
+  // Chrome 会把页面没接住的右滑当成后退，应用的 WebView 没有这个手势。没有上一页就不会后退。
+  await cdp.send('Page.resetNavigationHistory')
   const send = (type, ...points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
   return {
     down: (x, y) => send('touchStart', [x, y]),
@@ -31,6 +33,18 @@ async function finger(context, page) {
     up: () => send('touchEnd'),
     cancel: () => send('touchCancel'),
   }
+}
+
+/** 直接在页面里派发触摸事件，不经过浏览器的手势识别，也不花时间。用来检查时机、15px 以内的移动和取消不了的移动。 */
+async function installTouch(page) {
+  await page.evaluate(() => {
+    window.fireTouch = (target, type, x, y, cancelable = true) => {
+      if (type === 'touchstart') target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', clientX: x, clientY: y }))
+      const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y })
+      const touches = type === 'touchend' ? [] : [touch]
+      target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, touches, targetTouches: touches, changedTouches: [touch] }))
+    }
+  })
 }
 
 const topicTitle = (page) => page.locator('h1.ch-title').innerText()
@@ -403,10 +417,182 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.setViewportSize({ width: 390, height: 844 })
     await options.waitFor({ state: 'visible' })
 
+    // 打着字转为横屏，键盘还在
+    await page.setViewportSize({ width: 390, height: 500 })
+    await options.waitFor({ state: 'hidden' })
+    await page.setViewportSize({ width: 844, height: 200 })
+    await page.waitForTimeout(150)
+    assert.equal(await options.isVisible(), false)
+    await page.setViewportSize({ width: 844, height: 390 })
+    await options.waitFor({ state: 'visible' })
+
     // 没有在打字时，窗口变矮不算弹出键盘
+    await page.setViewportSize({ width: 390, height: 844 })
     await page.evaluate(() => document.activeElement.blur())
     await page.setViewportSize({ width: 390, height: 500 })
     await page.waitForTimeout(150)
     assert.equal(await options.isVisible(), true)
+  }))
+
+  it('13. 手机：编辑末尾的提问时弹出键盘，编辑框留在屏幕里', () => withPage(phone, async (page) => {
+    const question = page.locator('article.ch-msg.is-user').last()
+    // 停在底部时，这条提问在屏幕上方
+    const height = await question.evaluate((el) => {
+      const view = document.querySelector('.ch-scroll')
+      return Math.round(innerHeight - view.clientHeight + view.scrollHeight - (el.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop) + 40)
+    })
+    await page.setViewportSize({ width: 390, height })
+    await page.waitForTimeout(100)
+    await question.locator('button[aria-label="编辑"]').tap()
+    const box = page.locator('.ch-edit')
+    await box.waitFor()
+    await page.setViewportSize({ width: 390, height: height - 340 })
+    await page.waitForTimeout(150)
+    const view = await page.locator('.ch-scroll').boundingBox()
+    const edit = await box.boundingBox()
+    assert.ok(edit.y >= view.y - 1 && edit.y + edit.height <= view.y + view.height + 1, `编辑框应完整留在 ${view.y} 到 ${view.y + view.height} 之间，实际 ${edit.y} 到 ${edit.y + edit.height}`)
+  }))
+
+  it('14. 手机：菜单或确认框打开时，以及长按弹出菜单后，滑动都不拖动话题列表', () => withPage(phone, async (page, context) => {
+    const { down, drag, up } = await finger(context, page)
+    const reply = page.locator('article.ch-msg.is-assistant').last()
+    const swipeRight = async () => {
+      await down(120, 300)
+      await drag([[140, 300], [220, 300], [300, 300]])
+      const { visible } = await drawer(page)
+      await up()
+      await page.waitForTimeout(100)
+      assert.equal(visible, false)
+      assert.equal(await page.locator('aside.ch-side.is-open').count(), 0)
+    }
+
+    // 菜单打开时，这次滑动只用来关闭菜单
+    await reply.locator('button[aria-label="更多操作"]').tap()
+    const menu = page.getByRole('menu', { name: '消息更多操作' })
+    await menu.waitFor()
+    await swipeRight()
+    assert.equal(await menu.count(), 0)
+
+    const dialog = await askDeleteMessage(page, reply)
+    await swipeRight()
+    await dialog.getByRole('button', { name: '取消' }).tap()
+    await dialog.waitFor({ state: 'hidden' })
+
+    // 长按话题弹出菜单，手指不松开接着左滑
+    await page.locator('button[aria-label="打开话题列表"]').tap()
+    await drawerRests(page, true)
+    const row = await page.locator('.ch-topic-main').nth(2).boundingBox()
+    const y = row.y + row.height / 2
+    await down(row.x + 200, y)
+    const topicMenu = page.getByRole('menu', { name: '话题操作菜单' })
+    await topicMenu.waitFor()
+    await drag([[row.x + 180, y], [row.x + 100, y], [row.x + 10, y]])
+    await up()
+    await drawerRests(page, true)
+    await topicMenu.getByRole('menuitem', { name: '重命名' }).tap()
+    await page.locator('.ch-rename').waitFor()
+    await page.keyboard.press('Escape')
+
+    // 已经开始拖动时，停住不动也不会弹出长按菜单
+    await installTouch(page)
+    await page.evaluate(() => {
+      const topic = document.querySelectorAll('.ch-topic-main')[2]
+      const { left, top } = topic.getBoundingClientRect()
+      window.fireTouch(topic, 'touchstart', left + 200, top + 10)
+      window.fireTouch(topic, 'touchmove', left + 192, top + 10)
+    })
+    await page.waitForTimeout(600)
+    assert.equal(await topicMenu.count(), 0)
+  }))
+
+  it('15. 手机：拖动收尾时点遮罩立即收起，从左缘重新接住不后退，手指下的内容被换掉后照常收尾，惯性滚动中起手也能拉出，放大后不响应', () => withPage(phone, async (page, context) => {
+    await installTouch(page)
+    const seen = await page.evaluate(async () => {
+      const side = document.querySelector('.ch-side')
+      const shown = () => Math.round(side.getBoundingClientRect().right)
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const { fireTouch } = window
+      const thread = document.querySelector('.ch-thread')
+
+      // 拖过一半松手，打开的动画刚开始就点遮罩
+      fireTouch(thread, 'touchstart', 120, 400)
+      for (const x of [140, 240, 340]) fireTouch(thread, 'touchmove', x, 400)
+      await sleep(120)
+      fireTouch(thread, 'touchend', 340, 400)
+      await Promise.resolve()
+      document.querySelector('.ch-scrim.is-side').click()
+      await Promise.resolve()
+      const inline = side.style.transform
+      await sleep(400)
+      const closed = shown() <= 0
+
+      // 拖出 100px 松手退回，马上从左缘重新接住
+      fireTouch(thread, 'touchstart', 120, 400)
+      for (const x of [140, 240]) fireTouch(thread, 'touchmove', x, 400)
+      await sleep(120)
+      fireTouch(thread, 'touchend', 240, 400)
+      fireTouch(thread, 'touchstart', 10, 500)
+      fireTouch(thread, 'touchmove', 30, 500)
+      const caught = shown()
+      await sleep(120)
+      fireTouch(thread, 'touchend', 30, 500)
+      await sleep(400)
+
+      // 起手的元素在拖动途中被移除
+      const probe = thread.appendChild(document.createElement('p'))
+      fireTouch(probe, 'touchstart', 120, 400)
+      fireTouch(probe, 'touchmove', 140, 400)
+      probe.remove()
+      for (const x of [240, 340]) fireTouch(probe, 'touchmove', x, 400)
+      const followed = shown()
+      await sleep(120)
+      fireTouch(probe, 'touchend', 340, 400)
+      return { inline, closed, caught, followed }
+    })
+    assert.equal(seen.inline, '')
+    assert.equal(seen.closed, true)
+    assert.ok(Math.abs(seen.caught - 100) <= 2, `重新接住时应从约 100px 接着走，实际 ${seen.caught}`)
+    assert.ok(Math.abs(seen.followed - 200) <= 2, `元素移除后应继续跟着手指，实际 ${seen.followed}`)
+    await drawerRests(page, true)
+    await page.touchscreen.tap(375, 420)
+    await drawerRests(page, false)
+
+    // 打断惯性滚动时触摸取消不了，多拖 24px 后照样拉出。页面自己滚动了就退回去
+    const loose = await page.evaluate(async () => {
+      const side = document.querySelector('.ch-side')
+      const shown = () => Math.round(side.getBoundingClientRect().right)
+      const { fireTouch } = window
+      const thread = document.querySelector('.ch-thread')
+      const pull = () => {
+        fireTouch(thread, 'touchstart', 120, 400, false)
+        for (const x of [140, 240, 340]) fireTouch(thread, 'touchmove', x, 400, false)
+        return shown()
+      }
+      const dragged = pull()
+      document.querySelector('.ch-scroll').dispatchEvent(new Event('scroll'))
+      fireTouch(thread, 'touchend', 340, 400)
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      const afterScroll = shown()
+      pull()
+      fireTouch(thread, 'touchend', 340, 400)
+      return { dragged, afterScroll }
+    })
+    assert.ok(Math.abs(loose.dragged - 176) <= 2, `应露出约 176px，实际 ${loose.dragged}`)
+    assert.ok(loose.afterScroll <= 0)
+    await drawerRests(page, true)
+    await page.touchscreen.tap(375, 420)
+    await drawerRests(page, false)
+
+    // 放大后一根手指用来移动画面
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
+    await page.waitForFunction(() => visualViewport.scale > 1.5)
+    const { down, drag, up } = await finger(context, page)
+    await down(120, 400)
+    await drag([[140, 400], [220, 400], [320, 400]])
+    const { visible } = await drawer(page)
+    await up()
+    assert.equal(visible, false)
+    assert.equal(await page.locator('aside.ch-side.is-open').count(), 0)
   }))
 })
