@@ -71,7 +71,10 @@ export function useSheetDrag({ open, panelRef, onClose }: { open: boolean; panel
           return
         }
         window.clearTimeout(timer)
-        touch.from = grabAt(touch.y, point.clientY)
+        // 从面板此刻的位置接着拖，它正在升起、弹回或滑下时按住也不会跳。CSS 动画会盖过这里写的位置，要先停掉。
+        const { transform } = getComputedStyle(panel)
+        panel.style.animation = 'none'
+        touch.from = grabAt(touch.y, point.clientY) - new DOMMatrix(transform).m42
       }
       if (e.cancelable) e.preventDefault()
       touch.shift = Math.max(0, point.clientY - touch.from)

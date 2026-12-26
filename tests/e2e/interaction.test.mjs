@@ -777,8 +777,8 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       return kept
     }, [selector, events])
 
-    // 只收到开头的一次移动
-    await fire('.ch-scroll', ['touchstart', 150, 400], ['touchmove', 170, 400], ['wait', 150], ['touchend', 350, 400])
+    // 只收到开头的一次移动，露出不到一半，但一直在往右
+    await fire('.ch-scroll', ['touchstart', 150, 400], ['touchmove', 170, 400], ['wait', 150], ['touchend', 290, 400])
     await drawerRests(page, true)
     // 一次移动也没收到
     await fire('.ch-side', ['touchstart', 250, 400], ['wait', 60], ['touchend', 60, 400])
@@ -794,6 +794,28 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.waitForTimeout(300)
     assert.equal(await fire('.sp-pop-title', ['touchstart', 150, 600], ['touchend', 150, 620]), true, '不拦下点击')
     assert.equal(await models.count(), 1)
+
+    // 面板正在弹回时重新按住，从当时的位置接着拖
+    const regrab = await page.evaluate(async () => {
+      const title = document.querySelector('.sp-pop-title')
+      const top = () => title.closest('.sp-pop').getBoundingClientRect().top
+      const rest = top()
+      window.fireTouch(title, 'touchstart', 150, 600)
+      window.fireTouch(title, 'touchmove', 150, 660)
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      window.fireTouch(title, 'touchend', 150, 660)
+      const before = top()
+      window.fireTouch(title, 'touchstart', 150, 660)
+      window.fireTouch(title, 'touchmove', 150, 670)
+      const after = top()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      window.fireTouch(title, 'touchend', 150, 670)
+      return { pulled: Math.round(before - rest), jump: Math.round(after - before) }
+    })
+    assert.deepEqual(regrab, { pulled: 36, jump: 0 })
+    await page.waitForTimeout(300)
+    assert.equal(await models.count(), 1)
+
     await fire('.sp-pop-title', ['touchstart', 150, 600], ['touchend', 150, 760])
     await models.waitFor({ state: 'hidden' })
   }))

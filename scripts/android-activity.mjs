@@ -1,4 +1,4 @@
-// 用 src-tauri/android/MainActivity.kt 替换 `tauri android init` 生成的同名文件，让网页避开软键盘。
+// 用 src-tauri/android/MainActivity.kt 替换 `tauri android init` 生成的同名文件，让旧版 WebView 避开系统栏和软键盘。
 //
 //   node scripts/android-activity.mjs
 //

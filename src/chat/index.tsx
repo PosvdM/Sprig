@@ -22,9 +22,9 @@ import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
 
 /**
- * 软键盘只缩小可视区域时（iOS、Android Chrome 默认行为），把整个界面压到可视区域内，
- * 输入框贴在键盘上方，顶栏不被推出屏幕。布局本身会随键盘缩小时（Android WebView
- * adjustResize）差值为 0，不需要处理。双指缩放时都不处理。
+ * 软键盘只缩小可视区域时（iOS、Android Chrome、139 起的 Android WebView），把整个界面压到可视区域内，
+ * 输入框贴在键盘上方，顶栏不被推出屏幕。更早的 Android WebView 由 MainActivity 让出键盘的位置，
+ * 布局随之缩小，差值为 0，不需要处理。双指缩放时都不处理。
  *
  * 在聊天界面里打字时，高度比没有键盘时少很多就算键盘已弹出，标记为 `data-keyboard`。
  *
