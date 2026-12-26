@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useBack } from './useBack'
+import { ignoreSecondTap } from './useFloatingPosition'
 import { useSheetDrag } from './useSheetDrag'
 import './shared.css'
 
@@ -19,23 +20,27 @@ export function ConfirmDialog({ title, body, action, danger = true, disabled, on
   useEffect(() => {
     const dialog = ref.current
     if (dialog && !dialog.open) dialog.showModal()
+    ignoreSecondTap()
   }, [])
-  const cancel = () => ref.current?.close()
-  useBack(true, cancel)
-  useSheetDrag({ open: true, panelRef: ref, onClose: cancel })
+  const close = () => {
+    ref.current?.close()
+    ignoreSecondTap(true)
+  }
+  useBack(true, close)
+  useSheetDrag({ open: true, panelRef: ref, onClose: close })
   return (
     <dialog ref={ref} className="sp-confirm" aria-labelledby={id + 't'} aria-describedby={id + 'b'}
       onClose={onClose}
       onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}
-      onClick={e => { if (e.target === ref.current) ref.current?.close() }}>
+      onClick={e => { if (e.target === ref.current) close() }}>
       <div className="sp-confirm-body">
         <div className="sp-sheet-handle" aria-hidden="true" />
         <h2 id={id + 't'}>{title}</h2>
         <p id={id + 'b'}>{body}</p>
         <div className="sp-confirm-actions">
-          <button type="button" className="sp-btn" autoFocus onClick={cancel}>取消</button>
+          <button type="button" className="sp-btn" autoFocus onClick={close}>取消</button>
           <button type="button" className={'sp-btn is-solid' + (danger ? ' is-danger' : '')} disabled={disabled}
-            onClick={() => { onConfirm(); ref.current?.close() }}>{action}</button>
+            onClick={() => { onConfirm(); close() }}>{action}</button>
         </div>
       </div>
     </dialog>

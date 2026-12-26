@@ -681,6 +681,8 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.locator('button[aria-label="打开话题列表"]').tap()
     await drawerRests(page, true)
     const assistants = await openAssistants(page)
+    // 点完紧接着就关闭会算成连点
+    await page.waitForTimeout(400)
     await back()
     await assistants.waitFor({ state: 'hidden' })
     await drawerRests(page, true)
@@ -883,5 +885,78 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal(await shows(), true)
     await page.setViewportSize({ width: 914, height: 160 })
     assert.equal(await shows(), true)
+  }))
+
+  it('21. 手机：连点时，后面几下不会点中刚弹出的面板和确认框，也不会点中关闭后露出来的按钮，画面卡住时也一样', () => withPage(phone, async (page, context) => {
+    const { down, up } = await finger(context, page)
+    const tapFast = async (x, y, frozen) => {
+      await page.waitForTimeout(600)
+      // 第一下过 600ms 才处理完，再过 600ms 才画出来，后面几下排在它后面
+      if (frozen) {
+        await page.evaluate(() => {
+          const busy = () => {
+            const end = performance.now() + 600
+            while (performance.now() < end);
+          }
+          window.addEventListener('click', () => { requestAnimationFrame(busy); busy() }, { capture: true, once: true })
+        })
+      }
+      for (const wait of [50, 50, 50, 300]) {
+        await down(x, y)
+        await up()
+        await page.waitForTimeout(wait)
+      }
+    }
+    /** 上下两层重叠处的高度。不重叠的话，这项检查没有意义。 */
+    const overlap = (a, b) => {
+      const [top, bottom] = [Math.max(a.y, b.y), Math.min(a.y + a.height, b.y + b.height)]
+      assert.ok(bottom > top, `两处应重叠，实际相距 ${top - bottom}`)
+      return (top + bottom) / 2
+    }
+    const messages = page.locator('article.ch-msg')
+    const total = await messages.count()
+    const confirm = page.locator('dialog.sp-confirm[open]')
+    const models = page.getByRole('dialog', { name: '选择当前话题模型' })
+    const button = await page.locator('.ch-model').boundingBox()
+    const x = button.x + button.width / 2
+
+    for (const frozen of [false, true]) {
+      const when = frozen ? '画面卡住时' : '平时'
+      // 「删除消息」和确认框的「删除」
+      await page.locator('article.ch-msg.is-user').last().locator('button[aria-label="更多操作"]').tap()
+      await page.waitForTimeout(300)
+      const item = await page.getByRole('menuitem', { name: '删除消息' }).boundingBox()
+      await tapFast(300, item.y + item.height / 2, frozen)
+      assert.deepEqual([await confirm.count(), await messages.count()], [1, total], when)
+      overlap(item, await confirm.getByRole('button', { name: '删除' }).boundingBox())
+
+      // 「取消」和下面的模型按钮
+      await tapFast(x, overlap(button, await confirm.getByRole('button', { name: '取消' }).boundingBox()), frozen)
+      assert.deepEqual([await confirm.count(), await models.count()], [0, 0], when)
+    }
+
+    // 模型按钮和列表末尾的「配置模型与服务商」
+    const settings = page.getByRole('dialog', { name: '设置' })
+    await tapFast(x, button.y + button.height / 2)
+    assert.deepEqual([await models.count(), await settings.count()], [1, 0])
+
+    // 列表里的模型和下面的输入框
+    const input = await page.locator('form.ch-compose textarea').boundingBox()
+    await tapFast(195, overlap(input, await models.getByRole('option').first().boundingBox()))
+    assert.equal(await models.count(), 0)
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', '输入框不获得焦点')
+
+    // 隔开再点照常打开设置
+    for (let i = 0; i < 2; i++) {
+      await page.waitForTimeout(600)
+      await page.touchscreen.tap(x, button.y + button.height / 2)
+    }
+    await settings.waitFor()
+
+    // 设置里的「删除」和确认框的「取消」
+    const remove = await settings.getByRole('button', { name: '删除', exact: true }).boundingBox()
+    await tapFast(remove.x + remove.width / 2, remove.y + remove.height / 2)
+    assert.equal(await confirm.count(), 1)
+    overlap(remove, await confirm.getByRole('button', { name: '取消' }).boundingBox())
   }))
 })
