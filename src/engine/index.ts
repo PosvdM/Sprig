@@ -14,6 +14,10 @@ const LIBRARY_KEY = 'library'
 const STREAM_SAVE_MS = 1000
 /** Wait before a request that lost its connection is sent again, so a device that just woke up is back on its network. */
 export const RECONNECT_MS = 2000
+/** Most write_document calls in one turn, so a model that never ends its turn is stopped. */
+export const MAX_WRITES = 100
+/** Why a Gemini reply is incomplete when the service ended the response before the model did. */
+const CUT_SHORT = { length: '达到输出上限，没有写完', content_filter: '内容被服务商拦截，没有写完' }
 const UI_KEY = 'ui'
 /** Marks the title of a topic made by forkTopic; a fork of a fork keeps a single prefix. */
 export const FORK_PREFIX = '分支 · '
@@ -32,9 +36,8 @@ type DocumentParts = { prefix: string; setting: string }
 // set when this turn's own read_document result carries the document parts in requests, because
 // no earlier turn on the path can carry them. `usage` sums the cache use reported by the turn's
 // requests so far, and is null once a request reported none. `partial` is the response being read,
-// kept when it breaks off. `started` is set once text was shown, and `reconnected` once a request of
-// the turn was sent again after losing its connection.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; reasoningEffort?: Message['reasoningEffort']; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null; partial?: Reply; started?: boolean; reconnected?: boolean }
+// kept when it breaks off. `text` is the text of the reply shown so far.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; reasoningEffort?: Message['reasoningEffort']; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null; partial?: Reply; text: string }
 // Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
 type ChoiceSource = 'default' | 'topic' | 'retry'
 
@@ -49,30 +52,33 @@ const sameOrigin = (a: string, b: string) => {
   }
 }
 
+const callsOf = (step: any): any[] => (Array.isArray(step?.tool_calls) ? step.tool_calls : [])
+const isWrite = (call: any) => call?.function?.name === 'write_document'
+
 /**
  * True for a Gemini trace that can be replayed as request context: every tool call is answered
- * before the next assistant step, there is exactly one write_document call, and the trace ends
+ * before the next assistant step, write_document was called at least once, and the trace ends
  * with a plain assistant reply.
  */
 export function traceComplete(trace: unknown): boolean {
   if (!Array.isArray(trace) || !trace.length) return false
   const open = new Set<string>()
-  let writes = 0
+  let written = false
   for (const step of trace as any[]) {
     if (!step || typeof step !== 'object') return false
     if (step.role === 'assistant') {
       if (open.size) return false
-      for (const call of Array.isArray(step.tool_calls) ? step.tool_calls : []) {
+      for (const call of callsOf(step)) {
         if (typeof call?.id !== 'string' || !call.id || open.has(call.id)) return false
         open.add(call.id)
-        if (call.function?.name === 'write_document') writes++
+        if (isWrite(call)) written = true
       }
     } else if (step.role === 'tool') {
       if (!open.delete(step.tool_call_id)) return false
     } else if (step.role !== 'user') return false
   }
   const last = trace[trace.length - 1] as any
-  return !open.size && writes === 1 && last.role === 'assistant' && !(Array.isArray(last.tool_calls) && last.tool_calls.length)
+  return !open.size && written && last.role === 'assistant' && !callsOf(last).length
 }
 
 /**
@@ -101,7 +107,7 @@ function readStepIndex(trace: readonly Wire[]): number {
   for (let i = 0; i < trace.length; i++) {
     const step = trace[i] as any
     if (step?.role === 'assistant') {
-      calls = new Map((Array.isArray(step.tool_calls) ? step.tool_calls : []).map((c: any) => [c?.id, c?.function?.name]))
+      calls = new Map(callsOf(step).map((c) => [c?.id, c?.function?.name]))
     } else if (step?.role === 'tool' && calls.get(step.tool_call_id) === 'read_document') return i
   }
   return -1
@@ -115,24 +121,71 @@ export function readResultIndex(trace: readonly Wire[]): number {
 
 const writeReceipt = (text: string) => JSON.stringify({ saved: true, characters: text.length })
 
+/** The text of a complete write_document call, or undefined when it has none. */
+const textOf = (call: any): string | undefined => {
+  if (!isWrite(call)) return undefined
+  try {
+    const { text } = JSON.parse(call.function.arguments)
+    return typeof text === 'string' && text.trim() ? text : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const BLANK_LINES = /^(?:[^\S\n]*\n)+/
+/** The text of a reply after one more write, which starts a new paragraph. The first write is kept as it is. */
+const append = (text: string, part: string) => (text && part.trim() ? `${text.trimEnd()}\n\n${part.replace(BLANK_LINES, '')}` : text || part)
+/** What `text` has after `written` when it ends there or goes on with a new paragraph, else undefined. */
+const textAfter = (text: string, written: string): string | undefined => {
+  const head = written.trimEnd()
+  if (!text.startsWith(head)) return undefined
+  const rest = text.slice(head.length)
+  return !rest.trim() ? '' : BLANK_LINES.test(rest) ? rest.replace(BLANK_LINES, '') : undefined
+}
+
 /**
  * A complete trace that says `text` was written, made from the trace of a reply that may have
- * broken off: its steps up to the read_document result, one write_document call with its receipt,
- * and the plain reply `closing`. The same input always gives the same steps, so later requests
- * repeat them unchanged. Undefined when the trace has no read_document result.
+ * broken off or been edited: its steps up to the read_document result, the confirmed writes that
+ * `text` still starts with, one write for the rest of `text`, and the plain reply `closing`. The
+ * steps it keeps are repeated as they were sent, and the same input always gives the same steps, so
+ * later requests share their start with earlier ones. Undefined when the trace has no read_document
+ * result.
  */
 export function writtenTrace(trace: unknown, text: string, closing: string): Wire[] | undefined {
   if (!Array.isArray(trace)) return undefined
   const at = readStepIndex(trace)
   if (at < 0) return undefined
-  const begun = (Array.isArray(trace[at + 1]?.tool_calls) ? trace[at + 1].tool_calls : []).find((c: any) => c?.function?.name === 'write_document')?.id
-  const callId = typeof begun === 'string' && begun ? begun : `${trace[at].tool_call_id}_write`
-  const out: Wire[] = [
-    ...trace.slice(0, at + 1),
-    { role: 'assistant', content: null, tool_calls: [{ id: callId, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text }) } }] },
-    { role: 'tool', tool_call_id: callId, content: writeReceipt(text) },
-    { role: 'assistant', content: closing },
-  ]
+  let end = at + 1
+  let writes = 0
+  let written = ''
+  let rest = text
+  for (;;) {
+    const calls = trace[end]?.role === 'assistant' ? callsOf(trace[end]) : []
+    const parts = calls.map((c) => textOf(c) ?? '')
+    const ids = new Set(calls.map((c) => c?.id).filter((id) => id && typeof id === 'string'))
+    const answered = (c: any, i: number) => {
+      const step = trace[end + 1 + i]
+      return step?.role === 'tool' && step.tool_call_id === c.id && step.content === writeReceipt(parts[i])
+    }
+    const confirmed = calls.length > 0 && ids.size === calls.length && calls.every((c, i) => parts[i] && answered(c, i))
+    const next = confirmed ? parts.reduce(append, written) : ''
+    const after = confirmed ? textAfter(text, next) : undefined
+    if (after === undefined) break
+    written = next
+    rest = after
+    writes += calls.length
+    end += 1 + calls.length
+  }
+  const out: Wire[] = trace.slice(0, end)
+  if (rest.trim()) {
+    const begun = callsOf(trace[end]).find(isWrite)?.id
+    const callId = typeof begun === 'string' && begun ? begun : `${trace[at].tool_call_id}_write${writes ? writes + 1 : ''}`
+    out.push(
+      { role: 'assistant', content: null, tool_calls: [{ id: callId, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text: rest }) } }] },
+      { role: 'tool', tool_call_id: callId, content: writeReceipt(rest) },
+    )
+  }
+  out.push({ role: 'assistant', content: closing })
   return traceComplete(out) ? out : undefined
 }
 
@@ -287,14 +340,16 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   /** Stores the library as it is now and tells whether that worked. */
   const stored = () => persist().then(() => true, () => false)
   /**
-   * Marks a reply whose text is complete as done and stores it; views show it as pending until the
-   * write has finished. On false the caller records why the reply is not done.
+   * Marks a complete reply as done and stores it; views show it as pending until the write has
+   * finished. Its text is complete now unless `patch` has an earlier `finishedAt`. Resolves to
+   * false, with the reply marked as failed, when it could not be stored.
    */
   const settle = async (messageId: string, patch: Partial<Message>) => {
-    patchMessage(messageId, { ...patch, status: 'done', finishedAt: Date.now() })
+    patchMessage(messageId, { finishedAt: Date.now(), ...patch, status: 'done' })
     finalizing = messageId
     const ok = await stored()
     finalizing = ''
+    if (!ok) patchMessage(messageId, { status: 'error', error: '回复保存失败，请重试' })
     return ok
   }
 
@@ -654,8 +709,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     })
 
   /**
-   * Sends one request of a turn and reads its response. When the connection fails before any text
-   * of the reply was shown, the request is sent once more; this happens at most once per turn.
+   * Sends one request of a turn and reads its response. When the connection fails before the
+   * response added to the text of the reply, the request is sent once more.
    */
   const complete = async (turn: Turn, messages: Wire[], tools: boolean, signal: AbortSignal, onDelta: (r: Reply) => void = () => undefined): Promise<Reply> => {
     const a = turn.assistant
@@ -667,6 +722,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (typeof a.maxTokens === 'number') body.max_tokens = a.maxTokens
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const service = `${turn.providerId}\0${find('providers', turn.providerId)!.baseUrl}\0${turn.model}`
+    const shown = turn.text
     const post = (usageOption: boolean) =>
       request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body) }, signal, usageOption)
     const attempt = async (): Promise<Reply> => {
@@ -681,11 +737,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         noUsageOption.add(service)
         ;({ res } = await post(false))
       }
-      if (generation?.stage === 'reconnecting') setStage()
+      if (generation?.stage === 'reconnecting') setStage(shown ? 'more' : undefined)
       turn.partial = reply
       await readReply(res, reply, () => {
         onDelta(reply)
-        if (turn.started) setStage()
+        if (turn.text !== shown) setStage()
         else if (reply.thinking) setStage('thinking')
       })
       turn.partial = undefined
@@ -695,8 +751,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     try {
       return await attempt()
     } catch (e) {
-      if (!(e instanceof ConnectionError) || turn.started || turn.reconnected) throw e
-      turn.reconnected = true
+      if (!(e instanceof ConnectionError) || turn.text !== shown) throw e
       turn.partial = undefined
       setStage('reconnecting')
       await pause(RECONNECT_MS, signal)
@@ -706,14 +761,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
 
   // Both modes save partial text at the same cadence for recovery after interruption.
   const streamText = (turn: Turn) => {
-    let last = ''
     let savedAt = Date.now()
     return (text: string) => {
-      if (last === text) return
-      last = text
       // Blank text before the first word shows nothing, so the reply still counts as waiting.
-      if (!turn.started && !text.trim()) return
-      turn.started = true
+      if (text === turn.text || (!turn.text && !text.trim())) return
+      turn.text = text
       patchMessage(turn.messageId, { text })
       emit()
       if (Date.now() - savedAt >= STREAM_SAVE_MS) {
@@ -733,18 +785,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     const publish = streamText(turn)
     const reply = await complete(turn, messages, false, signal, (r) => publish(r.content))
     publish(reply.content)
-    if (await settle(turn.messageId, usageOf(turn))) return true
-    patchMessage(turn.messageId, { status: 'error', error: '回复保存失败，请重试' })
-    return false
+    return settle(turn.messageId, usageOf(turn))
   }
 
   const assistantWire = (r: Reply): Wire => ({ role: 'assistant', content: r.content || null, ...(r.toolCalls.length ? { tool_calls: r.toolCalls } : {}) })
 
   /**
-   * Runs a Gemini turn: read_document → write_document → a plain closing reply. The reply is done
-   * and stored with its full trace as soon as the text was written. The closing request that
-   * follows only lets the provider see the end of the turn, which keeps its prompt cache usable for
-   * the next one, so a failure or a stop there changes nothing. Resolves as `runChat` does.
+   * Runs a Gemini turn: read_document, then any number of write_document calls that each add
+   * paragraphs to the text, then a plain closing reply. The text is shown and stored with its trace
+   * after each write. Only the model knows when the text is complete, so the reply is done once the
+   * closing reply has the text the preset asks for. When the turn ends any other way, the reply is an
+   * error that keeps the text written so far. Resolves as `runChat` does.
    */
   const runGemini = async (turn: Turn, signal: AbortSignal): Promise<boolean> => {
     const p = turn.preset
@@ -763,16 +814,16 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       try {
         return await complete(turn, [...base, ...sent()], true, signal, onDelta)
       } catch (e) {
-        const { partial } = turn
-        if (partial && (partial.content || partial.toolCalls.length)) trace.push(assistantWire(partial))
+        // A plain reply that broke off is left out, or it would pass for the end of the turn.
+        if (turn.partial?.toolCalls.length) trace.push(assistantWire(turn.partial))
         keep()
         throw e
       }
     }
-    const reject = (text: string, r?: Reply): never => {
-      if (r) trace.push(assistantWire(r))
+    const reject = (text: string, r: Reply): never => {
+      trace.push(assistantWire(r))
       keep()
-      throw new SafeError(text)
+      throw new SafeError(r.cut ? CUT_SHORT[r.cut] : text)
     }
 
     // Step 1: the model must call read_document alone.
@@ -790,56 +841,54 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     keep()
     emit()
 
-    // Step 2: preview only the body. A complete, validated call is still required before acknowledging it.
+    // Step 2: every write adds to the text. Previews only show it; a complete, valid call is still
+    // required before it is confirmed.
     const publish = streamText(turn)
-    let preview = documentPreview()
-    let response: Reply | undefined
-    r = await ask((next) => {
-      // A request that was sent again starts its arguments over.
-      if (response !== next) {
-        response = next
-        preview = documentPreview()
+    let body = ''
+    let finishedAt = 0
+    let writes = 0
+    for (;;) {
+      let response: Reply | undefined
+      let previews: ((args: string) => string)[] = []
+      r = await ask((next) => {
+        // A request that was sent again starts its arguments over.
+        if (response !== next) {
+          response = next
+          previews = []
+        }
+        if (next.toolCalls.every(isWrite)) publish(next.toolCalls.map((c, i) => (previews[i] ??= documentPreview())(c.function.arguments)).reduce(append, body))
+      })
+      if (writes && !r.toolCalls.length) {
+        // Not added to the trace, where a plain reply would pass for the end of the turn.
+        if (r.cut) throw new SafeError(CUT_SHORT[r.cut])
+        break
       }
-      const fn = next.toolCalls[0]?.function
-      if (next.toolCalls.length === 1 && fn?.name === 'write_document') publish(preview(fn.arguments))
-    })
-    if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有写入正文，直接回复了内容' : '模型没有写入正文', r)
-    const write = r.toolCalls[0] as ToolCall
-    if (r.toolCalls.length !== 1 || write.function.name !== 'write_document') reject('模型调用工具的顺序不对', r)
-    let text: unknown
-    try {
-      text = JSON.parse(write.function.arguments || '{}').text
-    } catch {
-      text = undefined
+      if (!r.toolCalls.length) reject(r.content.trim() ? '模型没有写入正文，直接回复了内容' : '模型没有写入正文', r)
+      if (!r.toolCalls.every(isWrite)) reject('模型调用工具的顺序不对', r)
+      const parts = r.toolCalls.map((c) => textOf(c) ?? '')
+      if (parts.includes('')) reject('write_document 的 text 参数缺失或为空', r)
+      trace.push(assistantWire(r))
+      body = parts.reduce(append, body)
+      finishedAt = Date.now()
+      writes += parts.length
+      publish(body)
+      setStage('more')
+      const receipts = r.toolCalls.map((c, i): Wire => ({ role: 'tool', tool_call_id: c.id, content: writeReceipt(parts[i]) }))
+      patchMessage(turn.messageId, { trace: [...trace, ...receipts] })
+      if (!(await stored())) {
+        trace.push(...receipts.map((s) => ({ ...s, content: JSON.stringify({ saved: false }) })))
+        keep()
+        throw new SafeError('正文保存失败')
+      }
+      trace.push(...receipts)
+      if (writes >= MAX_WRITES) throw new SafeError(`已写 ${writes} 段仍未写完，停止继续写入`)
     }
-    if (typeof text !== 'string' || !text.trim()) reject('write_document 的 text 参数缺失或为空', r)
-    trace.push(assistantWire(r))
-    turn.started = true
-    const body = text as string
-    const receipt: Wire = { role: 'tool', tool_call_id: write.id, content: writeReceipt(body) }
-    const closing = closingOf(p)
-    if (!(await settle(turn.messageId, { text: body, trace: [...trace, receipt, { role: 'assistant', content: closing }] }))) {
-      trace.push({ ...receipt, content: JSON.stringify({ saved: false }) })
-      keep()
-      throw new SafeError('正文保存失败')
-    }
-    trace.push(receipt)
-    emit()
 
-    // Step 3: the closing request.
-    try {
-      r = await complete(turn, [...base, ...sent()], true, signal)
-    } catch {
-      patchMessage(turn.messageId, usageOf(turn))
-      return stored()
-    }
-    // A model that goes on writing had not finished the text it saved.
-    if (r.toolCalls.some((c) => c.function.name === 'write_document')) throw new SafeError('模型在保存后继续调用工具，超出轮次')
-    // The reply is kept as the model wrote it when it matches, so the next request repeats it exactly.
-    if (!r.toolCalls.length && r.content.trim() === closing) trace.push(assistantWire(r))
-    else trace.push({ role: 'assistant', content: closing })
-    patchMessage(turn.messageId, { trace: trace.map((t) => ({ ...t })), ...usageOf(turn) })
-    return stored()
+    const closing = closingOf(p)
+    if (!r.content.includes(closing)) throw new SafeError('模型没有确认写完，正文可能不完整')
+    // The closing reply is kept as the model wrote it when it matches, so the next request repeats it exactly.
+    trace.push(r.content.trim() === closing ? assistantWire(r) : { role: 'assistant', content: closing })
+    return settle(turn.messageId, { trace, finishedAt, ...usageOf(turn) })
   }
 
   /**
@@ -935,6 +984,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       input: userMessage.text,
       ...(parts && !context.injected ? { inject: parts } : {}),
       usage: { promptTokens: 0, cachedTokens: 0 },
+      text: '',
     }
     busy = true
     generation = { messageId: reply.id, startedAt: Date.now() }
@@ -957,7 +1007,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     try {
       ok = await (mode === 'gemini' ? runGemini : runChat)(turn, signal)
     } catch (e) {
-      const text = e instanceof ConnectionError && turn.started ? '连接中断，已保留收到的内容' : e instanceof SafeError ? e.message : '请求失败'
+      const text = e instanceof ConnectionError && turn.text ? '连接中断，已保留收到的内容' : e instanceof SafeError ? e.message : '请求失败'
       patchMessage(reply.id, { finishedAt: Date.now(), ...(signal.aborted ? { status: 'cancelled' } : { status: 'error', error: text }) })
       ok = await stored()
     }
@@ -1089,7 +1139,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         return
       }
       // Editing a reply creates a finished sibling. A Gemini reply whose trace has a read_document
-      // result gets a complete trace with the new text; any other is replayed as plain text. The
+      // result gets a complete trace for the new text; any other is replayed as plain text. The
       // copy was not generated, so it has no cache use and is finished when it is saved.
       const { trace: original, error: _error, cacheUsage: _usage, reasoningEffort: _effort, ...rest } = m
       const assistant = find('assistants', topic.assistantId)
