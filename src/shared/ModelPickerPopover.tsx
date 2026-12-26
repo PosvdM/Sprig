@@ -56,7 +56,7 @@ export function ModelPickerPopover({
   const [query, setQuery] = useState('')
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  const asSheet = useViewportSheet(open)
+  const asSheet = useViewportSheet()
 
   const posStyle = useFloatingPosition({
     open,

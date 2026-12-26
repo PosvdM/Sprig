@@ -6,6 +6,7 @@ import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reason
 import { follow, isDirty, refreshProviderDraft } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
 import { confirmOpen, useConfirm } from '../shared/ConfirmDialog'
+import { useBack } from '../shared/useBack'
 import { useMedia } from '../shared/useMedia'
 import { chatWidth, prefsStore, type Prefs } from './prefs'
 import type { KeySyncState, KeySyncStatus } from '../sync'
@@ -68,6 +69,9 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
   const narrow = useMedia('(max-width: 760px)')
   const current = tabs.find(t => t.id === tab) ?? (narrow ? undefined : tabs[0])
   const shown = current?.id
+  // 手机上的返回键先回到列表，再关闭窗口。
+  useBack(true, onClose)
+  useBack(narrow && Boolean(current), () => onTab())
   // 宽屏上总有一项打开着，把它记下来。折叠屏合上后仍停在这一项，没保存的内容不会丢。
   useEffect(() => { if (!narrow && !tab) onTab(tabs[0].id) }, [narrow, tab, onTab])
   // 换页后，刚才点的按钮已不在页面上，焦点放回窗口。窗口变窄时正在输入的，焦点留在原处。
@@ -75,6 +79,20 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
   useEffect(() => {
     if (narrow && !dialog.current?.contains(document.activeElement)) dialog.current?.focus()
   }, [narrow, shown])
+  // 键盘弹出后窗口变矮，把正在输入的框滚到看得见的地方。
+  const body = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const el = body.current
+    if (!el) return
+    let height = el.clientHeight
+    const observer = new ResizeObserver(() => {
+      const field = document.activeElement
+      if (el.clientHeight < height && el.contains(field) && field?.matches('input, textarea, select')) field.scrollIntoView({ block: 'nearest' })
+      height = el.clientHeight
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [shown])
   return (
     <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div ref={dialog} className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置" tabIndex={-1}>
@@ -96,7 +114,7 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
           <button className="sp-icon" onClick={onClose} aria-label="关闭设置"><X size={18} /></button>
         </header>
         {current && (
-          <main className="sp-body">
+          <main ref={body} className="sp-body">
             {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
             {shown === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
             {shown === 'assistants' && <Assistants state={state} engine={engine} initialId={editAssistantId ?? state.assistantId} />}

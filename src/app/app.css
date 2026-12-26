@@ -8,7 +8,7 @@
 .sp-demo-frame { position: fixed; top: var(--sp-demo-h); left: 0; right: 0; bottom: 0; overflow: hidden; transform: translateZ(0); }
 .sp-demo-frame > * { height: 100% !important; }
 
-.sp-overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; font: 14px/1.6 var(--c-font); background: var(--c-scrim); animation: sp-fade .16s ease-out; }
+.sp-overlay { --edge: 24px; position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: var(--edge); font: 14px/1.6 var(--c-font); background: var(--c-scrim); animation: sp-fade .16s ease-out; }
 .sp-dialog { display: grid; grid-template: auto minmax(0, 1fr) / 196px minmax(0, 1fr); width: min(1000px, 100%); height: min(760px, 100%); overflow: hidden; border-radius: var(--r-l); color: var(--c-ink); background: var(--c-paper); box-shadow: var(--c-shadow); animation: sp-rise .2s cubic-bezier(.2, .8, .2, 1); }
 .sp-dialog:focus { outline: none; }
 .sp-dialog *, .sp-dialog *::before { box-sizing: border-box; }
@@ -27,7 +27,7 @@
 .sp-head p { margin: 0; font-size: 13px; color: var(--c-muted); }
 .sp-icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; padding: 0; border: 0; border-radius: var(--r-s); color: var(--c-muted); background: transparent; cursor: pointer; }
 .sp-icon:hover { color: var(--c-ink); background: var(--c-hover); }
-.sp-body { min-height: 0; overflow: auto; padding: 4px 28px 0; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
+.sp-body { min-height: 0; overflow: auto; scroll-padding-bottom: 90px; padding: 4px 28px 0; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
 .sp-banner { margin: 0 0 14px; padding: 10px 14px; border-radius: var(--r-s); font-size: 13px; color: var(--c-accent-ink); background: var(--c-accent-soft); }
 
 .sp-split { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 26px; min-height: 100%; }
@@ -75,7 +75,7 @@
 .sp-btn.is-danger { color: var(--c-danger); }
 .sp-btn.is-solid.is-danger { color: var(--c-paper); background: var(--c-danger); }
 .sp-btn.is-solid.is-danger:hover:not(:disabled) { background: var(--c-danger); filter: brightness(.94); }
-/* 表单较长时保存按钮固定在底部。 */
+/* 表单较长时保存按钮固定在底部。.sp-body 的 scroll-padding-bottom 给它留出位置，正在输入的框才不会被它盖住。 */
 .sp-actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: auto; padding: 14px 0 20px; background: var(--c-paper); }
 .sp-actions .is-danger { margin-right: auto; border-color: transparent; background: transparent; }
 
@@ -110,8 +110,8 @@
 .sp-overlay :is(button, summary):focus-visible { outline: 2px solid var(--c-ring); outline-offset: 2px; }
 
 @media (max-width: 760px) {
-  .sp-overlay { padding: 0; place-items: stretch; }
-  .sp-dialog { grid-template-columns: minmax(0, 1fr); width: 100%; height: 100dvh; padding-bottom: env(safe-area-inset-bottom); border-radius: 0; }
+  .sp-overlay { --edge: 0px; place-items: stretch; }
+  .sp-dialog { grid-template-columns: minmax(0, 1fr); width: 100%; height: 100%; padding-bottom: env(safe-area-inset-bottom); border-radius: 0; }
   .sp-head { padding: calc(10px + env(safe-area-inset-top)) 8px 8px 18px; }
   .sp-head > .sp-icon:first-child { margin-left: -12px; }
   .sp-tabs { grid-row: 2; padding: 4px 6px; border-right: 0; background: none; overflow-y: auto; }
@@ -126,5 +126,15 @@
   .sp-row { flex-wrap: wrap; }
   .sp-row > input { flex: 1 1 60%; }
   .sp-form input:not([type="checkbox"]), .sp-form select, .sp-form textarea { font-size: 16px; }
+}
+/* 键盘只缩小可视区域时，窗口留在可视区域内，变量由 useKeyboardFit 设置。横屏的手机剩下的地方太矮，由浏览器移到输入框。 */
+@media (min-height: 480px) {
+  .sp-overlay { padding-block: calc(var(--edge) + var(--view-top, 0px)) calc(var(--edge) + var(--keyboard, 0px)); }
+}
+/* 横屏的手机由原生让出键盘的位置后，网页只剩一小条，保存栏跟着内容滚动，给输入框留出位置。 */
+@media (max-height: 320px) {
+  .sp-overlay { --edge: 0px; }
+  .sp-body { scroll-padding-bottom: 12px; }
+  .sp-actions { position: static; }
 }
 @media (prefers-reduced-motion: reduce) { .sp-overlay, .sp-dialog { animation: none } }

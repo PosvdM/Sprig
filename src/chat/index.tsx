@@ -7,7 +7,9 @@ import { ConfirmDialog, confirmOpen } from '../shared/ConfirmDialog'
 import { deleteMessageRequest, MessageGroup } from '../shared/MessageActions'
 import { providerNameFor, resolveEffectiveModel } from '../shared/modelChoice'
 import { ModelPickerPopover } from '../shared/ModelPickerPopover'
-import { VersionListPopover } from '../shared/VersionListPopover'
+import { summarizePreview, VersionListPopover } from '../shared/VersionListPopover'
+import { isZoomed } from '../shared/gesture'
+import { useBack } from '../shared/useBack'
 import { useMedia } from '../shared/useMedia'
 import { BranchPanel, treeScroll } from './BranchPanel'
 import { Composer } from './Composer'
@@ -15,30 +17,36 @@ import { MessageItem, type MessageActions } from './MessageItem'
 import { Icon, Sprig } from './parts'
 import { Sidebar } from './Sidebar'
 import { conversation, leafCount, redactText, topicsOf } from './tree'
-import { isZoomed, useDrawerSwipe } from './useDrawerSwipe'
+import { useDrawerSwipe } from './useDrawerSwipe'
 import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
 
 /**
- * 软键盘只缩小可视区域时（iOS、Android Chrome 默认行为），把整个界面压到可视区域内，
- * 输入框贴在键盘上方，顶栏不被推出屏幕。布局本身会随键盘缩小时（Android WebView
- * adjustResize）差值为 0，不需要处理。双指缩放时都不处理。
+ * 软键盘只缩小可视区域时（iOS、Android Chrome、139 起的 Android WebView），把整个界面压到可视区域内，
+ * 输入框贴在键盘上方，顶栏不被推出屏幕。更早的 Android WebView 由 MainActivity 让出键盘的位置，
+ * 布局随之缩小，差值为 0，不需要处理。双指缩放时都不处理。
  *
  * 在聊天界面里打字时，高度比没有键盘时少很多就算键盘已弹出，标记为 `data-keyboard`。
+ *
+ * 底部面板和设置窗口不在 `ref` 里，用 `--view-top`（可视区域上方被推出屏幕的高度）和 `--keyboard`（键盘盖住的高度）
+ * 留在可视区域内。
  */
 function useKeyboardFit(ref: { current: HTMLElement | null }) {
   useEffect(() => {
     const vv = window.visualViewport
     const el = ref.current
     if (!vv || !el) return
+    const page = document.documentElement
     let width = 0
     let tallest = 0
     const fit = () => {
-      const { clientWidth, clientHeight: full } = document.documentElement
+      const { clientWidth, clientHeight: full } = page
       const still = !isZoomed()
       const shrunk = still && full - vv.height > 80
       el.style.height = shrunk ? vv.height + 'px' : ''
       el.style.transform = shrunk ? `translateY(${vv.offsetTop}px)` : ''
+      page.style.setProperty('--view-top', shrunk ? `${vv.offsetTop}px` : '0px')
+      page.style.setProperty('--keyboard', shrunk ? `${Math.max(0, full - vv.height - vv.offsetTop)}px` : '0px')
       const active = document.activeElement
       const typing = el.contains(active) && Boolean(active?.matches('textarea, input'))
       // 键盘弹出时转屏，还不知道新方向上没有键盘时有多高，用原来的宽度估计。
@@ -55,6 +63,8 @@ function useKeyboardFit(ref: { current: HTMLElement | null }) {
       vv.removeEventListener('scroll', fit)
       el.style.height = ''
       el.style.transform = ''
+      page.style.removeProperty('--view-top')
+      page.style.removeProperty('--keyboard')
       el.removeAttribute('data-keyboard')
     }
   }, [ref])
@@ -127,6 +137,8 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [mobile, drawer, treeOpen, compact])
+  useBack(mobile && drawer, () => setDrawer(false))
+  useBack(compact && treeOpen, () => setTreeOpen(false))
 
   /* ---------- 滚动跟随 ---------- */
 
@@ -370,7 +382,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
       <VersionListPopover open={Boolean(versions)} anchorEl={versions?.anchorEl ?? null} siblings={versions?.siblings ?? []} activeId={versions?.message.id ?? ''}
         providers={providers} busy={state.busy} align={versions?.message.role === 'user' ? 'end' : 'start'}
         onSelectVersion={id => { if (versions) choose(versions.message, id) }} onOpenBranchTree={() => { if (versions) showInTree(versions.message.id) }} onClose={() => setVersions(null)} />
-      <ActionMenuPopover open={Boolean(menu)} label="消息更多操作" anchorEl={menu?.anchorEl} align={menu?.message.role === 'user' ? 'end' : 'start'}
+      <ActionMenuPopover open={Boolean(menu)} label="消息更多操作" header={mobile && menu ? summarizePreview(menu.message) : undefined} anchorEl={menu?.anchorEl} align={menu?.message.role === 'user' ? 'end' : 'start'}
         preferredPlacement="top" items={menuItems} onClose={() => setMenu(null)} />
       {deleting && (
         <ConfirmDialog {...deleteMessageRequest(deleting.message, deleting.ids)} disabled={state.busy}
