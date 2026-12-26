@@ -158,7 +158,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal(await page.locator('article.ch-msg.is-user').count(), 2)
   }))
 
-  it('4. 确认框按 Esc 只关闭确认框，点内边距不关闭；重命名时右键不弹话题菜单', () => withPage({}, async (page) => {
+  it('4. 确认框按 Esc 只关闭确认框，点内边距不关闭；重命名时右键不弹话题菜单，按回车不切换话题', () => withPage({}, async (page) => {
     const dialog = await openSettings(page)
     await dialog.getByRole('tab', { name: '助手' }).click()
     await dialog.getByRole('button', { name: '删除', exact: true }).click()
@@ -184,6 +184,15 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.keyboard.press('Escape')
     assert.equal((await row.locator('.ch-topic-title').innerText()).trim(), '雨夜来信')
     assert.equal(await page.evaluate(() => document.activeElement?.querySelector('.ch-topic-title')?.textContent), '雨夜来信')
+
+    const current = await topicTitle(page)
+    await row.locator('.ch-topic-main').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '重命名' }).click()
+    await input.fill('改过的名称')
+    await page.keyboard.press('Enter')
+    await page.locator('.ch-topic-title', { hasText: '改过的名称' }).waitFor()
+    await page.waitForTimeout(100)
+    assert.equal(await topicTitle(page), current)
   }))
 
   it('5. 再次点击触发按钮关闭浮层', () => withPage({}, async (page) => {
