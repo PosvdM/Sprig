@@ -210,16 +210,20 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
     const part = full ? choice.message : choice.delta
     if (part && typeof part.content === 'string') reply.content = full ? part.content : reply.content + part.content
     if (part?.reasoning_content || part?.reasoning) reply.thinking = true
+    const seen = new Set<number>()
     for (const [n, call] of (Array.isArray(part?.tool_calls) ? part.tool_calls : []).entries()) {
       const index = typeof call.index === 'number' ? call.index : n
+      const id = call.id ? String(call.id) : ''
       let slot = slots.get(index)
-      // Some services number every call 0, so a name with another id starts the next call.
-      if (!slot || (slot.id && call.id && call.id !== slot.id && call.function?.name)) {
+      // Some services number every call 0. A name then starts the next call when it comes with
+      // another id, or when this chunk already has a call with that number.
+      if (!slot || (call.function?.name && (seen.has(index) || (slot.id && id && id !== slot.id)))) {
         slot = { id: '', name: '', args: '' }
         slots.set(index, slot)
         calls.push(slot)
       }
-      if (call.id) slot.id = call.id
+      seen.add(index)
+      if (id) slot.id = id
       if (call.function?.name) slot.name = full ? call.function.name : slot.name + call.function.name
       if (typeof call.function?.arguments === 'string') slot.args = full ? call.function.arguments : slot.args + call.function.arguments
     }

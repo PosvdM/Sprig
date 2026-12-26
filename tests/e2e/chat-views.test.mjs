@@ -164,13 +164,13 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       const reqCountBeforeEdit = mockA.chatRequests().length
       const editedReply = page.locator('article.ch-msg.is-assistant').nth(0)
       await editedReply.locator('button[aria-label="编辑"]').click()
-      await editedReply.locator('.ch-edit textarea').fill('\n　　第一轮手工润色版回答。\n')
+      await editedReply.locator('.ch-edit textarea').fill('\n　　第一轮手工润色版回答。\n\n')
       await editedReply.getByRole('button', { name: '保存为新版本' }).click()
 
       assert.equal(mockA.chatRequests().length, reqCountBeforeEdit, '编辑助手回复不得发送网络请求')
       assert.equal((await editedReply.locator('.ch-md').innerText()).trim(), '第一轮手工润色版回答。')
       const saved = JSON.parse(await page.evaluate(() => localStorage.getItem('sprig:library')))
-      assert.ok(saved.messages.some((m) => m.text === '　　第一轮手工润色版回答。'), '保存时保留首行缩进，去掉首尾的空行')
+      assert.ok(saved.messages.some((m) => m.text === '\n　　第一轮手工润色版回答。'), '保存时保留开头的空行和缩进，只去掉末尾的空行')
       assert.equal(await versionNumber(editedReply), '2/2')
       assert.equal(await page.locator('article.ch-msg.is-user').count(), 1)
 

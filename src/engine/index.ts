@@ -162,7 +162,7 @@ export function writtenTrace(trace: unknown, text: string, closing: string): Wir
   for (;;) {
     const calls = trace[end]?.role === 'assistant' ? callsOf(trace[end]) : []
     const parts = calls.map((c) => textOf(c) ?? '')
-    const ids = new Set(calls.map((c) => c?.id).filter(Boolean))
+    const ids = new Set(calls.map((c) => c?.id).filter((id) => id && typeof id === 'string'))
     const answered = (c: any, i: number) => {
       const step = trace[end + 1 + i]
       return step?.role === 'tool' && step.tool_call_id === c.id && step.content === writeReceipt(parts[i])

@@ -91,8 +91,8 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
 function EditBox({ initial, isReply, disabled, onSave, onCancel }: { initial: string; isReply: boolean; disabled: boolean; onSave: (text: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial)
   const ready = Boolean(text.trim()) && !disabled
-  // 回复的首行缩进属于正文，只去掉开头的空行。
-  const save = () => onSave(isReply ? text.replace(/^\s*\n/, '').trimEnd() : text.trim())
+  // 回复开头的缩进和空行属于正文，去掉后会和已写入的各段对不上。
+  const save = () => onSave(isReply ? text.trimEnd() : text.trim())
   return (
     <div className="ch-edit">
       <AutoText value={text} onChange={setText} autoFocus label={isReply ? '编辑回复' : '编辑提问'}

@@ -558,13 +558,16 @@ describe('a Gemini reply is complete when the model confirms it', () => {
   })
 
   it('tells the writes of one response apart when the service numbers them badly', async () => {
-    const call = (index: number | undefined, id: string | undefined, t: string) => ({ index, id, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text: t }) } })
+    const call = (index: number | undefined, id: string | number | undefined, t: string) => ({ index, id, type: 'function', function: { name: 'write_document', arguments: JSON.stringify({ text: t }) } })
     const together = (...calls: object[]) => [ev({ tool_calls: calls })]
     const apart = (...calls: object[]) => calls.map((c) => ev({ tool_calls: [c] }))
     const responses: [string, string[]][] = [
       ['one id for all', together(call(0, 'call_0', '一'), call(1, 'call_0', '二'), call(2, 'call_0', '三'))],
       ['no ids', together(call(0, undefined, '一'), call(1, '', '二'), call(2, undefined, '三'))],
       ['index 0 for all', apart(call(0, 'a', '一'), call(0, 'b', '二'), call(0, 'c', '三'))],
+      ['index 0 and one id for all', together(call(0, 'call_0', '一'), call(0, 'call_0', '二'), call(0, 'call_0', '三'))],
+      ['numeric ids', together(call(0, 1, '一'), call(1, 2, '二'), call(2, 3, '三'))],
+      ['index 0 and no ids', together(call(0, undefined, '一'), call(0, undefined, '二'), call(0, undefined, '三'))],
       ['no index', apart(call(undefined, 'a', '一'), call(undefined, 'b', '二'), call(undefined, 'c', '三'))],
       ['an index that starts at 1', together(call(1, 'a', '一'), call(2, 'b', '二'), call(3, 'c', '三'))],
     ]
@@ -723,7 +726,7 @@ describe('writtenTrace', () => {
     const [call, receipt] = step('w1', '一') as any[]
     const named = (id: unknown) => [{ ...call, tool_calls: [{ ...call.tool_calls[0], id }] }, { ...receipt, tool_call_id: id }]
     const twice = [{ ...call, tool_calls: [call.tool_calls[0], call.tool_calls[0]] }, receipt, receipt]
-    for (const steps of [named(undefined), named(undefined).slice(0, 1), named(''), twice, [{ ...call, role: 'user' }, receipt]]) {
+    for (const steps of [named(undefined), named(undefined).slice(0, 1), named(''), named(1), twice, [{ ...call, role: 'user' }, receipt]]) {
       const made = writtenTrace([...opening, ...steps, closing], '一', 'OK')
       expect(traceComplete(made)).toBe(true)
       expect(made).toHaveLength(opening.length + 3)
