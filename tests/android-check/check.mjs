@@ -1,13 +1,12 @@
 // 在安卓模拟器里检查返回键、右滑和软键盘。用法：node tests/android-check/check.mjs <输出目录>
 import fs from 'node:fs'
 import path from 'node:path'
-import { _android as android } from 'playwright-core'
 import { createServer } from 'vite'
+import * as device from './device.mjs'
 
-const PKG = 'com.posvdm.sprig'
+const { foreground, launch, PKG, sh, sleep } = device
 const out = process.argv[2] ?? 'out'
 fs.mkdirSync(out, { recursive: true })
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // 演示话题，和 ?demo=1 相同
 const vite = await createServer({ configFile: false, logLevel: 'silent', appType: 'custom', server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] } })
@@ -17,65 +16,11 @@ const { platform } = await demoEngine(createEngine)
 const seed = { library: await platform.get('library'), ui: await platform.get('ui') }
 await vite.close()
 
-const [device] = await android.devices()
-device.setDefaultTimeout(60_000)
-const sh = async (cmd) => (await device.shell(cmd)).toString().trim()
-const foreground = async () => (await sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity:"')).includes(PKG)
-const launch = async () => { await sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/.MainActivity`); for (let i = 0; i < 10 && !(await foreground()); i++) await sleep(1000); await sleep(1500) }
-
 let page
 let scale = 1
 let top = 0
-const connect = async () => {
-  // 按进程号选，刚结束的旧进程可能还在列表里
-  let view
-  for (let i = 0; i < 30 && !view; i++) {
-    const pid = Number((await sh(`pidof ${PKG}`).catch(() => '')).split(' ')[0])
-    view = device.webViews().find((v) => v.pkg() === PKG && v.pid() === pid)
-    if (!view) await sleep(500)
-  }
-  if (!view) throw new Error(`没有找到网页，现有 ${device.webViews().map((v) => `${v.pkg()}:${v.pid()}`).join('、')}，应用进程 ${await sh(`pidof ${PKG}`).catch(() => '没有')}`)
-  // 系统重建 Activity 后，同一个进程里会有新旧两个网页，取看得见的
-  const context = (await view.page()).context()
-  let page
-  for (let i = 0; i < 40 && !page; i++) {
-    for (const p of context.pages().reverse()) {
-      if (page || p.isClosed()) continue
-      const ready = await Promise.race([p.evaluate(() => document.visibilityState === 'visible' && Boolean(document.querySelector('.ch-scroll'))).catch(() => false), sleep(3000).then(() => false)])
-      if (ready) page = p
-    }
-    if (!page) await sleep(500)
-  }
-  if (!page) throw new Error(`没有看得见的网页，共 ${context.pages().length} 个`)
-  page.setDefaultTimeout(10_000)
-  await page.evaluate(() => {
-    window.touches = []
-    const side = () => document.querySelector('.ch-side')
-    const look = () => [side()?.style.transform ?? '', side()?.classList.contains('is-open') ? 'open' : '', Math.round(performance.now())]
-    const log = (phase) => (e) => { const t = e.changedTouches[0]; window.touches.push([phase + e.type.slice(5), Math.round(t.clientX), Math.round(t.clientY), e.cancelable ? '可取消' : '不可取消', e.defaultPrevented ? '已取消' : '', Math.round(e.timeStamp), ...look()]) }
-    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
-      addEventListener(type, log('>'), { capture: true, passive: true })
-      addEventListener(type, log('<'), { passive: true })
-    }
-    addEventListener('scroll', (e) => window.touches.push(['scroll', e.target.className ?? 'doc', ...look()]), { capture: true, passive: true })
-    new MutationObserver(() => window.touches.push(['side', ...look()])).observe(side(), { attributes: true })
-  })
-  return page
-}
-/** 连接网页，有时会一直没有响应，重试几次。 */
-const attach = async () => {
-  for (let i = 1; ; i++) {
-    let timer
-    try {
-      page = await Promise.race([connect(), new Promise((_, fail) => { timer = setTimeout(() => fail(new Error('没有响应')), 25_000) })])
-      return
-    } catch (e) {
-      console.log('连接网页失败', i, String(e.message).split('\n')[0])
-      if (i === 4) throw e
-      await sleep(2000)
-    } finally { clearTimeout(timer) }
-  }
-}
+const attach = async () => { page?.close(); page = await device.attach() }
+const calm = () => device.calm(page)
 /** 换导航方式。系统会重建窗口，网页要重新连接。 */
 const navigation = async (mode) => {
   if (await sh('settings get secure navigation_mode') === (mode === 'gestural' ? '2' : '0')) return
@@ -86,12 +31,6 @@ const navigation = async (mode) => {
   await attach()
   await calm()
 }
-/** 等画面不再卡顿：连续 10 帧都在 100ms 以内。 */
-const calm = () => Promise.race([sleep(10_000), page.evaluate(() => new Promise((done) => {
-  let last = performance.now(); let good = 0
-  const tick = (now) => { good = now - last < 100 ? good + 1 : 0; last = now; good >= 10 ? done() : requestAnimationFrame(tick) }
-  requestAnimationFrame(tick)
-}))])
 /** 页面坐标换算成屏幕坐标：点一下，看页面收到的位置。 */
 const calibrate = async () => {
   scale = await page.evaluate(() => devicePixelRatio)
@@ -120,18 +59,18 @@ const state = () => page.evaluate(() => ({
 
 const results = []
 let n = 0
-const shot = async (name) => { fs.writeFileSync(path.join(out, `${String(++n).padStart(2, '0')}-${name}.png`), await device.screenshot()) }
+const shot = (name) => device.screenshot(path.join(out, `${String(++n).padStart(2, '0')}-${name}.png`))
 const eq = (actual, expected, what) => { if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${what}：应为 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`) }
 /** 每项之前回到没有任何一层打开的状态。 */
 const reset = async () => {
   if (!(await foreground())) await launch()
-  if (page.isClosed()) await attach()
+  if (!(await page.evaluate(() => document.visibilityState === 'visible', undefined, 3000).catch(() => false))) await attach()
   await page.evaluate(() => { window.touches.length = 0 })
   await page.evaluate(() => { document.querySelector('button[aria-label="关闭设置"]')?.click(); document.querySelector('dialog[open]')?.close() })
   for (let i = 0; i < 4; i++) {
     const s = await state()
     if (!s.drawer && !s.layer.length && !s.tree) break
-    await page.keyboard.press('Escape')
+    await page.press('Escape', 27)
     await sleep(300)
   }
 }
@@ -170,7 +109,7 @@ scale = await page.evaluate(() => devicePixelRatio)
 for (const wait of [0, 500, 1500, 3000]) {
   await sh(`am force-stop ${PKG}`)
   await sleep(1000)
-  await sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/.MainActivity`)
+  await device.start()
   await attach()
   await sleep(wait)
   await page.evaluate(() => { window.touches.length = 0; window.touches.push(['info', visualViewport.scale, visualViewport.height, innerWidth, matchMedia('(max-width: 760px)').matches, getSelection()?.type, document.activeElement?.className, Math.round(performance.now())]) })
@@ -197,7 +136,7 @@ await step('启动后第一次操作就右滑，再按返回', async () => {
 await calibrate()
 console.log('缩放', scale, '顶部', top, JSON.stringify(await state()))
 
-const process_ = () => sh(`pidof ${PKG}`).catch(() => '没有进程')
+const process_ = device.pid
 await step('没有层打开时，返回退到后台，马上打开还是原来的页面', async () => {
   const pid = await process_()
   await page.evaluate(() => { window.mark = true })
@@ -394,7 +333,7 @@ await step('三键导航：选项行和确认框的按钮不被导航栏盖住',
   await sleep(500)
   await shot('三键导航确认框')
   note.按钮 = await onScreen(page.locator('.sp-confirm-actions'))
-  await page.keyboard.press('Escape')
+  await page.press('Escape', 27)
   apart(note.选项行, nav, '选项行和导航栏')
   apart(note.按钮, nav, '确认框按钮和导航栏')
   return note
@@ -461,12 +400,13 @@ for (const x of [2, 20, 40, 60, 80, 120]) await step(`手势导航：没有层�
   return inside ? `留在应用里，侧栏${(await state()).drawer ? '拉出' : '没有拉出'}` : '离开应用'
 })
 await step('应用设为深色，系统是浅色', async () => {
-  await page.evaluate(() => { const old = localStorage.getItem('sprig:prefs'); window.name = old ?? ''; localStorage.setItem('sprig:prefs', JSON.stringify({ ...JSON.parse(old ?? '{}'), theme: 'dark' })); location.reload() })
+  await page.evaluate(() => { const old = localStorage.getItem('sprig:prefs'); window.name = old ?? ''; localStorage.setItem('sprig:prefs', JSON.stringify({ ...JSON.parse(old ?? '{}'), theme: 'dark' })); location.reload() }).catch(() => undefined)
   await sleep(2500)
+  await attach()
   await shot('深色')
   return sh('cmd uimode night')
 })
 await shot('结束')
 fs.writeFileSync(path.join(out, 'results.txt'), results.join('\n') + '\n')
-await device.close()
+page.close()
 process.exit(results.some((r) => r.startsWith('失败')) ? 1 : 0)
