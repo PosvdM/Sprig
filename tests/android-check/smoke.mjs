@@ -49,7 +49,7 @@ const settle = async (read, expected, what) => {
 }
 const step = async (name, run) => {
   let line
-  try { const note = await run(); line = `通过  ${name}${note ? `：${note}` : ''}` } catch (e) { bad++; line = `失败  ${name}：${e.message}`; await shot('失败') }
+  try { if (!(await foreground())) await launch(); const note = await run(); line = `通过  ${name}${note ? `：${note}` : ''}` } catch (e) { bad++; line = `失败  ${name}：${e.message}`; await shot('失败') }
   lines.push(line)
   console.log(line)
   fs.writeFileSync(path.join(out, 'results.txt'), lines.join('\n') + '\n')
@@ -60,6 +60,12 @@ const starts = (word) => (x) => x.label.split('|').some((part) => part.startsWit
 const exact = (word) => (x) => x.label.split('|').includes(word)
 
 await sh('settings put secure show_ime_with_hard_keyboard 1')
+// 第一次开机后，Google Play 服务会自己重启一次，系统会连带结束正在用它的应用。等它重启完再开始
+for (let i = 0; i < 40; i++) {
+  if (/gms\.persistent \(pid \d+\) has died/.test((await adb(['logcat', '-d', '-s', 'ActivityManager'], 60_000)).toString())) break
+  await sleep(4000)
+}
+await sleep(15_000)
 await adb(['logcat', '-c'])
 await launch()
 await step('启动', async () => { eq(Boolean(await find('打开话题列表', 12)), true, '侧栏按钮'); await shot('启动') })
