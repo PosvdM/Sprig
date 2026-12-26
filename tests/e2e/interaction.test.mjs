@@ -690,8 +690,8 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.locator('button[aria-label="打开话题列表"]').tap()
     await drawerRests(page, true)
     const assistants = await openAssistants(page)
-    // 点完紧接着就关闭会算成连点
-    await page.waitForTimeout(400)
+    // 弹出后马上又点同一处会算成连点
+    await page.waitForTimeout(500)
     await back()
     await assistants.waitFor({ state: 'hidden' })
     await drawerRests(page, true)
@@ -944,7 +944,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
   it('21. 手机：连点时，后面几下不会点中刚弹出的面板和确认框，也不会点中关闭后露出来的按钮，画面卡住时也一样', () => withPage(phone, async (page, context) => {
     const { down, up } = await finger(context, page)
     /**
-     * 在同一处连点四下。和真手机一样，不等页面处理完就点下一次：画面卡住时，几次触摸先一起送到，点击随后才来。
+     * 在同一处连点 0.6 秒。和真手机一样，不等页面处理完就点下一次：画面卡住时，几次触摸先一起送到，点击随后才来。
      * `frozen` 是画面从什么时候开始卡住。
      */
     const tapFast = async (x, y, frozen) => {
@@ -959,9 +959,15 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
         if (frozen === '点中后') window.addEventListener('click', () => { requestAnimationFrame(busy); busy() }, { capture: true, once: true })
       }, frozen)
       const sent = []
-      for (let i = 0; i < 4; i++) {
-        sent.push(down(x, y), up())
+      const tap = () => sent.push(down(x, y), up())
+      for (let i = 0; i < 12; i++) {
+        tap()
         await page.waitForTimeout(50)
+      }
+      // 等得久了，新内容刚画出来时又点了一下
+      if (frozen === '点中后') {
+        await page.waitForTimeout(650)
+        tap()
       }
       await Promise.all(sent)
       await page.waitForTimeout(300)
