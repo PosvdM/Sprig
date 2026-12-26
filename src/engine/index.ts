@@ -2,7 +2,7 @@
 import type { Assistant, CacheUsage, Engine, GenerationStage, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
 import { cleanLevels, modelLevels, resolveReasoning } from '../reasoning'
 import { documentPreview } from './documentStream'
-import { subtreeIds } from './messageTree'
+import { carriedTurns, openQuestion, subtreeIds } from './messageTree'
 import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize, topicModel } from './library'
 import { ConnectionError, SafeError, apiRoot, httpError, originOf, readReply, rejectsUsageOption, type Reply, type ToolCall } from './net'
@@ -589,12 +589,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   const contextFor = (history: Message[], mode: Mode, closing: string, parts?: DocumentParts): { wire: Wire[]; injected: boolean } => {
     const out: Wire[] = []
     let injected = false
-    for (let i = 0; i < history.length; i++) {
-      const m = history[i]
-      if (m.role !== 'user') continue
-      const reply = history[i + 1]
-      if (reply?.role !== 'assistant' || reply.status === 'pending' || (reply.status !== 'done' && !reply.text.trim())) continue
-      i++
+    for (const [m, reply] of carriedTurns(history)) {
       const trace = mode !== 'gemini' || reply.mode !== 'gemini' ? undefined : traceComplete(reply.trace) ? (reply.trace as Wire[]) : writtenTrace(reply.trace, reply.text, closing)
       if (!trace) {
         out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
@@ -1113,9 +1108,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const assistant = find('assistants', topic.assistantId)
       const ix = indexTopic(topic.id)
       const leaf = topic.leafId ? ix.byId.get(topic.leafId) : undefined
-      // A question without a reply gets another version beside it instead of a follow-up below it,
-      // so the request never carries the unanswered question and the original stays selectable.
-      const parentId = leaf?.role === 'user' && !childrenOf(ix, leaf.id).length ? ((leaf.parentId ? ix.byId.get(leaf.parentId)?.id : undefined) ?? null) : (leaf?.id ?? null)
+      // An unanswered question gets another version beside it instead of a follow-up below it. The
+      // path then shows what is sent, and the original stays selectable.
+      const open = openQuestion(pathTo(ix, topic.leafId))
+      const replace = open && (open !== leaf || !childrenOf(ix, open.id).length)
+      const parentId = (replace ? ix.byId.get(open.parentId ?? '') : leaf)?.id ?? null
       const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: topic.id, parentId, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
       // The first message of an untitled topic becomes its title; checked before the message is added.
       const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title

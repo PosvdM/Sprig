@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CopyPlus, GitBranch, Menu, PanelLeft, Trash2, X } from 'lucide-react'
 import type { Message, ModelChoice, ViewProps } from '../contracts'
-import { subtreeIds } from '../engine/messageTree'
+import { carriedTurns, openQuestion, subtreeIds } from '../engine/messageTree'
 import { ActionMenuPopover, type ActionMenuItem } from '../shared/ActionMenuPopover'
 import { ConfirmDialog, confirmOpen } from '../shared/ConfirmDialog'
 import { deleteMessageRequest, MessageGroup } from '../shared/MessageActions'
@@ -90,7 +90,15 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const conv = useMemo(() => conversation(state), [state])
   const { topic, path } = conv
   const leaves = useMemo(() => leafCount(conv), [conv])
-  const leafId = topic?.leafId ?? null
+  const carried = useMemo(() => new Set(carriedTurns(path).flat()), [path])
+  /** 当前路径上第 `i` 条所在的轮次不会发给模型时，这一轮在末尾还是中间。提问和回答都不发时只标在回答上。 */
+  const leftOut = (i: number) => {
+    const [m, next] = [path[i], path[i + 1]]
+    if (carried.has(m) || m.status === 'pending' || next?.role === 'assistant') return undefined
+    if (next) return 'middle'
+    const open = openQuestion(path)
+    return open && (open !== m || !conv.children(m.id).length) ? 'end' : undefined
+  }
   const model = useMemo(() => resolveEffectiveModel(assistant, topic, providers), [assistant, topic, providers])
 
   const mobile = useMedia('(max-width: 760px)')
@@ -357,7 +365,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
                     model={m.model || model.choice?.model || assistant?.name || '助手'} provider={providerNameFor(providers, m.providerId)}
                     busy={state.busy} editing={editing === m.id} copied={copied === m.id} menuOpen={menu?.message.id === m.id}
                     generation={state.generation?.messageId === m.id ? state.generation : undefined}
-                    unanswered={m.role === 'user' && selected && i === path.length - 1 && leafId === m.id && !conv.children(m.id).length}
+                    left={selected ? leftOut(i) : undefined}
                     on={actions} />
                 )}
               </MessageGroup>

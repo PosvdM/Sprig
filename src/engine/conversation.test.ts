@@ -468,13 +468,14 @@ describe('side-by-side replies', () => {
     await ctx.engine.retry(failed.id)
     expect(path(ctx).map((m) => m.text)).toEqual(['Q1', 'A1'])
     // A failed reply followed by more turns stays selected.
-    ctx.replies.push(() => new Response('', { status: 500 }), () => text('A3'))
+    ctx.replies.push(() => stream([ev({ content: '断在一半' })]), () => text('A3'))
     await ctx.engine.send('Q2')
     const failed2 = path(ctx)[3]
+    expect(failed2.status).toBe('error')
     await ctx.engine.send('Q3')
     ctx.replies.push(() => text('A2'))
     await ctx.engine.retry(failed2.id)
-    expect(path(ctx).map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2', '', 'Q3', 'A3'])
+    expect(path(ctx).map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2', '断在一半', 'Q3', 'A3'])
   })
 
   it('selects the new reply at once with `select`, and what followed the earlier reply stays on its branch', async () => {

@@ -16,6 +16,7 @@ async function freePort() {
 
 const KEY_A = 'sk-sprig-unanswered-a'
 const EXPECTED_HINT = '发送新提问会另建一个版本，保留这条提问。'
+const SKIPPED_HINT = '这一轮不会发给模型。'
 
 function attachPageGuards(page) {
   const pageErrors = []
@@ -169,7 +170,7 @@ async function assertNarrowNoOverflow(page, userLocator) {
   await page.waitForTimeout(160)
   const metrics = await userLocator.evaluate((article) => {
     const retryBtn = article.querySelector('button.sp-retry-question')
-    const hint = article.querySelector('.sp-unanswered-hint')
+    const hint = article.querySelector('.sp-turn-hint')
     const br = retryBtn?.getBoundingClientRect()
     const hr = hint?.getBoundingClientRect()
     return {
@@ -184,6 +185,9 @@ async function assertNarrowNoOverflow(page, userLocator) {
   await page.setViewportSize({ width: 1280, height: 860 })
   await page.waitForTimeout(120)
 }
+
+/** 各条消息下的说明，没有的记为空。 */
+const hints = (page) => page.locator('article.ch-msg').evaluateAll((all) => all.map((el) => el.querySelector('.sp-turn-hint')?.textContent.trim() ?? ''))
 
 describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () => {
   let vite
@@ -234,7 +238,7 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
       await page.mouse.move(4, 4)
       await page.waitForTimeout(160)
       assert.equal(await firstUser.locator('button.sp-retry-question').count(), 0, `已有回复的历史提问不得显示「重新回答」`)
-      assert.equal(await firstUser.locator('.sp-unanswered-hint').count(), 0)
+      assert.equal(await firstUser.locator('.sp-turn-hint').count(), 0)
 
       const retryBtn = lastUser.locator('button.sp-retry-question[aria-label="重新回答"]')
       await retryBtn.waitFor({ state: 'visible' })
@@ -247,7 +251,7 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
       assert.equal(retryStyle.fontSize, '12px', `「重新回答」按钮字号应为 12px，实际：${retryStyle.fontSize}`)
       assert.equal(retryStyle.fontWeight, '500', `「重新回答」按钮字重应为 500，实际：${retryStyle.fontWeight}`)
       assert.equal(retryStyle.opacity, '1', `「重新回答」按钮不透明度应为 1，实际：${retryStyle.opacity}`)
-      const hintEl = lastUser.locator('.sp-unanswered-hint')
+      const hintEl = lastUser.locator('.sp-turn-hint')
       await hintEl.waitFor({ state: 'visible' })
       assert.equal((await hintEl.innerText()).trim(), EXPECTED_HINT)
 
@@ -309,7 +313,7 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
       assert.equal(await page.locator(s.assistantMsg).count(), 2)
       assert.ok((await page.locator(s.assistantMsg).last().locator(s.assistantText).innerText()).includes('直接重答片段一，直接重答完整收尾。'))
       assert.equal(await page.locator(s.userMsg).nth(1).locator('button.sp-retry-question').count(), 0)
-      assert.equal(await page.locator(s.userMsg).nth(1).locator('.sp-unanswered-hint').count(), 0)
+      assert.equal(await page.locator(s.userMsg).nth(1).locator('.sp-turn-hint').count(), 0)
 
       // 发给模型的请求上下文只含首轮与原问题，不含已删旧回复
       const req = mockA.chatRequests().at(-1)
@@ -362,7 +366,7 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
       assert.ok((await secondUserV1.innerText()).includes('第二轮原提问-版本1'))
       assert.equal(await page.locator(s.assistantMsg).count(), 1, `切回无回答的原提问后不应出现助手卡片`)
       await secondUserV1.locator('button.sp-retry-question[aria-label="重新回答"]').waitFor({ state: 'visible' })
-      await secondUserV1.locator('.sp-unanswered-hint').waitFor({ state: 'visible' })
+      await secondUserV1.locator('.sp-turn-hint').waitFor({ state: 'visible' })
       await assertUserPagerAtEnd(secondUserV1, '1/2')
       await assertNarrowNoOverflow(page, secondUserV1)
 
@@ -447,6 +451,99 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
         'assistant:原问题重答后的回答',
         'user:第三轮继续追问',
       ])
+
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
+
+  it(`5. 回答出错且没有正文时，接着发的新提问另建一个版本，原提问和出错的回答可以切回重试`, async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await setupView(page, vite.url, mockA)
+
+      mockA.enqueueStreamText(['首轮回答-KEEP'], 10)
+      await sendAndWait(page, '首轮提问-KEEP')
+      mockA.enqueue(({ res, cors }) => { res.writeHead(500, { ...cors, 'Content-Type': 'application/json' }); res.end('{}') })
+      await sendAndWait(page, '第二轮原提问-出错')
+
+      const failed = page.locator(s.assistantMsg).nth(1)
+      await failed.locator('.ch-msg-err').waitFor({ state: 'visible' })
+      assert.deepEqual(await hints(page), ['', '', '', EXPECTED_HINT])
+      assert.equal(await page.locator('button.sp-retry-question').count(), 0, `有出错的回答时用它的「重试」，不另外显示「重新回答」`)
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForTimeout(160)
+      const [hint, error] = [await failed.locator('.sp-turn-hint').boundingBox(), await failed.locator('.ch-msg-err').boundingBox()]
+      assert.ok(Math.abs(hint.x - error.x) <= 1 && hint.x + hint.width <= 390, `说明应和错误信息左对齐：${JSON.stringify([hint, error])}`)
+      await page.setViewportSize({ width: 1280, height: 860 })
+
+      mockA.enqueueStreamText(['新提问的回答'], 10)
+      await sendAndWait(page, '第二轮新提问')
+      assert.deepEqual(mockA.chatRequests().at(-1).body.messages.map((m) => m.content), ['首轮提问-KEEP', '首轮回答-KEEP', '第二轮新提问'])
+      assert.equal(await page.locator(s.userMsg).count(), 2, `出错的那一轮不留在当前路径上`)
+      assert.ok(!(await page.locator('.ch-thread').innerText()).includes('第二轮原提问-出错'))
+      assert.deepEqual(await hints(page), ['', '', '', ''])
+      await assertUserPagerAtEnd(page.locator(s.userMsg).nth(1), '2/2')
+
+      await page.locator(s.userMsg).nth(1).locator(s.pagerPrev).click()
+      assert.ok((await page.locator(s.userMsg).nth(1).innerText()).includes('第二轮原提问-出错'))
+      assert.deepEqual(await hints(page), ['', '', '', EXPECTED_HINT])
+      mockA.enqueueStreamText(['原提问重试成功'], 10)
+      await page.locator(s.assistantMsg).nth(1).locator('button[aria-label="重试"]').click()
+      await page.locator(s.assistantMsg).nth(1).getByText('原提问重试成功').waitFor()
+      await waitIdle(page)
+      assert.deepEqual(mockA.chatRequests().at(-1).body.messages.map((m) => m.content), ['首轮提问-KEEP', '首轮回答-KEEP', '第二轮原提问-出错'])
+      assert.deepEqual(await hints(page), ['', '', '', ''])
+
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
+
+  it(`6. 已有对话中夹着没有正文的轮次时，标明这一轮不会发给模型`, async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await setupView(page, vite.url, mockA)
+      await page.evaluate(() => {
+        const library = JSON.parse(localStorage.getItem('sprig:library'))
+        const { topicId } = JSON.parse(localStorage.getItem('sprig:ui'))
+        const chain = [
+          ['q1', 'user', '出错的提问', 'done'], ['e1', 'assistant', '', 'error'],
+          ['q2', 'user', '停下的提问', 'done'], ['e2', 'assistant', '', 'cancelled'],
+          ['q3', 'user', '没有回答的提问', 'done'],
+          ['q4', 'user', '断在中途的提问', 'done'], ['e4', 'assistant', '断在中途的回答', 'error'],
+        ]
+        library.messages = chain.map(([id, role, text, status], i) => ({ id, updated: i + 1, sentAt: i + 1, topicId, parentId: chain[i - 1]?.[0] ?? null, role, text, status, mode: 'chat' }))
+        library.topics = library.topics.map((t) => (t.id === topicId ? { ...t, leafId: 'e4', updated: t.updated + 1 } : t))
+        localStorage.setItem('sprig:library', JSON.stringify(library))
+      })
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.locator('#ch-m-e4').waitFor()
+      assert.deepEqual(await hints(page), ['', SKIPPED_HINT, '', SKIPPED_HINT, SKIPPED_HINT, '', ''])
+
+      // 浏览器预览的 API Key 只在内存里，重新加载后要再填一次
+      await page.locator('button[aria-label="设置"]').click()
+      const dialog = page.getByRole('dialog', { name: '设置' })
+      await dialog.getByRole('tab', { name: '模型服务' }).click()
+      await dialog.locator('.sp-list button', { hasText: '本地模拟' }).click()
+      await dialog.getByRole('group', { name: 'API Key' }).locator('input').fill(KEY_A)
+      await dialog.getByRole('button', { name: '保存 Key' }).click()
+      await dialog.locator('.sp-note.is-ok').waitFor()
+      await dialog.locator('button[aria-label="关闭设置"]').click()
+      await dialog.waitFor({ state: 'hidden' })
+
+      mockA.enqueueStreamText(['接着写的回答'], 10)
+      await sendAndWait(page, '接着写')
+      assert.deepEqual(mockA.chatRequests().at(-1).body.messages.map((m) => m.content), ['断在中途的提问', '断在中途的回答', '接着写'])
+      assert.deepEqual(await hints(page), ['', SKIPPED_HINT, '', SKIPPED_HINT, SKIPPED_HINT, '', '', '', ''])
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {
