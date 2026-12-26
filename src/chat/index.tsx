@@ -8,6 +8,7 @@ import { deleteMessageRequest, MessageGroup } from '../shared/MessageActions'
 import { providerNameFor, resolveEffectiveModel } from '../shared/modelChoice'
 import { ModelPickerPopover } from '../shared/ModelPickerPopover'
 import { VersionListPopover } from '../shared/VersionListPopover'
+import { useMedia } from '../shared/useMedia'
 import { BranchPanel, treeScroll } from './BranchPanel'
 import { Composer } from './Composer'
 import { MessageItem, type MessageActions } from './MessageItem'
@@ -17,18 +18,6 @@ import { conversation, leafCount, redactText, topicsOf } from './tree'
 import { isZoomed, useDrawerSwipe } from './useDrawerSwipe'
 import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
-
-function useMedia(query: string) {
-  const [on, setOn] = useState(() => window.matchMedia(query).matches)
-  useEffect(() => {
-    const mq = window.matchMedia(query)
-    const fn = () => setOn(mq.matches)
-    fn()
-    mq.addEventListener('change', fn)
-    return () => mq.removeEventListener('change', fn)
-  }, [query])
-  return on
-}
 
 /**
  * 软键盘只缩小可视区域时（iOS、Android Chrome 默认行为），把整个界面压到可视区域内，

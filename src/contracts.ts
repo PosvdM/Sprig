@@ -126,7 +126,10 @@ export type Tab = 'models' | 'assistants' | 'presets' | 'sync' | 'appearance'
 export interface ViewProps {
   state: Snapshot
   engine: Engine
-  /** Opens the settings window; `editAssistantId` selects that assistant on the `assistants` tab. */
+  /**
+   * Opens the settings window; `editAssistantId` selects that assistant on the `assistants` tab.
+   * Without `tab`, a narrow window lists the tabs and a wide one shows the first.
+   */
   settings: (tab?: Tab, editAssistantId?: string) => void
   sync: () => void
   syncState: 'off' | 'syncing' | 'ok' | 'error'

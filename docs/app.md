@@ -135,7 +135,9 @@
 
 ## 设置窗口
 
-`ViewProps.settings(tab)` 打开 `src/app/Settings.tsx`，标签页与 `Tab` 类型一一对应：
+`ViewProps.settings(tab)` 打开 `src/app/Settings.tsx`。宽度不超过 760px 时分成两页：先列出各项，点进一项后可以返回列表。带 `tab` 打开时（如从模型列表点「配置模型与服务商」）直接显示那一项。
+
+标签页与 `Tab` 类型一一对应：
 
 - `models`（「模型服务」）：服务商的增删改、拉取或手填模型、管理 API Key。接口地址只接受 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，拒绝内嵌用户名或密码的 URL（`src/engine/net.ts` 的 `checkUrl` 与 `src/app/library.ts` 的 `checkAddress` 均校验）。
   - 本机 API Key 存为平台秘密 `api:<providerId>`，填写时的来源（`origin`）存为 `origin:<providerId>`。所有本机 Key、origin、同步基线和同步状态的读写都通过 `withKeyAccess(platform, ...)`（`src/keyAccess.ts`）按平台实例串行排队，锁内不等待网络请求。

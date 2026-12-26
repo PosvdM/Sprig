@@ -595,4 +595,43 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.equal(visible, false)
     assert.equal(await page.locator('aside.ch-side.is-open').count(), 0)
   }))
+
+  it('16. 手机：设置先列出各项，点进去后可返回；从别处的入口打开时直接进入对应的一项；折叠屏开合时停在原处', () => withPage(phone, async (page) => {
+    const dialog = await openSettings(page)
+    const title = () => dialog.locator('h2').first().innerText()
+    const tabs = dialog.getByRole('tab')
+    assert.equal(await title(), '设置')
+    assert.equal(await tabs.count(), 5)
+    for (const tab of await tabs.all()) {
+      const { x, width } = await tab.boundingBox()
+      assert.ok(x >= 0 && x + width <= 390, '每一项都应完整显示在屏幕里')
+    }
+    await dialog.getByRole('tab', { name: '外观' }).tap()
+    assert.equal(await title(), '外观')
+    assert.equal(await tabs.count(), 0)
+    // 换页后焦点仍在窗口里，按 Tab 到返回按钮
+    await page.keyboard.press('Tab')
+    assert.equal(await focusedLabel(page), '返回设置列表')
+    await page.keyboard.press('Enter')
+    assert.equal(await title(), '设置')
+    await dialog.getByRole('button', { name: '关闭设置' }).tap()
+
+    await page.locator('.ch-model').tap()
+    await page.getByRole('button', { name: '配置模型与服务商' }).tap()
+    assert.equal(await title(), '模型服务')
+    // 展开折叠屏后，分类和内容并排
+    await page.setViewportSize({ width: 820, height: 844 })
+    await dialog.getByRole('tab', { name: '模型服务', selected: true }).waitFor()
+    assert.equal(await dialog.getByRole('button', { name: '返回设置列表' }).count(), 0)
+    await dialog.getByRole('button', { name: '关闭设置' }).tap()
+
+    // 展开时打开设置，停在第一项。合上后仍在这一项，没保存的内容还在
+    await openSettings(page)
+    const name = dialog.getByRole('group', { name: '名称' }).locator('input')
+    await name.fill('没保存的名称')
+    await page.setViewportSize(phone.viewport)
+    await dialog.getByRole('button', { name: '返回设置列表' }).waitFor()
+    assert.equal(await title(), '模型服务')
+    assert.equal(await name.inputValue(), '没保存的名称')
+  }))
 })

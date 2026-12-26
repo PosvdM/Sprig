@@ -51,7 +51,7 @@ function Shell({ boot }: { boot: Boot }) {
   const status = useSyncExternalStore(sync.subscribe, sync.getStatus)
   const dark = useSyncExternalStore(subscribeDark, systemDark)
   const theme = resolveTheme(prefs.theme, dark)
-  const [panel, setPanel] = useState<{ tab: Tab; editAssistantId?: string } | null>(null)
+  const [panel, setPanel] = useState<{ tab?: Tab; editAssistantId?: string } | null>(null)
 
   useEffect(() => {
     const root = document.documentElement
@@ -60,7 +60,7 @@ function Shell({ boot }: { boot: Boot }) {
     root.style.setProperty('--sp-chat-width', `${prefs.chatWidth}%`)
   }, [theme, prefs.chatWidth])
 
-  const settings = useCallback((tab: Tab = 'models', editAssistantId?: string) => {
+  const settings = useCallback((tab?: Tab, editAssistantId?: string) => {
     setPanel({ tab, editAssistantId })
   }, [])
   const setAnswers = useCallback((answers: AnswerView) => prefsStore.set({ answers }), [])
