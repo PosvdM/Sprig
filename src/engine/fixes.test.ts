@@ -239,7 +239,7 @@ describe('a reply is done only after it is stored', () => {
     expect(stored.messages.find((m) => m.id === reply(ctx).id)!.status).toBe('error')
   })
 
-  it('does not report a Gemini turn done when its text cannot be stored', async () => {
+  it('does not report a Gemini turn done when its end cannot be stored', async () => {
     const seen: string[] = []
     const ctx = await setup({
       set: (name, value) => {
@@ -253,8 +253,8 @@ describe('a reply is done only after it is stored', () => {
     })
     okTurn(ctx, '正文', 1)
     await ctx.engine.send('写')
-    expect(ctx.calls).toHaveLength(2)
-    expect(reply(ctx)).toMatchObject({ status: 'error', error: '正文保存失败', text: '正文' })
+    expect(ctx.calls).toHaveLength(3)
+    expect(reply(ctx)).toMatchObject({ status: 'error', error: '回复保存失败，请重试', text: '正文' })
     expect(seen).not.toContain('done')
     expect(ctx.engine.getSnapshot().busy).toBe(false)
   })
@@ -396,6 +396,8 @@ describe('editing Gemini replies', () => {
       { role: 'assistant', content: 'OK' },
     ]
     expect(traceComplete(ok)).toBe(true)
+    expect(traceComplete([...ok.slice(0, 5), ...ok.slice(3)])).toBe(true)
+    expect(traceComplete([...ok.slice(0, 5), ...ok.slice(3, 5)])).toBe(false)
     expect(traceComplete(ok.slice(0, 5))).toBe(false)
     expect(traceComplete(ok.filter((_, i) => i !== 4))).toBe(false)
     expect(traceComplete(ok.slice(0, 3).concat(ok.slice(5)))).toBe(false)

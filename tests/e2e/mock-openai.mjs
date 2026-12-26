@@ -344,9 +344,11 @@ export async function startMockOpenAI(options = {}) {
   /**
    * 涩涩模式分片流式写入：将 write_document 的 JSON 参数拆成多个分片，并在第一段到达后可通过 release() 放行后续分片，
    * 用于浏览器端精确断言流式正文增量显示（未完成前可见前半段，且不显示工具步骤或 OK）。
+   * `more` 中的每一项再用一次 write_document 写入。
    */
   const enqueueGeminiControlledStream = ({
     chunks,
+    more = [],
     expected = 'OK',
     readId = 'call_read_stream',
     writeId = 'call_write_stream',
@@ -412,6 +414,7 @@ export async function startMockOpenAI(options = {}) {
       writeSse(res, '[DONE]')
       res.end()
     })
+    for (const [i, text] of more.entries()) enqueueToolCall({ id: `${writeId}_${i + 2}`, name: 'write_document', argumentsText: JSON.stringify({ text }), delayMs: 200 })
     enqueueStreamText([expected], 10)
     return { firstSentPromise, release: () => releaseFirst() }
   }

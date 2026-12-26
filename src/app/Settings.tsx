@@ -606,13 +606,13 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
 type PresetText = Exclude<keyof Preset, keyof Row | 'name'>
 const presetFields: { key: PresetText; label: string; hint: string; rows: number; advanced?: boolean }[] = [
   { key: 'documentPrefix', label: '文档前置提示词', hint: '可选。使用此预设的助手共用这段文字。模型读取文档时会依次看到前置提示词、助手人设和本轮消息。', rows: 5 },
-  { key: 'system', label: '系统提示词', hint: '在文档外发送，说明模型应如何调用工具和确认写入。', rows: 6 },
+  { key: 'system', label: '系统提示词', hint: '在文档外发送，说明模型应如何调用工具和确认写入。默认要求分段写入，写完一段显示一段。', rows: 6 },
   { key: 'instruction', label: '指令', hint: '每轮附加给模型的工作指令。', rows: 5 },
   { key: 'template', label: '消息模板', hint: '用 {{input}} 代表本轮消息。模板只作用于文档最后的本轮消息。', rows: 5 },
   { key: 'readDescription', label: '读取工具说明', hint: '告诉模型读取正文的工具做什么、何时调用。', rows: 3, advanced: true },
   { key: 'writeDescription', label: '写入工具说明', hint: '告诉模型写入正文的工具做什么、何时调用。', rows: 3, advanced: true },
   { key: 'textDescription', label: '正文参数说明', hint: '写入工具中正文参数的说明。', rows: 3, advanced: true },
-  { key: 'expected', label: '期望输出', hint: '正文保存后，模型最后应回复的内容。没有按此回复不影响正文。', rows: 3, advanced: true },
+  { key: 'expected', label: '期望输出', hint: '正文全部写完后，模型最后应回复的内容。回复里没有它时，已写的正文保留，并提示可能不完整。', rows: 3, advanced: true },
 ]
 
 function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {

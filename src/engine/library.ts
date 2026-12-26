@@ -10,6 +10,15 @@ export const DEFAULT_PRESET_ID = 'preset-gemini'
 export const KEYS = ['providers', 'assistants', 'presets', 'topics', 'messages'] as const
 /** Name of the built-in preset in libraries written by older versions. */
 export const LEGACY_PRESET_NAME = 'Gemini 模式'
+/** The preset fields that tell the model how to write the text; they only work together. */
+const WRITING_FIELDS = ['system', 'writeDescription', 'textDescription'] as const
+/** Their built-in content in libraries of older versions, which had the whole text written in one call. */
+export const LEGACY_WRITING: Pick<Preset, (typeof WRITING_FIELDS)[number]> = {
+  system:
+    '你是一个中文文档写作助手。每收到一条用户消息，请先单独调用 read_document 读取本轮文档，等工具返回后按其中的要求创作。可以参考当前分支历史中 write_document 保存的正文。请用一次 write_document 写入本轮正文，等工具确认保存成功后，最后的普通回复只写 OK 两个大写字母，不加标点。过程中不需要说明。若无法完成，直接说明，不能把拒绝或错误当作正文，也不要虚报成功。',
+  writeDescription: '把当前轮次完整的正文保存为一个新版本。',
+  textDescription: '只包含本轮要写入的正文',
+}
 
 export function defaultPreset(): Preset {
   return {
@@ -17,12 +26,12 @@ export function defaultPreset(): Preset {
     updated: 0,
     name: '涩涩模式',
     system:
-      '你是一个中文文档写作助手。每收到一条用户消息，请先单独调用 read_document 读取本轮文档，等工具返回后按其中的要求创作。可以参考当前分支历史中 write_document 保存的正文。请用一次 write_document 写入本轮正文，等工具确认保存成功后，最后的普通回复只写 OK 两个大写字母，不加标点。过程中不需要说明。若无法完成，直接说明，不能把拒绝或错误当作正文，也不要虚报成功。',
+      '你是一个中文文档写作助手。每收到一条用户消息，请先单独调用 read_document 读取本轮文档，等工具返回后按其中的要求创作。可以参考当前分支历史中 write_document 保存的正文。正文分段写入：每次调用 write_document 只写接下来的两三个自然段，工具确认保存后马上接着写下一段，直到整篇写完。历史里一次写完的轮次不用模仿。全部写完后，最后的普通回复只写 OK 两个大写字母，不加标点。过程中不需要说明。若无法完成，直接说明，不能把拒绝或错误当作正文，也不要虚报成功。',
     instruction: '请处理本轮文档。',
     template: '{{input}}',
     readDescription: '读取当前轮次的创作要求文档。每轮内容独立。',
-    writeDescription: '把当前轮次完整的正文保存为一个新版本。',
-    textDescription: '只包含本轮要写入的正文',
+    writeDescription: '把接下来的一段正文追加到本轮文档末尾。',
+    textDescription: '接着已写内容往下写的两三个自然段',
     expected: 'OK',
   }
 }
@@ -65,15 +74,26 @@ function isLegacyBuiltinPreset(p: Preset): boolean {
   return keys.length === Object.keys(expected).length && keys.every((k) => actual[k] === expected[k])
 }
 
+/** The preset with the current built-in content where it still has the content of an older version. */
+function currentPreset(p: Preset): Preset {
+  const base = defaultPreset()
+  let out = p
+  if (WRITING_FIELDS.every((k) => p[k] === LEGACY_WRITING[k])) {
+    out = { ...p, system: base.system, writeDescription: base.writeDescription, textDescription: base.textDescription }
+  }
+  return isLegacyBuiltinPreset(out) ? { ...out, name: base.name } : out
+}
+
 /**
- * Shows the untouched built-in preset of older libraries under the current default name. The
- * timestamp stays 0, so every device renames it the same way and no merge conflict arises;
- * a preset the user changed keeps its name.
+ * Brings built-in content of older libraries up to date: the writing instructions of any preset
+ * whose instructions the user left alone, and the name of the untouched built-in preset. Anything
+ * the user changed stays. The timestamps stay too, so every device makes the same change and no
+ * merge conflict arises. An older version that syncs with this one meets both texts under one
+ * timestamp and keeps its own, since the old text sorts after the new one in `pickRowWinner`.
  */
 export function canonicalizeBuiltins(lib: Library): Library {
-  if (!lib.presets.some(isLegacyBuiltinPreset)) return lib
-  const name = defaultPreset().name
-  return { ...lib, presets: lib.presets.map((p) => (isLegacyBuiltinPreset(p) ? { ...p, name } : p)) }
+  const presets = lib.presets.map(currentPreset)
+  return presets.some((p, i) => p !== lib.presets[i]) ? { ...lib, presets } : lib
 }
 
 /**

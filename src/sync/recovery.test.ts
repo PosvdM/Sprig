@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Assistant, Library, Message, Platform, Preset, Provider, Snapshot, Topic } from '../contracts'
 import { createEngine } from '../engine'
-import { canonicalizeBuiltins, defaultPreset, LEGACY_PRESET_NAME, mergeLibrary, normalize } from '../engine/library'
+import { canonicalizeBuiltins, defaultPreset, LEGACY_PRESET_NAME, LEGACY_WRITING, mergeLibrary, normalize } from '../engine/library'
 import { conversation, topicsOf } from '../chat/tree'
 import { mergeLibraries } from './merge'
 import { CONFLICT_LABEL, RECOVERED_LABEL, pickRowWinner } from './recovery'
@@ -551,30 +551,42 @@ describe('tombstone base in the sync document', () => {
   })
 })
 
-describe('built-in preset name', () => {
-  const legacy: Preset = { ...defaultPreset(), name: LEGACY_PRESET_NAME }
+describe('built-in content of presets from older versions', () => {
+  const { system, writeDescription, textDescription } = defaultPreset()
+  const writing = { system, writeDescription, textDescription }
+  const old: Preset = { ...defaultPreset(), ...LEGACY_WRITING }
+  const legacy: Preset = { ...old, name: LEGACY_PRESET_NAME }
+  const canonical = (p: Preset) => canonicalizeBuiltins(lib({ presets: [p] })).presets[0]
 
-  it('shows the untouched built-in preset of an old library under the current name', () => {
-    expect(defaultPreset().name).toBe('涩涩模式')
-    const loaded = normalize({ presets: [legacy] })
-    expect(loaded.presets).toEqual([{ ...legacy, name: '涩涩模式', updated: 0 }])
+  it('brings the untouched built-in preset up to date without a new timestamp', () => {
+    for (const p of [legacy, old]) expect(normalize({ presets: [p] }).presets).toEqual([defaultPreset()])
+    expect(defaultPreset()).toMatchObject({ name: '涩涩模式', updated: 0 })
   })
 
-  it('keeps presets the user changed', () => {
-    const custom = [
-      { ...legacy, system: '自己的提示词' },
+  it('replaces the writing instructions of any preset that still has them all, and nothing else', () => {
+    const kept: Preset[] = [
+      { ...old, updated: 5, documentPrefix: '前置', instruction: '自己的指令' },
+      { ...old, id: 'copy', updated: 7, name: '我的预设' },
       { ...legacy, updated: 5 },
-      { ...legacy, deleted: true },
-      { ...legacy, id: 'other' },
+    ]
+    for (const p of kept) expect(canonical(p)).toEqual({ ...p, ...writing })
+  })
+
+  it('keeps presets whose writing instructions the user changed', () => {
+    const custom: Preset[] = [
+      { ...old, system: '自己的提示词' },
+      { ...old, updated: 5, textDescription: '自己的说明' },
       { ...defaultPreset(), name: '我的名字' },
     ]
-    for (const p of custom) expect(canonicalizeBuiltins(lib({ presets: [p] })).presets[0]).toEqual(p)
+    for (const p of custom) expect(canonical(p)).toBe(p)
   })
 
-  it('merges old and new libraries into one built-in preset without conflict copies', () => {
-    const merged = expectLaws(lib({ presets: [legacy] }), lib({ presets: [defaultPreset()] }))
-    expect(merged.presets).toEqual([defaultPreset()])
-    expect(mergeLibrary(lib({ presets: [legacy] }), lib({ presets: [defaultPreset()] })).presets).toEqual([defaultPreset()])
+  it('merges old and new libraries into one preset without conflict copies', () => {
+    for (const p of [legacy, old]) {
+      const merged = expectLaws(lib({ presets: [p] }), lib({ presets: [defaultPreset()] }))
+      expect(merged.presets).toEqual([defaultPreset()])
+      expect(mergeLibrary(lib({ presets: [p] }), lib({ presets: [defaultPreset()] })).presets).toEqual([defaultPreset()])
+    }
   })
 })
 
