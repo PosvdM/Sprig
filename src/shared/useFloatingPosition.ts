@@ -123,12 +123,8 @@ export function useFloatingPosition({
 const layers: object[] = []
 export const layerOpen = () => layers.length > 0
 
-/**
- * 吃掉这次按下随后产生的点击，按到的输入框也不获得焦点。没有产生点击时（如滑动或右键），下一次按下前失效，不影响
- * 键盘触发的点击。
- */
+/** 吃掉这次按下随后产生的点击。没有产生点击时（如滑动或右键），下一次按下前失效，不影响键盘触发的点击。 */
 function swallowClick() {
-  const onMouseDown = (e: MouseEvent) => e.preventDefault()
   const onClick = (e: MouseEvent) => {
     stop()
     if (e.detail === 0) return
@@ -136,29 +132,31 @@ function swallowClick() {
     e.stopPropagation()
   }
   const stop = () => {
-    window.removeEventListener('mousedown', onMouseDown, true)
     window.removeEventListener('click', onClick, true)
     window.removeEventListener('pointerdown', stop, true)
   }
-  window.addEventListener('mousedown', onMouseDown, true)
   window.addEventListener('click', onClick, true)
   window.addEventListener('pointerdown', stop, true)
 }
 
-/** 刚才点击的位置，300ms 后清空。画面卡住时计时器排在后面，处理完这次点击才会清空。 */
-let lastClick: { x: number; y: number } | undefined
+/** 刚才点击的位置，和当时已经在的遮罩。300ms 后清空，画面卡住时计时器排在后面，处理完这次点击才会清空。 */
+let lastClick: { x: number; y: number; scrims: Element[] } | undefined
 globalThis.addEventListener?.('click', (e) => {
   if (!e.detail) return
-  const click = { x: e.clientX, y: e.clientY }
+  const click = { x: e.clientX, y: e.clientY, scrims: [...document.querySelectorAll('.sp-sheet-scrim, .ch-scrim')] }
   lastClick = click
   setTimeout(() => { if (lastClick === click) lastClick = undefined }, 300)
 }, true)
 
 /**
  * 底部面板和确认框弹出或关闭后，手指下的内容换了。连点两下时，第二下会点中换上来的按钮，比如点「删除消息」时直接点中
- * 确认框里的「删除」。弹出和关闭时各调用一次，新内容显示出来的 400ms 内，又按在同一处的点击不算。
+ * 确认框里的「删除」。弹出和关闭时各调用一次，新内容显示出来的 400ms 内，又点在同一处的不算，按到的输入框也不获得焦点。
  *
- * 不是点出来的（长按、返回键、往下拖）不处理。关闭后落在另一层遮罩上的照常，连点遮罩可以关闭叠着的两层。
+ * 300ms 内没有点击过，就不是点出来的（长按、返回键、往下拖），不处理。关闭后落在原来就有的遮罩上的照常，连点遮罩可以
+ * 关闭叠着的两层。
+ *
+ * 只看点击自己的时间和位置，不和按下配对。画面卡住时，几次触摸先一起送到，点击随后才来，后几下的 `pointerdown` 可能
+ * 早于弹出。
  */
 export function ignoreSecondTap(closing = false) {
   const click = lastClick
@@ -166,12 +164,18 @@ export function ignoreSecondTap(closing = false) {
   // 第二个 requestAnimationFrame 执行时，新内容已经画出来。
   let until = Infinity
   requestAnimationFrame(() => requestAnimationFrame(() => { until = performance.now() + 400 }))
-  const onPointerDown = (e: PointerEvent) => {
-    const again = e.timeStamp < until && Math.hypot(e.clientX - click.x, e.clientY - click.y) < 40
-    if (!again) window.removeEventListener('pointerdown', onPointerDown, true)
-    else if (!closing || !(e.target as Element).matches('.sp-sheet-scrim, .ch-scrim')) swallowClick()
+  const onMouse = (e: MouseEvent) => {
+    const again = e.detail > 0 && e.timeStamp < until && Math.hypot(e.clientX - click.x, e.clientY - click.y) < 40
+    if (!again) {
+      window.removeEventListener('mousedown', onMouse, true)
+      window.removeEventListener('click', onMouse, true)
+    } else if (!closing || !click.scrims.includes(e.target as Element)) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
   }
-  window.addEventListener('pointerdown', onPointerDown, true)
+  window.addEventListener('mousedown', onMouse, true)
+  window.addEventListener('click', onMouse, true)
 }
 
 /**

@@ -943,23 +943,28 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
 
   it('21. 手机：连点时，后面几下不会点中刚弹出的面板和确认框，也不会点中关闭后露出来的按钮，画面卡住时也一样', () => withPage(phone, async (page, context) => {
     const { down, up } = await finger(context, page)
+    /**
+     * 在同一处连点四下。和真手机一样，不等页面处理完就点下一次：画面卡住时，几次触摸先一起送到，点击随后才来。
+     * `frozen` 是画面从什么时候开始卡住。
+     */
     const tapFast = async (x, y, frozen) => {
       await page.waitForTimeout(600)
-      // 第一下过 600ms 才处理完，再过 600ms 才画出来，后面几下排在它后面
-      if (frozen) {
-        await page.evaluate(() => {
-          const busy = () => {
-            const end = performance.now() + 600
-            while (performance.now() < end);
-          }
-          window.addEventListener('click', () => { requestAnimationFrame(busy); busy() }, { capture: true, once: true })
-        })
+      await page.evaluate((frozen) => {
+        const busy = () => {
+          const end = performance.now() + 600
+          while (performance.now() < end);
+        }
+        if (frozen === '点之前') setTimeout(busy)
+        // 第一下过 600ms 才处理完，再过 600ms 才画出来
+        if (frozen === '点中后') window.addEventListener('click', () => { requestAnimationFrame(busy); busy() }, { capture: true, once: true })
+      }, frozen)
+      const sent = []
+      for (let i = 0; i < 4; i++) {
+        sent.push(down(x, y), up())
+        await page.waitForTimeout(50)
       }
-      for (const wait of [50, 50, 50, 300]) {
-        await down(x, y)
-        await up()
-        await page.waitForTimeout(wait)
-      }
+      await Promise.all(sent)
+      await page.waitForTimeout(300)
     }
     /** 上下两层重叠处的高度。不重叠的话，这项检查没有意义。 */
     const overlap = (a, b) => {
@@ -973,21 +978,42 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     const models = page.getByRole('dialog', { name: '选择当前话题模型' })
     const button = await page.locator('.ch-model').boundingBox()
     const x = button.x + button.width / 2
-
-    for (const frozen of [false, true]) {
-      const when = frozen ? '画面卡住时' : '平时'
-      // 「删除消息」和确认框的「删除」
+    const menuItem = page.getByRole('menuitem', { name: '删除消息' })
+    const openMenu = async () => {
       await page.locator('article.ch-msg.is-user').last().locator('button[aria-label="更多操作"]').tap()
       await page.waitForTimeout(300)
-      const item = await page.getByRole('menuitem', { name: '删除消息' }).boundingBox()
-      await tapFast(300, item.y + item.height / 2, frozen)
-      assert.deepEqual([await confirm.count(), await messages.count()], [1, total], when)
-      overlap(item, await confirm.getByRole('button', { name: '删除' }).boundingBox())
+    }
 
+    // 先慢慢点一遍，记下各个按钮的位置
+    await openMenu()
+    const item = await menuItem.boundingBox()
+    await menuItem.tap()
+    await page.waitForTimeout(600)
+    const cancel = await confirm.getByRole('button', { name: '取消' }).boundingBox()
+    const remove = await confirm.getByRole('button', { name: '删除' }).boundingBox()
+    await confirm.getByRole('button', { name: '取消' }).tap()
+    await page.waitForTimeout(600)
+
+    for (const frozen of ['', '点之前', '点中后']) {
+      const when = frozen ? `画面在${frozen}卡住` : '平时'
+      // 「删除消息」和确认框的「删除」
+      await openMenu()
+      await tapFast(remove.x + remove.width / 2, overlap(item, remove), frozen)
+      assert.deepEqual([await confirm.count(), await messages.count()], [1, total], when)
       // 「取消」和下面的模型按钮
-      await tapFast(x, overlap(button, await confirm.getByRole('button', { name: '取消' }).boundingBox()), frozen)
+      await tapFast(x, overlap(button, cancel), frozen)
       assert.deepEqual([await confirm.count(), await models.count()], [0, 0], when)
     }
+
+    // 「在分支树中查看」左端和分支面板左边露出的遮罩
+    await openMenu()
+    const inTree = await page.getByRole('menuitem', { name: '在分支树中查看' }).boundingBox()
+    await tapFast(40, inTree.y + inTree.height / 2)
+    const tree = page.locator('.ch-scrim.is-tree')
+    assert.equal(await tree.count(), 1)
+    await page.waitForTimeout(600)
+    await page.touchscreen.tap(40, inTree.y + inTree.height / 2)
+    await tree.waitFor({ state: 'detached' })
 
     // 模型按钮和列表末尾的「配置模型与服务商」
     const settings = page.getByRole('dialog', { name: '设置' })
@@ -1008,9 +1034,8 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await settings.waitFor()
 
     // 设置里的「删除」和确认框的「取消」
-    const remove = await settings.getByRole('button', { name: '删除', exact: true }).boundingBox()
-    await tapFast(remove.x + remove.width / 2, remove.y + remove.height / 2)
+    const removeProvider = await settings.getByRole('button', { name: '删除', exact: true }).boundingBox()
+    await tapFast(removeProvider.x + removeProvider.width / 2, overlap(removeProvider, cancel))
     assert.equal(await confirm.count(), 1)
-    overlap(remove, await confirm.getByRole('button', { name: '取消' }).boundingBox())
   }))
 })
