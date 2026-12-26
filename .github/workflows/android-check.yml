@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [android-35, android-37.2]
+        image: [android-34, android-35, android-36, android-36.1, android-37.0, android-37.2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,7 +103,9 @@ jobs:
           echo "disk.dataPartition.size=8G" >> "$config"
           "$ANDROID_HOME/emulator/emulator" -list-avds
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emulator.log 2>&1 &
+          # 新系统读取屏幕颜色时，模拟器的这个特性会让图形服务崩溃
+          extra=; case "${{ matrix.image }}" in android-36.1|android-37*) extra="-feature -ReadColorBufferDma" ;; esac
+          nohup "$ANDROID_HOME/emulator/emulator" $extra -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emulator.log 2>&1 &
           booted=
           for i in $(seq 1 120); do
             [[ "$(timeout 10 "$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && { booted=1; break; }
@@ -113,7 +115,8 @@ jobs:
           echo "启动用了约 $((i * 3)) 秒"
           timeout 30 "$adb" shell settings put global window_animation_scale 0
           timeout 30 "$adb" shell settings put global transition_animation_scale 0
-          timeout 180 "$adb" install -r apk/app-universal-debug.apk
+          sleep 20
+          for i in 1 2 3; do timeout 180 "$adb" install -r apk/app-universal-debug.apk && break; [[ $i == 3 ]] && exit 1; sleep 20; done
       - name: Check
         run: timeout 900 node tests/android-check/check.mjs out
       - name: Collect logs

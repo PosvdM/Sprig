@@ -26,9 +26,9 @@ const launch = async () => { await sh(`am start -W -a android.intent.action.MAIN
 let page
 let scale = 1
 let top = 0
-const attach = async () => {
+const connect = async () => {
   const view = await device.webView({ pkg: PKG })
-  page = await view.page()
+  const page = await view.page()
   page.setDefaultTimeout(10_000)
   await page.waitForSelector('.ch-scroll')
   await page.evaluate(() => {
@@ -43,6 +43,21 @@ const attach = async () => {
     addEventListener('scroll', (e) => window.touches.push(['scroll', e.target.className ?? 'doc', ...look()]), { capture: true, passive: true })
     new MutationObserver(() => window.touches.push(['side', ...look()])).observe(side(), { attributes: true })
   })
+  return page
+}
+/** 连接网页，有时会一直没有响应，重试几次。 */
+const attach = async () => {
+  for (let i = 1; ; i++) {
+    let timer
+    try {
+      page = await Promise.race([connect(), new Promise((_, fail) => { timer = setTimeout(() => fail(new Error('没有响应')), 25_000) })])
+      return
+    } catch (e) {
+      console.log('连接网页失败', i, String(e.message).split('\n')[0])
+      if (i === 4) throw e
+      await sleep(2000)
+    } finally { clearTimeout(timer) }
+  }
 }
 /** 等画面不再卡顿：连续 10 帧都在 100ms 以内。 */
 const calm = () => page.evaluate(() => new Promise((done) => {
@@ -96,16 +111,18 @@ const reset = async () => {
 const step = async (name, run) => {
   let line
   try {
-    await reset()
-    const note = await run()
+    console.log('开始', name)
+    const late = new Promise((_, fail) => setTimeout(() => fail(new Error('90 秒没做完')), 90_000).unref())
+    const note = await Promise.race([reset().then(run), late])
     line = `通过  ${name}${note ? '：' + (typeof note === 'string' ? note : JSON.stringify(note)) : ''}`
   } catch (e) {
-    const touches = await page.evaluate(() => { const t = window.touches; return [t.length, ...t.slice(0, 4), ...t.slice(-2)] }).catch(() => [])
+    const touches = await Promise.race([page.evaluate(() => { const t = window.touches; return [t.length, ...t.slice(0, 4), ...t.slice(-2)] }).catch(() => []), sleep(5000)])
     line = `失败  ${name}：${String(e.message ?? e).split('\n')[0]}  触摸 ${JSON.stringify(touches)}`
     await shot('失败-' + name.slice(0, 12).replace(/[\\/:*?"<>|\s]/g, '_')).catch(() => undefined)
   }
   results.push(line)
   console.log(line)
+  fs.writeFileSync(path.join(out, 'results.txt'), results.join('\n') + '\n')
 }
 
 const about = `系统 ${await sh('getprop ro.build.version.release')}，${(await sh('dumpsys webviewupdate | grep "Current WebView package"')).trim()}`
@@ -351,6 +368,24 @@ await step('三键导航：选项行和确认框的按钮不被导航栏盖住',
   apart(note.选项行, nav, '选项行和导航栏')
   apart(note.按钮, nav, '确认框按钮和导航栏')
   return note
+})
+await step('秘密存储：重启后还能读到，文件里没有明文，删除后读不到', async () => {
+  const name = 'check:secret'
+  const value = `sk-check-${Date.now()}`
+  const call = (cmd, args) => page.evaluate(([cmd, args]) => window.__TAURI_INTERNALS__.invoke(cmd, args), [cmd, args])
+  await call('secret_set', { name, value })
+  await sh(`am force-stop ${PKG}`)
+  await sleep(1000)
+  await launch()
+  await attach()
+  await calm()
+  eq(await call('secret_get', { name }), value, '重启后读到的值')
+  const files = await sh(`run-as ${PKG} ls no_backup/sprig-secrets`)
+  eq(files.split(/\s+/).length >= 1 && files !== '', true, `密文文件 ${files}`)
+  eq(await sh(`run-as ${PKG} sh -c "cat no_backup/sprig-secrets/* files/../*.db 2>/dev/null | grep -c sk-check"`), '0', '含明文的行数')
+  await call('secret_set', { name, value: null })
+  eq(await call('secret_get', { name }), null, '删除后读到的值')
+  return files
 })
 await step('正文惯性滚动中右滑', async () => {
   await sh(`input swipe ${px(200, 300)} ${px(200, 600)} 80; input swipe ${px(120, 400)} ${px(340, 410)} 220`)
