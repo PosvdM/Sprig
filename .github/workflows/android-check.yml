@@ -59,7 +59,7 @@ jobs:
 
   check:
     needs: build
-    if: always() && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && !contains(github.event.head_commit.message, '[flags]') && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:

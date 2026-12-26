@@ -27,7 +27,14 @@ let page
 let scale = 1
 let top = 0
 const connect = async () => {
-  const view = await device.webView({ pkg: PKG })
+  // 按进程号选，刚结束的旧进程可能还在列表里
+  let view
+  for (let i = 0; i < 30 && !view; i++) {
+    const pid = Number((await sh(`pidof ${PKG}`).catch(() => '')).split(' ')[0])
+    view = device.webViews().find((v) => v.pkg() === PKG && v.pid() === pid)
+    if (!view) await sleep(500)
+  }
+  if (!view) throw new Error(`没有找到网页，现有 ${device.webViews().map((v) => `${v.pkg()}:${v.pid()}`).join('、')}，应用进程 ${await sh(`pidof ${PKG}`).catch(() => '没有')}`)
   const page = await view.page()
   page.setDefaultTimeout(10_000)
   await page.waitForSelector('.ch-scroll')
