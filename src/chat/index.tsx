@@ -10,6 +10,7 @@ import { ModelPickerPopover } from '../shared/ModelPickerPopover'
 import { summarizePreview, VersionListPopover } from '../shared/VersionListPopover'
 import { isZoomed } from '../shared/gesture'
 import { useBack } from '../shared/useBack'
+import { ignoreSecondTap } from '../shared/useFloatingPosition'
 import { useMedia } from '../shared/useMedia'
 import { BranchPanel, treeScroll } from './BranchPanel'
 import { Composer } from './Composer'
@@ -139,6 +140,9 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   }, [mobile, drawer, treeOpen, compact])
   useBack(drawer, () => setDrawer(false), mobile)
   useBack(treeOpen, () => setTreeOpen(false), compact)
+  // 侧栏打开后，「新话题」出现在侧栏开关的位置。连点时不能点中它，收起时也不能点中露出来的消息按钮。
+  const sideShown = mobile ? drawer : sideOpen
+  useEffect(() => { ignoreSecondTap(!sideShown) }, [sideShown])
 
   /* ---------- 滚动跟随 ---------- */
 
@@ -323,7 +327,6 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const retryChoice = source?.providerId && source.model?.trim() ? { providerId: source.providerId, model: source.model.trim() } : null
 
   const rawError = localError ?? (state.errorSeq !== dismissed ? state.error : undefined)
-  const sideShown = mobile ? drawer : sideOpen
   const sideLabel = mobile ? '打开话题列表' : sideOpen ? '收起侧栏' : '展开侧栏'
 
   return (

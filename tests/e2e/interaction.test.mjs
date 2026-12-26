@@ -1048,4 +1048,66 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await tapFast(removeProvider.x + removeProvider.width / 2, overlap(removeProvider, cancel))
     assert.equal(await confirm.count(), 1)
   }))
+
+  it('22. 连点侧栏开关时，后面几下不会点中「新话题」，收起时也不会点中露出来的按钮', async () => {
+    const within = (box, x, y) => x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height
+    const middle = (box) => [box.x + box.width / 2, box.y + box.height / 2]
+
+    await withPage(phone, async (page, context) => {
+      const { down, up } = await finger(context, page)
+      const tapFast = async (x, y) => {
+        const sent = []
+        for (let i = 0; i < 4; i++) {
+          sent.push(down(x, y), up())
+          await page.waitForTimeout(80)
+        }
+        await Promise.all(sent)
+      }
+      const topics = page.locator('.ch-topic')
+      const total = await topics.count()
+      const [x, y] = middle(await page.locator('button[aria-label="打开话题列表"]').boundingBox())
+      await tapFast(x, y)
+      await drawerRests(page, true)
+      assert.equal(await topics.count(), total)
+      const create = page.getByRole('button', { name: '新话题' })
+      assert.ok(within(await create.boundingBox(), x, y), '「新话题」应在开关的位置，否则这项检查没有意义')
+
+      // 抽屉右边遮罩下面的「更多操作」
+      const side = await page.locator('.ch-side').boundingBox()
+      const under = (await page.locator('article button[aria-label="更多操作"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON())))
+        .find((box) => box.x > side.x + side.width && box.y > 60 && box.y + box.height < 700)
+      assert.ok(under, '遮罩下面应有「更多操作」')
+      await page.waitForTimeout(600)
+      await tapFast(...middle(under))
+      await drawerRests(page, false)
+      assert.equal(await page.getByRole('menu').count(), 0)
+
+      // 隔开再点照常新建话题
+      await page.waitForTimeout(600)
+      await page.touchscreen.tap(x, y)
+      await drawerRests(page, true)
+      await page.waitForTimeout(600)
+      await page.touchscreen.tap(x, y)
+      await drawerRests(page, false)
+      assert.equal(await topics.count(), total + 1)
+    })
+
+    // 桌面上双击「展开侧栏」
+    await withPage({}, async (page) => {
+      const topics = page.locator('.ch-topic')
+      const total = await topics.count()
+      await page.getByRole('button', { name: '收起侧栏' }).click()
+      const open = page.getByRole('button', { name: '展开侧栏' })
+      await open.waitFor()
+      await page.waitForTimeout(600)
+      const [x, y] = middle(await open.boundingBox())
+      await page.mouse.dblclick(x, y, { delay: 40 })
+      await page.waitForTimeout(600)
+      assert.ok(within(await page.getByRole('button', { name: '新话题' }).boundingBox(), x, y))
+      assert.equal(await topics.count(), total)
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(300)
+      assert.equal(await topics.count(), total + 1)
+    })
+  })
 })
