@@ -97,6 +97,10 @@ jobs:
           image="system-images;${{ matrix.image }};google_apis;x86_64"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > /dev/null
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n check -k "$image" -d pixel_6 --force
+          config="$ANDROID_AVD_HOME/check.avd/config.ini"
+          grep -i "partition\|image.sysdir" "$config" || true
+          sed -i '/^disk.dataPartition.size/d' "$config"
+          echo "disk.dataPartition.size=8G" >> "$config"
           "$ANDROID_HOME/emulator/emulator" -list-avds
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           nohup "$ANDROID_HOME/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emulator.log 2>&1 &

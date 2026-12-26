@@ -217,6 +217,25 @@ await step('分支面板', async () => {
   await back()
   eq([(await state()).tree, await foreground()], [false, true], '分支面板和是否在应用里')
 })
+/** 网页在屏幕上的位置（像素）。 */
+const place = async () => {
+  const m = (await sh('dumpsys activity top | grep -m1 RustWebView')).match(/ (\d+),(\d+)-(\d+),(\d+)/)
+  return m ? { 左: Number(m[1]), 上: Number(m[2]), 右: Number(m[3]), 下: Number(m[4]) } : null
+}
+/** 系统栏在屏幕上的位置（像素）。 */
+const bar = async (type) => {
+  const m = (await sh(`dumpsys window | grep "type=${type}" | grep "visible=true" | head -1`)).match(/frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]/)
+  return m ? { 左: Number(m[1]), 上: Number(m[2]), 右: Number(m[3]), 下: Number(m[4]) } : null
+}
+/** `target` 在屏幕上的位置（像素）。 */
+const onScreen = async (target) => {
+  const web = await place()
+  const r = await target.first().evaluate((el) => { const r = el.getBoundingClientRect(); const vv = window.visualViewport; return [r.left - vv.offsetLeft, r.top - vv.offsetTop, r.right - vv.offsetLeft, r.bottom - vv.offsetTop] })
+  const [l, t, r2, b] = r.map((v) => Math.round(v * scale))
+  return { 左: l + web.左, 上: t + web.上, 右: r2 + web.左, 下: b + web.上 }
+}
+const apart = (box, other, what) => { if (other && box.左 < other.右 && box.右 > other.左 && box.上 < other.下 - 1 && box.下 > other.上 + 1) throw new Error(`${what}：${JSON.stringify(box)} 和 ${JSON.stringify(other)} 重叠`) }
+
 /** 键盘在屏幕上的上边缘（像素），没有弹出时为 null。 */
 const keyboardTop = async () => {
   const line = (await sh('dumpsys window | grep "type=ime" | grep "visible=true" | head -1')).match(/frame=\[\d+,(\d+)\]\[\d+,(\d+)\]/)
@@ -225,7 +244,7 @@ const keyboardTop = async () => {
 const layout = (selector) => page.evaluate((selector) => {
   const { top, bottom } = document.querySelector(selector).getBoundingClientRect()
   const vv = window.visualViewport
-  return { 上: Math.round(top), 下: Math.round(bottom), innerHeight, 可视高: Math.round(vv.height), 可视偏移: Math.round(vv.offsetTop), keyboard: document.documentElement.style.getPropertyValue('--keyboard'), 标记: document.querySelector('.chat').hasAttribute('data-keyboard') }
+  return { 上: Math.round(top - vv.offsetTop), 下: Math.round(bottom - vv.offsetTop), innerHeight, 可视高: Math.round(vv.height), 可视偏移: Math.round(vv.offsetTop), keyboard: document.documentElement.style.getPropertyValue('--keyboard'), 标记: document.querySelector('.chat').hasAttribute('data-keyboard') }
 }, selector)
 /** `selector` 完整露在键盘上方。 */
 const above = async (selector, what) => {
@@ -280,14 +299,58 @@ await step('更多菜单是底部面板，往下划关闭', async () => {
   await swipe(200, box.y + 12, 200, box.y + 150, 150)
   eq([(await state()).layer.length, await foreground()], [0, true], '层数和是否在应用里')
 })
-await step('横屏后键盘和布局', async () => {
+await step('设置里的输入框在键盘上方', async () => {
+  await page.getByRole('button', { name: '打开话题列表' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('tab', { name: '模型服务' }).click()
+  await sleep(300)
+  const inputs = page.locator('.sp-dialog input[type=text], .sp-dialog input[type=url], .sp-dialog input[type=password], .sp-dialog input:not([type]), .sp-dialog textarea')
+  const last = inputs.last()
+  await last.scrollIntoViewIfNeeded()
+  await tap(last)
+  await sleep(2000)
+  await shot('设置键盘')
+  const keyboard = await keyboardTop()
+  const box = await onScreen(last)
+  const note = { 框: box, 键盘上沿: keyboard, 网页: await place() }
+  if (keyboard === null || box.下 > keyboard + 2) throw new Error(`被键盘盖住：${JSON.stringify(note)}`)
+  await back()
+  return note
+})
+await step('横屏：顶栏和选项行不和系统栏重叠', async () => {
   await sh('settings put system accelerometer_rotation 0; settings put system user_rotation 1')
-  await sleep(2500)
+  await sleep(3000)
   await shot('横屏')
-  const flat = await layout('form.ch-compose')
+  const status = await bar('statusBars')
+  const nav = await bar('navigationBars')
+  const note = { 状态栏: status, 导航栏: nav, 网页: await place(), 分支按钮: await onScreen(page.locator('.ch-branch-btn')), 新话题: await onScreen(page.locator('.ch-side button').first()), 选项行: await onScreen(page.locator('.ch-under')) }
+  const box = await onScreen(page.locator('form.ch-compose textarea'))
+  await sh(`input tap ${Math.round((box.左 + box.右) / 2)} ${Math.round((box.上 + box.下) / 2)}`)
+  await sleep(2000)
+  await shot('横屏键盘')
+  await sh('input keyevent 4')
+  await sleep(800)
   await sh('settings put system user_rotation 0')
-  await sleep(2500)
-  return flat
+  await sleep(3000)
+  apart(note.分支按钮, status, '分支按钮和状态栏')
+  apart(note.新话题, status, '新话题和状态栏')
+  return note
+})
+await step('三键导航：选项行和确认框的按钮不被导航栏盖住', async () => {
+  await sh('cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton')
+  await sleep(4000)
+  await shot('三键导航')
+  const nav = await bar('navigationBars')
+  const note = { 导航栏: nav, 网页: await place(), 选项行: await onScreen(page.locator('.ch-under')) }
+  await page.locator('button[aria-label="更多操作"]').last().click()
+  await page.getByRole('menuitem', { name: '删除消息' }).click()
+  await sleep(500)
+  await shot('三键导航确认框')
+  note.按钮 = await onScreen(page.locator('.sp-confirm-actions'))
+  await page.keyboard.press('Escape')
+  apart(note.选项行, nav, '选项行和导航栏')
+  apart(note.按钮, nav, '确认框按钮和导航栏')
+  return note
 })
 await step('正文惯性滚动中右滑', async () => {
   await sh(`input swipe ${px(200, 300)} ${px(200, 600)} 80; input swipe ${px(120, 400)} ${px(340, 410)} 220`)
@@ -311,6 +374,12 @@ for (const x of [2, 20, 40, 60, 80, 120]) await step(`手势导航：没有层�
   const inside = await foreground()
   await shot(`左缘${x}`)
   return inside ? `留在应用里，侧栏${(await state()).drawer ? '拉出' : '没有拉出'}` : '离开应用'
+})
+await step('应用设为深色，系统是浅色', async () => {
+  await page.evaluate(() => { const old = localStorage.getItem('sprig:prefs'); window.name = old ?? ''; localStorage.setItem('sprig:prefs', JSON.stringify({ ...JSON.parse(old ?? '{}'), theme: 'dark' })); location.reload() })
+  await sleep(2500)
+  await shot('深色')
+  return sh('cmd uimode night')
 })
 await shot('结束')
 fs.writeFileSync(path.join(out, 'results.txt'), results.join('\n') + '\n')
