@@ -156,7 +156,7 @@ function AssistantSwitcher({ assistants, assistant, settings, onChoose }: Pick<V
   const [menu, setMenu] = useState<Menu<Assistant>>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
-  const asSheet = useViewportSheet(open)
+  const asSheet = useViewportSheet()
   const style = useFloatingPosition({ open, anchorEl: triggerRef.current, popoverRef, asSheet, preferredPlacement: 'top' })
   useDismissLayer({ open, onClose: () => setOpen(false), popoverRef, triggerRef })
   useFloatingFocus({ open, popoverRef, anchorEl: triggerRef.current, initial: '.ch-asst.is-on .ch-asst-main' })
