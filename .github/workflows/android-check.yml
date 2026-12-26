@@ -41,6 +41,7 @@ jobs:
       - run: npm ci
       - run: npx tauri android init --ci --skip-targets-install
       - run: node scripts/native-icon.mjs --install android
+      - run: node scripts/android-activity.mjs
       - name: Install compile SDK platform
         run: |
           set -euo pipefail
@@ -61,6 +62,10 @@ jobs:
     if: always() && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [android-35, android-37.2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,7 +94,7 @@ jobs:
           echo "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-}"; df -h / | tail -1; free -m | sed -n 2p
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          image="system-images;android-35;google_apis;x86_64"
+          image="system-images;${{ matrix.image }};google_apis;x86_64"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > /dev/null
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n check -k "$image" -d pixel_6 --force
           "$ANDROID_HOME/emulator/emulator" -list-avds
@@ -116,6 +121,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: result
+          name: result-${{ matrix.image }}
           path: out
           retention-days: 1

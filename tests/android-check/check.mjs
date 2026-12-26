@@ -108,7 +108,9 @@ const step = async (name, run) => {
   console.log(line)
 }
 
-console.log('系统', await sh('getprop ro.build.version.release'), 'WebView', (await sh('dumpsys webviewupdate | grep "Current WebView"')))
+const about = `系统 ${await sh('getprop ro.build.version.release')}，${(await sh('dumpsys webviewupdate | grep "Current WebView package"')).trim()}`
+console.log(about)
+results.push(about)
 await sh('settings put secure show_ime_with_hard_keyboard 1')
 await launch()
 await attach()
@@ -121,7 +123,7 @@ await shot('启动')
 
 // 冷启动后隔不同时间右滑
 scale = await page.evaluate(() => devicePixelRatio)
-for (const wait of [0, 500, 1500, 3000, 6000]) {
+for (const wait of [0, 500, 1500, 3000]) {
   await sh(`am force-stop ${PKG}`)
   await sleep(1000)
   await sh(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/.MainActivity`)
@@ -132,7 +134,7 @@ for (const wait of [0, 500, 1500, 3000, 6000]) {
   await sleep(900)
   const line = `冷启动后 ${wait}ms 右滑：侧栏${(await state()).drawer ? '拉出' : '没有拉出'}`
   results.push(line)
-  console.log(line, JSON.stringify(await page.evaluate(() => window.touches)))
+  console.log(line, JSON.stringify(await page.evaluate(() => window.touches.filter((t) => /^>/.test(t[0])))))
   if (!(await state()).drawer) { await swipe(150, 400, 350, 400); const again = `  再滑一次：${(await state()).drawer ? '拉出' : '没有拉出'}`; results.push(again); console.log(again) }
 }
 await sh(`am force-stop ${PKG}`)
@@ -215,29 +217,77 @@ await step('分支面板', async () => {
   await back()
   eq([(await state()).tree, await foreground()], [false, true], '分支面板和是否在应用里')
 })
-await step('软键盘弹出时收起选项行，返回先收起键盘', async () => {
+/** 键盘在屏幕上的上边缘（像素），没有弹出时为 null。 */
+const keyboardTop = async () => {
+  const line = (await sh('dumpsys window | grep "type=ime" | grep "visible=true" | head -1')).match(/frame=\[\d+,(\d+)\]\[\d+,(\d+)\]/)
+  return line && line[1] !== line[2] ? Number(line[1]) : null
+}
+const layout = (selector) => page.evaluate((selector) => {
+  const { top, bottom } = document.querySelector(selector).getBoundingClientRect()
+  const vv = window.visualViewport
+  return { 上: Math.round(top), 下: Math.round(bottom), innerHeight, 可视高: Math.round(vv.height), 可视偏移: Math.round(vv.offsetTop), keyboard: document.documentElement.style.getPropertyValue('--keyboard'), 标记: document.querySelector('.chat').hasAttribute('data-keyboard') }
+}, selector)
+/** `selector` 完整露在键盘上方。 */
+const above = async (selector, what) => {
+  const keyboard = await keyboardTop()
+  const now = await layout(selector)
+  const note = { ...now, 键盘上沿: keyboard === null ? null : Math.round((keyboard - top) / scale) }
+  if (keyboard === null) throw new Error(`${what}：没有看到键盘 ${JSON.stringify(note)}`)
+  if (now.上 < 0 || now.下 > note.键盘上沿 + 1) throw new Error(`${what}被键盘盖住：${JSON.stringify(note)}`)
+  return note
+}
+await step('软键盘弹出时输入框在键盘上方，收起选项行，返回先收起键盘', async () => {
   const before = await state()
   await tap('form.ch-compose textarea')
-  await sleep(1500)
+  await sleep(2000)
   await shot('键盘')
-  const now = await state()
-  eq(now.keyboard, true, '判断为键盘弹出')
+  const note = await above('form.ch-compose', '输入框')
+  eq(note.标记, true, '判断为键盘弹出')
   eq(await page.locator('.ch-under').isVisible(), false, '选项行可见')
   await back()
-  await sleep(800)
-  eq([await foreground(), (await state()).keyboard], [true, false], '在应用里和键盘')
-  return { 之前: before.height, 弹出: now.height }
+  await sleep(1000)
+  const after = await state()
+  eq([await foreground(), after.keyboard, after.height], [true, false, before.height], '在应用里、键盘标记和高度')
+  return note
+})
+await step('在模型列表里搜索时，面板在键盘上方，返回先收键盘再关面板', async () => {
+  await tap('.ch-model')
+  await tap('.sp-pop-search input')
+  await sleep(2000)
+  await shot('搜索模型')
+  const note = await above('.sp-pop.is-sheet', '面板')
+  await back()
+  await sleep(1000)
+  eq([(await state()).layer.length, await keyboardTop()], [1, null], '层数和键盘')
+  await back()
+  eq([(await state()).layer.length, await foreground()], [0, true], '层数和是否在应用里')
+  return note
 })
 await step('编辑回复时弹出键盘，文本框留在屏幕里', async () => {
   await tap(page.locator('article.is-assistant button[aria-label="编辑"]').last())
   await tap('.ch-edit textarea')
-  await sleep(1500)
+  await sleep(2000)
   await shot('编辑')
-  const r = await page.evaluate(() => { const b = (s) => { const { top, bottom } = document.querySelector(s).getBoundingClientRect(); return [Math.round(top), Math.round(bottom)] }; return { 可见区: b('.ch-scroll'), 文本框: b('.ch-edit textarea'), 键盘: document.querySelector('.chat').hasAttribute('data-keyboard') } })
-  if (r.文本框[0] < r.可见区[0] - 1 || r.文本框[1] > r.可见区[1] + 1) throw new Error('文本框不在可见区里：' + JSON.stringify(r))
+  const note = await above('.ch-edit textarea', '文本框')
   await back()
   await page.getByRole('button', { name: '取消', exact: true }).click()
-  return r
+  return note
+})
+await step('更多菜单是底部面板，往下划关闭', async () => {
+  await tap(page.locator('button[aria-label="更多操作"]').last())
+  await shot('更多菜单')
+  const box = await page.locator('.sp-pop.is-sheet').boundingBox()
+  await swipe(200, box.y + 12, 200, box.y + 150, 150)
+  eq([(await state()).layer.length, await foreground()], [0, true], '层数和是否在应用里')
+})
+await step('横屏后键盘和布局', async () => {
+  await sh('settings put system accelerometer_rotation 0; settings put system user_rotation 1')
+  await sleep(2500)
+  await shot('横屏')
+  const flat = await layout('form.ch-compose')
+  await sh('settings put system user_rotation 0')
+  await sleep(2500)
+  return flat
 })
 await step('正文惯性滚动中右滑', async () => {
   await sh(`input swipe ${px(200, 300)} ${px(200, 600)} 80; input swipe ${px(120, 400)} ${px(340, 410)} 220`)
