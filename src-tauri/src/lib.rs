@@ -1,5 +1,7 @@
 //! Sprig 原生壳：本地字符串存储（SQLite）、系统凭据存储、原生 HTTP（tauri-plugin-http）和桌面端单实例（tauri-plugin-single-instance）。
 
+#[cfg(target_os = "ios")]
+mod keyboard;
 mod secret;
 mod store;
 
@@ -59,6 +61,10 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let store = store::Store::open(&dir.join("sprig.db"))?;
             app.manage(store);
+            #[cfg(target_os = "ios")]
+            if let Some(window) = app.get_webview_window("main") {
+                window.with_webview(|webview| keyboard::watch(webview.inner()))?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![kv_get, kv_set, secret_get, secret_set])

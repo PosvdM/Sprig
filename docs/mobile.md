@@ -38,6 +38,8 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 - 没有层打开时按返回，应用退到后台，进程不结束。Android 12 起，从桌面打开的应用由系统这样处理，其他情况下系统会结束 Activity。Activity 结束后 Tauri 会退出进程，正在生成的回复随之中断，退出途中重新打开应用还会崩溃，因此 `src-tauri/android/MainActivity.kt` 让这些情况同样退到后台。
 - 换壁纸配色、字号或导航方式后，系统会重建 Activity，网页也重新加载。Tauri 处理返回键的插件只登记在启动时的 Activity 上，`MainActivity.kt` 给重建后的 Activity 再装一次。
 - 安卓上内容铺满全屏，状态栏、导航栏和软键盘都会盖在网页上。139 起的 WebView 用 `safe-area-inset` 和可视区域[告诉网页](https://developer.android.com/develop/ui/views/layout/webapps/understand-window-insets)要避开多少。更早的不处理键盘，136 以前的还只报告刘海，不报告状态栏和导航栏。在 139 以前的 WebView 上，`src-tauri/android/MainActivity.kt` 因此把网页缩到系统栏和键盘以内。
+- iOS 的 WKWebView 收到键盘通知后会把整个页面往上推，网页要等 `visualViewport` 的事件才知道推了多少。iOS 27 上这个事件来得晚，其间输入框停在屏幕上方。因此 `src-tauri/src/keyboard.rs` 不让 WKWebView 收到键盘通知，自己监听后用 `sprig:keyboard` 事件把键盘盖住的高度告诉网页，网页的大小和位置始终不变。iPad 的浮动键盘不算盖住。
+- iOS 的安全区由网页用 `env(safe-area-inset-*)` 避开，`keyboard.rs` 关掉了 WKWebView 的自动调整，否则 iOS 18 上页面会比屏幕矮一截，底部露出黑边。
 - `tauri android init` 生成的工程用模板里的 `MainActivity.kt`，init 后要运行 `node scripts/android-activity.mjs` 替换。生成的文件与脚本记下的模板不同时，脚本报错，不替换。
 - 桌面端单实例插件（`tauri-plugin-single-instance`）只在桌面目标启用，Android 和 iOS 不引入该依赖。
 - `tauri.conf.json` 的窗口尺寸只对桌面端生效。`bundle.targets` 只列了 `nsis`，移动端打包不读取它。

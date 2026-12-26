@@ -3325,9 +3325,14 @@ dependencies = [
 name = "sprig"
 version = "0.5.0"
 dependencies = [
+ "block2",
  "jni",
  "keyring",
  "ndk-context",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-ui-kit",
  "rusqlite",
  "tauri",
  "tauri-build",

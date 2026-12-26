@@ -893,7 +893,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
   }))
 
   it('20. 手机：弹出键盘时，底部面板和设置窗口留在键盘上方', () => withPage(phone, async (page) => {
-    // 用假的可视区域代替 iOS 的键盘，`top` 是被推出屏幕的高度，`height` 是键盘的高度
+    // 用假的可视区域代替安卓的键盘，`top` 是被推出屏幕的高度，`height` 是键盘的高度
     const keyboard = (top = 0, height = 336) => page.evaluate(([top, height]) => {
       const vv = window.visualViewport
       Object.defineProperty(vv, 'height', { configurable: true, value: innerHeight - height })
