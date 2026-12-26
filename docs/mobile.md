@@ -53,7 +53,7 @@ iOS 的钥匙串条目只属于签名时的 Team ID。用另一个 Apple ID 或�
 | Windows 上的 `cargo test --manifest-path src-tauri/Cargo.toml`，包括 `sealed_files` 用假 Keystore 的读写测试 | 通过 |
 | `secret.rs` 和 `secret/sealed_files.rs` 单独编译，`#![deny(warnings)]`，目标 `aarch64-linux-android`、`aarch64-apple-ios`、`x86_64-pc-windows-msvc` | 通过 |
 | 整个 `src-tauri` 对 `aarch64-linux-android`、`aarch64-apple-ios` 执行 `cargo check --lib`，C 依赖用 zig 临时代替 | 通过，无警告 |
-| x86_64 调试包在模拟器上运行，API 34、35、36、36.1、37.0 和 37.2，系统自带的 WebView 为 113 到 149：返回键逐层关闭，退到后台后重新打开，系统重建 Activity 后的返回键，右滑拉出话题列表，底部面板往下拖关闭，软键盘弹出时输入框、底部面板和设置窗口的位置，横屏和三键导航，秘密的写入、重启后读取和删除 | 通过 |
+| x86_64 调试包在模拟器上运行，API 34、35、36、36.1、37.0 和 37.2，系统自带的 WebView 为 113 到 149：返回键逐层关闭，退到后台后重新打开，系统重建 Activity 后的返回键，右滑拉出话题列表，底部面板往下拖关闭，连点「删除消息」和确认框的「取消」，软键盘弹出时输入框、底部面板和设置窗口的位置，横屏和三键导航，秘密的写入、重启后读取和删除 | 通过 |
 | 同上，手势导航下没有层打开时从屏幕左侧起手右滑 | 从 2dp、20dp 处起手是系统返回，从 40dp 及更靠右处起手拉出话题列表 |
 | x86_64 发布包（经 R8 压缩，用临时密钥签名）在模拟器上运行，API 34 和 37.2：启动，返回键，系统重建 Activity，软键盘，填写 API Key 后重启仍在 | 通过 |
 

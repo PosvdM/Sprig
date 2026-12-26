@@ -716,24 +716,28 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await back()
     await tree.waitFor({ state: 'detached' })
 
-    // 打开着浮层时旋转屏幕，先后顺序不变
+    // 打开着浮层时旋转屏幕，先后顺序不变。改完尺寸后，页面可能还没切换布局，等侧栏的遮罩出现或消失
     const landscape = { width: 844, height: 390 }
+    const rotate = async (viewport) => {
+      await page.setViewportSize(viewport)
+      await page.locator('.ch-scrim.is-side').waitFor({ state: viewport === landscape ? 'detached' : 'attached' })
+    }
     await page.locator('button[aria-label="打开话题列表"]').tap()
     await drawerRests(page, true)
     const list = await openAssistants(page)
-    await page.setViewportSize(landscape)
-    await page.setViewportSize(phone.viewport)
+    await rotate(landscape)
+    await rotate(phone.viewport)
     await back()
     await list.waitFor({ state: 'hidden' })
     await drawerRests(page, true)
     await back()
     await drawerRests(page, false)
 
-    await page.setViewportSize(landscape)
+    await rotate(landscape)
     await openSettings(page)
     await dialog.getByRole('button', { name: '删除', exact: true }).tap()
     await confirm.waitFor()
-    await page.setViewportSize(phone.viewport)
+    await rotate(phone.viewport)
     await back()
     await confirm.waitFor({ state: 'hidden' })
     assert.equal(await title(), '模型服务')
