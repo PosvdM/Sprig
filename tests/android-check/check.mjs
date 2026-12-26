@@ -102,6 +102,14 @@ const about = `系统 ${await sh('getprop ro.build.version.release')}，${(await
 console.log(about)
 results.push(about)
 await sh('settings put secure show_ime_with_hard_keyboard 1')
+// Android 14 第一次开机后，Google Play 服务会自己重启一次，系统会连带结束正在用它的应用。等它重启完再开始
+if (await sh('getprop ro.build.version.sdk') === '34') {
+  for (let i = 0; i < 40; i++) {
+    if (/gms\.persistent \(pid \d+\) has died/.test((await device.adb(['logcat', '-d', '-s', 'ActivityManager'], 60_000)).toString())) break
+    await sleep(4000)
+  }
+  await sleep(15_000)
+}
 const finger = await device.openFinger()
 await launch()
 await attach()
@@ -293,7 +301,7 @@ await step('更多菜单是底部面板，往下划关闭', async () => {
   eq([(await state()).layer.length, await foreground()], [0, true], '层数和是否在应用里')
 })
 /** 用虚拟触摸屏在同一处连点三下，返回页面收到的点击。 */
-const tapFast = async (x, y) => {
+const tapFast = async (x, y, gap) => {
   await calm()
   await sleep(700)
   await page.evaluate(() => {
@@ -302,7 +310,7 @@ const tapFast = async (x, y) => {
     if (!window.watching) addEventListener('click', (e) => window.taps.push([e.target.closest('button, [role]')?.textContent.trim().slice(0, 8) ?? e.target.className, Math.round(e.timeStamp), Math.round(performance.now())]), true)
     window.watching = true
   })
-  await finger.tap(...px(x, y).split(' ').map(Number), 3)
+  await finger.tap(...px(x, y).split(' ').map(Number), 3, gap)
   for (let i = 0; i < 20 && (await page.evaluate(() => window.touches.filter((t) => t[0] === '>end').length)) < 3; i++) await sleep(250)
   await calm()
   await sleep(500)
@@ -317,23 +325,34 @@ const middle = (a, b) => {
 }
 await step('连点三下「取消」，不点中下面的模型按钮', async () => {
   const model = await page.locator('.ch-model').boundingBox()
-  await tap(page.locator('button[aria-label="更多操作"]').last())
-  await tap(page.getByRole('menuitem', { name: '删除消息' }))
-  const cancel = await page.locator('dialog.sp-confirm[open] .sp-btn').first().boundingBox()
-  const taps = await tapFast(model.x + model.width / 2, middle(model, cancel))
-  const now = await state()
-  eq([await page.locator('dialog.sp-confirm[open]').count(), now.layer, now.settings], [0, [], null], `确认框、浮层和设置 ${JSON.stringify(taps)}`)
-  return taps
+  const all = []
+  for (const gap of [80, 30, 150]) {
+    await tap(page.locator('button[aria-label="更多操作"]').last())
+    await tap(page.getByRole('menuitem', { name: '删除消息' }))
+    const cancel = await page.locator('dialog.sp-confirm[open] .sp-btn').first().boundingBox()
+    const taps = await tapFast(model.x + model.width / 2, middle(model, cancel), gap)
+    const now = await state()
+    eq([await page.locator('dialog.sp-confirm[open]').count(), now.layer, now.settings], [0, [], null], `间隔 ${gap}ms，确认框、浮层和设置 ${JSON.stringify(taps)}`)
+    all.push(taps.map((t) => `${t[1] - taps[0][1]}/${t[2] - taps[0][1]}`).join(' '))
+  }
+  return all
 })
 await step('连点三下「删除消息」，停在确认框', async () => {
   const count = await page.locator('article.ch-msg').count()
-  await tap(page.locator('article.is-user button[aria-label="更多操作"]').last())
-  const item = await page.getByRole('menuitem', { name: '删除消息' }).boundingBox()
-  const taps = await tapFast(item.x + item.width * 0.75, item.y + item.height / 2)
-  await shot('连点删除')
-  eq([await page.locator('dialog.sp-confirm[open]').count(), await page.locator('article.ch-msg').count()], [1, count], `确认框和消息数 ${JSON.stringify(taps)}`)
-  middle(item, await page.locator('dialog.sp-confirm[open] .sp-btn').last().boundingBox())
-  return taps
+  const all = []
+  for (const gap of [80, 30, 150, 80, 30, 150]) {
+    await tap(page.locator('article.is-user button[aria-label="更多操作"]').last())
+    const item = await page.getByRole('menuitem', { name: '删除消息' }).boundingBox()
+    const taps = await tapFast(item.x + item.width * 0.75, item.y + item.height / 2, gap)
+    if (!all.length) await shot('连点删除')
+    eq([await page.locator('dialog.sp-confirm[open]').count(), await page.locator('article.ch-msg').count()], [1, count], `间隔 ${gap}ms，确认框和消息数 ${JSON.stringify(taps)}`)
+    middle(item, await page.locator('dialog.sp-confirm[open] .sp-btn').last().boundingBox())
+    if (taps[1][0] !== '删除') throw new Error(`第二下没有点在「删除」上：${JSON.stringify(taps)}`)
+    all.push(taps.map((t) => `${t[1] - taps[0][1]}/${t[2] - taps[0][1]}`).join(' '))
+    await page.press('Escape', 27)
+    await sleep(500)
+  }
+  return all
 })
 const openSettings = async (tab) => {
   await page.getByRole('button', { name: '打开话题列表' }).click()

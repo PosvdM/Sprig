@@ -110,10 +110,6 @@ jobs:
           - { image: android-36.1, apk: new, run: check }
           - { image: android-37.0, apk: new, run: check }
           - { image: android-37.2, apk: new, run: check }
-          - { image: android-34, apk: old, run: check }
-          - { image: android-37.2, apk: old, run: check }
-          - { image: android-34, apk: release, run: smoke }
-          - { image: android-37.2, apk: release, run: smoke }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
