@@ -1,14 +1,21 @@
 package com.posvdm.sprig
 
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat.Type
 import app.tauri.AppPlugin
 import app.tauri.plugin.PluginManager
+import java.io.File
+import kotlin.concurrent.thread
 
 // 由 scripts/android-activity.mjs 装进 `tauri android init` 生成的工程，代替模板里的同名文件。
 class MainActivity : TauriActivity() {
@@ -35,6 +42,45 @@ class MainActivity : TauriActivity() {
   override fun finishAfterTransition() {
     if (!moveTaskToBack(true)) super.finishAfterTransition()
   }
+
+  /**
+   * 系统的选图界面交出的文件由系统临时生成，每次打开都可能重新生成，修改时间随之改变。WebView 发现时间和选中时不同，就
+   * 不让网页读取，一次选几张时经常这样，所以把副本交给网页。
+   */
+  @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    val clip = data?.clipData ?: return super.onActivityResult(requestCode, resultCode, data)
+    // 复制要时间，照片在云端时还要等系统下载，不能占住主线程。
+    thread {
+      val folder = File(cacheDir, "picked")
+      // 网页可能还在读上一次选的，只删更早的。
+      folder.listFiles()?.sortedByDescending { it.name }?.drop(1)?.forEach { it.deleteRecursively() }
+      val target = File(folder, System.currentTimeMillis().toString())
+      val items = (0 until clip.itemCount).map { i ->
+        // 网页最多收 10 张，见 src/images.ts 的 MAX_IMAGES。
+        ClipData.Item(clip.getItemAt(i).uri?.let { if (i < 10) copy(it, File(target, "$i")) else it })
+      }
+      runOnUiThread {
+        data.clipData = ClipData(clip.description, items[0]).apply { items.drop(1).forEach { addItem(it) } }
+        super.onActivityResult(requestCode, resultCode, data)
+      }
+    }
+  }
+
+  /** 把 `uri` 的内容按原来的文件名复制到 `folder`，返回副本的地址。复制不了时返回 `uri`，由网页读取和报错。 */
+  private fun copy(uri: Uri, folder: File): Uri =
+    try {
+      val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+      }
+      folder.mkdirs()
+      val file = File(folder, File(name ?: "image").name)
+      contentResolver.openInputStream(uri)!!.use { from -> file.outputStream().use { from.copyTo(it) } }
+      FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    } catch (e: Exception) {
+      folder.deleteRecursively()
+      uri
+    }
 
   /**
    * 内容铺满全屏后，状态栏、导航栏和软键盘都会盖在网页上。139 起的 WebView 会告诉网页要避开多少。更早的不处理键盘，
