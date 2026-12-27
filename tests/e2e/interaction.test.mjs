@@ -1317,4 +1317,199 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     await page.waitForTimeout(150)
     assert.deepEqual(await span(models), before)
   }))
+
+  it('26. 重命名时直接点另一个话题，切换到点中的那个，改名照常保存', async () => {
+    for (const options of [{}, phone]) {
+      await withPage(options, async (page) => {
+        const touch = options === phone
+        const row = (title) => page.locator('.ch-topic', { hasText: title })
+        if (touch) {
+          await page.locator('button[aria-label="打开话题列表"]').tap()
+          await drawerRests(page, true)
+        }
+        const renamed = row('冬天的山间小屋').locator('.ch-topic-main')
+        if (touch) await renamed.dispatchEvent('contextmenu', { bubbles: true, button: 2 })
+        else await renamed.click({ button: 'right' })
+        await page.getByRole('menuitem', { name: '重命名' }).click()
+        await page.getByLabel('话题名称').fill('冬天的小屋')
+        await page.waitForTimeout(600)
+        // 改名后话题移到最前，原来在它上面的各行下移，松开时手指下已是另一个话题
+        const { x, y, height } = await row('雨夜来信').boundingBox()
+        if (touch) await page.touchscreen.tap(x + 60, y + height / 2)
+        else await page.mouse.click(x + 60, y + height / 2, { delay: 80 })
+        await page.locator('.ch-topic-title', { hasText: '冬天的小屋' }).waitFor({ state: 'attached' })
+        await page.waitForTimeout(200)
+        assert.equal(await topicTitle(page), '雨夜来信')
+        if (touch) await drawerRests(page, false)
+        assert.equal((await page.locator('.ch-topic-title').first().textContent()).trim(), '冬天的小屋')
+        assert.equal(await page.getByLabel('话题名称').count(), 0)
+      })
+    }
+  })
+
+  it('27. 分支面板浮在聊天区上时，双击开关或遮罩，第二下不会点中换上来的按钮', () => withPage({ viewport: { width: 1000, height: 800 } }, async (page) => {
+    const scrim = page.locator('.ch-scrim.is-tree')
+    const under = (await page.locator('article button[aria-label="更多操作"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON())))
+      .find((box) => box.x > 300 && box.x < 640 && box.y > 60 && box.y < 700)
+    assert.ok(under, '遮罩下面应有「更多操作」')
+    const [x, y] = [under.x + under.width / 2, under.y + under.height / 2]
+    const button = await page.locator('.ch-branch-btn').boundingBox()
+    await page.mouse.dblclick(button.x + button.width / 2, button.y + button.height / 2, { delay: 40 })
+    await page.waitForTimeout(300)
+    assert.equal(await scrim.count(), 1)
+
+    await page.waitForTimeout(600)
+    await page.mouse.dblclick(x, y, { delay: 40 })
+    await scrim.waitFor({ state: 'detached' })
+    await page.waitForTimeout(300)
+    assert.equal(await page.getByRole('menu').count(), 0)
+    // 隔开再点照常打开菜单
+    await page.waitForTimeout(600)
+    await page.mouse.click(x, y)
+    await page.getByRole('menu', { name: '消息更多操作' }).waitFor()
+  }))
+
+  it('28. 设置里有没保存的修改时，离开前先确认', async () => {
+    const confirmOf = (page) => page.locator('dialog.sp-confirm[open]')
+    const nameOf = (dialog) => dialog.getByRole('group', { name: '名称' }).locator('input')
+    const save = (dialog) => dialog.locator('footer.sp-actions button.is-primary')
+
+    await withPage({}, async (page) => {
+      const confirm = confirmOf(page)
+      let dialog = await openSettings(page)
+      const name = nameOf(dialog)
+      // 没有修改时直接离开，新建后什么都没填也一样
+      await dialog.getByRole('button', { name: /添加服务商/ }).click()
+      assert.equal(await name.inputValue(), '新服务商')
+      await dialog.getByRole('tab', { name: '助手' }).click()
+      assert.equal(await confirm.count(), 0)
+      await dialog.getByRole('tab', { name: '模型服务' }).click()
+
+      const before = await name.inputValue()
+      await name.fill('没保存的名称')
+      const leaves = [
+        () => page.keyboard.press('Escape'),
+        () => dialog.getByRole('button', { name: '关闭设置' }).click(),
+        () => page.mouse.click(8, 400),
+        () => dialog.getByRole('tab', { name: '助手' }).click(),
+        () => dialog.getByRole('button', { name: /添加服务商/ }).click(),
+      ]
+      for (const leave of leaves) {
+        await leave()
+        await confirm.waitFor()
+        assert.match(await confirm.innerText(), /没有保存[^]*没保存的名称/)
+        await confirm.getByRole('button', { name: '继续编辑' }).click()
+        await confirm.waitFor({ state: 'hidden' })
+        assert.equal(await name.inputValue(), '没保存的名称')
+        await page.waitForTimeout(500)
+      }
+      // 改回原样就不再询问
+      await name.fill(before)
+      await dialog.getByRole('button', { name: '关闭设置' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+
+      dialog = await openSettings(page)
+      await name.fill('没保存的名称')
+      await dialog.getByRole('button', { name: '关闭设置' }).click()
+      await confirm.getByRole('button', { name: '放弃修改' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      dialog = await openSettings(page)
+      assert.equal(await name.inputValue(), before)
+
+      // 填了还没点「添加」的模型名也算没保存
+      const model = dialog.getByPlaceholder('手动填写模型名，回车添加')
+      await model.fill('demo-model')
+      await dialog.getByRole('tab', { name: '助手' }).click()
+      await confirm.getByRole('button', { name: '继续编辑' }).click()
+      assert.equal(await model.inputValue(), 'demo-model')
+      await model.fill('')
+
+      // 只填了 API Key 也算没保存；保存后直接离开，保存时去掉的首尾空格不算修改
+      const address = dialog.getByRole('group', { name: '接口地址' }).locator('input')
+      await dialog.getByRole('group', { name: 'API Key' }).locator('input').fill('sk-demo')
+      await dialog.getByRole('tab', { name: '助手' }).click()
+      await confirm.getByRole('button', { name: '继续编辑' }).click()
+      await name.fill(` ${before} `)
+      await address.fill(`${await address.inputValue()} `)
+      await save(dialog).click()
+      await dialog.locator('.sp-note.is-ok').waitFor()
+      assert.equal(await name.inputValue(), before)
+      await dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      assert.equal(await confirm.count(), 0)
+
+      // 可选的提示词填了又删空，不算修改
+      const prefix = dialog.getByRole('group', { name: '文档前置提示词' }).locator('textarea')
+      await prefix.fill('前置')
+      await dialog.getByRole('tab', { name: '助手' }).click()
+      await confirm.getByRole('button', { name: '继续编辑' }).click()
+      await prefix.fill('')
+      const preset = await name.inputValue()
+      await name.fill(`${preset} `)
+      await save(dialog).click()
+      await dialog.locator('.sp-note.is-ok').waitFor()
+      assert.equal(await name.inputValue(), preset)
+      await dialog.getByRole('tab', { name: '助手' }).click()
+      assert.equal(await confirm.count(), 0)
+
+      // 换成列表里的另一个；复制出来的助手有内容，也要确认
+      await dialog.getByRole('button', { name: '复制', exact: true }).click()
+      assert.match(await name.inputValue(), /副本$/)
+      await dialog.locator('.sp-list button').nth(1).click()
+      await confirm.getByRole('button', { name: '放弃修改' }).click()
+      await confirm.waitFor({ state: 'hidden' })
+      assert.doesNotMatch(await name.inputValue(), /副本$/)
+      await dialog.getByRole('button', { name: '关闭设置' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+    })
+
+    await withPage(phone, async (page) => {
+      const back = () => page.evaluate(async () => (await import('/src/shared/useBack.ts')).goBack())
+      const confirm = confirmOf(page)
+      const dialog = await openSettings(page)
+      const title = () => dialog.locator('h2').first().innerText()
+      await dialog.getByRole('tab', { name: '助手' }).tap()
+      await nameOf(dialog).fill('没保存的名称')
+      await dialog.getByRole('button', { name: '返回设置列表' }).tap()
+      await confirm.waitFor()
+      // 系统返回键先关确认框，再按又询问
+      await back()
+      await page.locator('dialog.sp-confirm').waitFor({ state: 'detached' })
+      assert.equal(await title(), '助手')
+      await back()
+      await confirm.getByRole('button', { name: '放弃修改' }).tap()
+      await confirm.waitFor({ state: 'hidden' })
+      assert.equal(await title(), '设置')
+      await back()
+      await dialog.waitFor({ state: 'hidden' })
+    })
+  })
+
+  it('29. 定位到并排显示的回答时，高亮在卡片背景上面', () => withPage({}, async (page) => {
+    await page.evaluate(() => localStorage.setItem('sprig:prefs', JSON.stringify({ answers: 'side' })))
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.locator('.sp-version .ch-msg').first().waitFor()
+    // 停在高亮开始的一刻，取卡片内边距里没有文字的一点
+    const { clip, expected } = await page.evaluate(() => {
+      const el = document.querySelector('.sp-version .ch-msg')
+      el.scrollIntoView({ block: 'center' })
+      el.classList.add('is-flash')
+      for (const animation of el.getAnimations({ subtree: true })) { animation.pause(); animation.currentTime = 0 }
+      const { left, top } = el.getBoundingClientRect()
+      const probe = document.body.appendChild(document.createElement('i'))
+      probe.style.color = 'var(--c-leaf-soft)'
+      const expected = getComputedStyle(probe).color.match(/\d+/g).slice(0, 3).map(Number)
+      probe.remove()
+      return { clip: { x: Math.round(left) - 5, y: Math.round(top) + 40, width: 1, height: 1 }, expected }
+    })
+    const shot = (await page.screenshot({ clip })).toString('base64')
+    const actual = await page.evaluate(async (shot) => {
+      const image = new Image()
+      image.src = 'data:image/png;base64,' + shot
+      await image.decode()
+      const context = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d')
+      context.drawImage(image, 0, 0)
+      return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+    }, shot)
+    assert.deepEqual(actual, expected)
+  }))
 })

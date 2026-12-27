@@ -92,7 +92,9 @@ export function Sidebar({ asideRef, state, engine, assistants, assistant, topics
       </div>
 
       <nav className="ch-topics" aria-label="话题列表">
-        <ul>
+        {/* 重命名时点列表里的别处，先完成这次点击再改名。按下时就改名的话，这个话题马上移到最前，松开时已不在原来那一行上。 */}
+        <ul onMouseDown={e => { if (renaming && !(e.target instanceof HTMLInputElement)) e.preventDefault() }}
+          onClick={e => { if (renaming && !(e.target instanceof HTMLInputElement)) asideRef.current?.querySelector<HTMLElement>('.ch-rename')?.blur() }}>
           {shown.map(t => (
             <li key={t.id} className={'ch-topic' + (t.id === state.topicId ? ' is-on' : '')}
               onContextMenu={e => { if (renaming === t.id) return; e.preventDefault(); setTopicMenu({ item: t, point: { x: e.clientX, y: e.clientY } }) }}>

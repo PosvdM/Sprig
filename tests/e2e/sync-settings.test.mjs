@@ -524,4 +524,44 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
       await d.context.close()
     }
   })
+
+  it('同步设置没保存就离开时先确认，保存后直接离开', async () => {
+    const d = await openDevice(browser, vite.url)
+    try {
+      const confirm = d.page.locator('dialog.sp-confirm[open]')
+      const elsewhere = () => d.dialog.getByRole('tab', { name: '外观' }).click()
+      await syncTab(d.dialog)
+      await elsewhere()
+      assert.equal(await confirm.count(), 0)
+
+      const url = `${dav.base}/sprig-e2e-unsaved/`
+      for (const edit of [
+        () => addressInput(d.dialog).fill(url),
+        () => d.dialog.getByRole('checkbox', { name: /自动同步/ }).click(),
+      ]) {
+        await syncTab(d.dialog)
+        await edit()
+        await elsewhere()
+        await confirm.getByText('同步设置的修改还没有保存').waitFor()
+        await confirm.getByRole('button', { name: '放弃修改' }).click()
+        await confirm.waitFor({ state: 'hidden' })
+      }
+
+      await syncTab(d.dialog)
+      assert.equal(await addressInput(d.dialog).inputValue(), '')
+      await addressInput(d.dialog).fill(url)
+      await passwordInput(d.dialog).fill(DAV_PASSWORD)
+      await elsewhere()
+      await confirm.getByRole('button', { name: '继续编辑' }).click()
+      await confirm.waitFor({ state: 'hidden' })
+      assert.equal(await addressInput(d.dialog).inputValue(), url)
+      await d.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await d.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await elsewhere()
+      assert.equal(await confirm.count(), 0)
+      d.assertClean()
+    } finally {
+      await d.context.close()
+    }
+  })
 })

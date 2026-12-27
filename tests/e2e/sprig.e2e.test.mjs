@@ -544,6 +544,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.equal((await page.locator('article.ch-msg.is-assistant .ch-md').last().innerText()).trim(), '窄屏流式回复')
       await page.locator('header.ch-bar button[aria-label^="展开分支树"]').click()
       await tree.waitFor({ state: 'visible' })
+      // 「收起分支树」在开关原来的位置，紧接着点算连点，不生效
+      await page.waitForTimeout(600)
       await page.locator('aside.ch-tree button[aria-label="收起分支树"]').click()
       await tree.waitFor({ state: 'hidden' })
 

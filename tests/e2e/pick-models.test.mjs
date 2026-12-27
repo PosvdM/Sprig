@@ -150,29 +150,54 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
     await picker.waitFor({ state: 'hidden' })
   }))
 
-  it('3. 拉取期间不能增减模型，换到别的服务商后不再弹出；服务商没有列出模型时提示手动填写', () => withProvider({}, ['claude/opus'], async (page, dialog) => {
-    const gate = Promise.withResolvers()
-    let answered
-    const done = new Promise((resolve) => { answered = resolve })
-    await page.route(`${mock.baseUrl}/models`, async (route) => {
-      await gate.promise
-      await route.continue()
-      answered()
-    }, { times: 1 })
-    await dialog.getByRole('button', { name: '拉取模型' }).click()
+  it('3. 拉取期间不能增减模型，换到别的服务商后不再弹出，有确认框时等它关闭再弹出；服务商没有列出模型时提示手动填写', () => withProvider({}, ['claude/opus'], async (page, dialog) => {
+    const picker = page.getByRole('dialog', { name: '选择模型' })
+    /** 点「拉取模型」，返回让服务商回答的函数。 */
+    const pull = async () => {
+      const gate = Promise.withResolvers()
+      const done = Promise.withResolvers()
+      await page.route(`${mock.baseUrl}/models`, async (route) => {
+        await gate.promise
+        await route.continue()
+        done.resolve()
+      }, { times: 1 })
+      await dialog.getByRole('button', { name: '拉取模型' }).click()
+      return async () => {
+        gate.resolve()
+        await done.promise
+        await page.waitForTimeout(300)
+      }
+    }
+    let answer = await pull()
     assert.equal(await dialog.getByRole('button', { name: '移除 claude/opus' }).isDisabled(), true)
-    await dialog.getByPlaceholder(/手动填写模型名/).fill('claude/sonnet')
+    const input = dialog.getByPlaceholder(/手动填写模型名/)
+    await input.fill('claude/sonnet')
     assert.equal(await dialog.getByRole('button', { name: '添加', exact: true }).isDisabled(), true)
+    await input.fill('')
     await dialog.locator('.sp-list button', { hasText: 'OpenAI 兼容服务' }).click()
-    gate.resolve()
-    await done
-    await dialog.getByRole('button', { name: '拉取模型' }).and(page.locator(':enabled')).waitFor()
-    await page.waitForTimeout(200)
-    assert.equal(await page.getByRole('dialog', { name: '选择模型' }).count(), 0)
+    await answer()
+    assert.equal(await dialog.getByRole('button', { name: '拉取模型' }).isEnabled(), true)
+    assert.equal(await picker.count(), 0)
     assert.equal(await dialog.locator('.sp-note').count(), 0)
 
-    mock.setModels([])
     await dialog.locator('.sp-list button', { hasText: '回环服务' }).click()
+    const confirm = page.locator('dialog.sp-confirm[open]:not(.is-models)')
+    for (const [ask, keep] of [
+      [() => dialog.getByRole('button', { name: '删除', exact: true }).click(), '取消'],
+      [async () => { await input.fill('claude/sonnet'); await dialog.getByRole('tab', { name: '助手' }).click() }, '继续编辑'],
+    ]) {
+      answer = await pull()
+      await ask()
+      await confirm.waitFor()
+      await answer()
+      assert.equal(await picker.count(), 0)
+      await confirm.getByRole('button', { name: keep }).click()
+      await picker.getByRole('button', { name: '取消' }).click()
+      await picker.waitFor({ state: 'hidden' })
+    }
+    await input.fill('')
+
+    mock.setModels([])
     await dialog.getByRole('button', { name: '拉取模型' }).click()
     await dialog.locator('.sp-note.is-error', { hasText: '服务商没有列出模型' }).waitFor()
     assert.deepEqual(await chips(dialog), ['claude/opus'])

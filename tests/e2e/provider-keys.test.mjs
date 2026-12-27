@@ -345,6 +345,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await b.dialog.locator('.sp-note.is-ok', { hasText: '已清除本机的 API Key' }).waitFor()
       await keyHint(b.dialog, '未设置')
 
+      await modelInput.fill('')
       await b.dialog.getByRole('tab', { name: '同步' }).click()
       await b.dialog.getByRole('group', { name: '同步密码（可选）' }).locator('input[type="password"]').fill(VAULT)
       await b.dialog.getByRole('button', { name: '保存', exact: true }).click()

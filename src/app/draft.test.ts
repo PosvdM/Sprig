@@ -17,10 +17,13 @@ describe('settings drafts', () => {
     }
   })
 
-  it('key order and undefined optional fields do not count as edits', () => {
+  it('key order and undefined or emptied optional fields do not count as edits', () => {
     const { name, ...rest } = assistant
     const reordered = { ...rest, temperature: undefined, name }
     expect(isDirty(reordered, { ...assistant, updated: 5 }, false)).toBe(false)
+    const plain: Preset = { ...preset, documentPrefix: undefined }
+    expect(isDirty({ ...plain, documentPrefix: '' }, plain, false)).toBe(false)
+    expect(isDirty({ ...plain, documentPrefix: '' }, { ...plain, documentPrefix: '前置' }, false)).toBe(true)
   })
 
   it('an unsaved edit stays dirty and is kept when the stored row changes', () => {

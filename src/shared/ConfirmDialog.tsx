@@ -7,7 +7,7 @@ import './shared.css'
 /** 有确认框打开时，外层窗口不处理 Esc。部分浏览器的焦点不在确认框内，只拦截冒泡不够。 */
 export const confirmOpen = () => Boolean(document.querySelector('dialog.sp-confirm[open]'))
 
-export type ConfirmRequest = { title: string; body: ReactNode; action: string; danger?: boolean }
+export type ConfirmRequest = { title: string; body: ReactNode; action: string; cancel?: string; danger?: boolean }
 
 /**
  * 应用内的模态框，手机布局里是底部面板。打开后焦点在第一个控件上，Esc、点击框外和往下拖都会关闭。
@@ -52,7 +52,7 @@ export function Modal({ className = '', title, body, onClose, children }: {
 }
 
 /** 确认框。打开后焦点在「取消」上，不点确认按钮就关闭视为取消。 */
-export function ConfirmDialog({ title, body, action, danger = true, disabled, onConfirm, onClose }: ConfirmRequest & {
+export function ConfirmDialog({ title, body, action, cancel = '取消', danger = true, disabled, onConfirm, onClose }: ConfirmRequest & {
   disabled?: boolean
   onConfirm: () => void
   onClose: () => void
@@ -61,7 +61,7 @@ export function ConfirmDialog({ title, body, action, danger = true, disabled, on
     <Modal title={title} body={body} onClose={onClose}>
       {close => (
         <div className="sp-confirm-actions">
-          <button type="button" className="sp-btn" autoFocus onClick={close}>取消</button>
+          <button type="button" className="sp-btn" autoFocus onClick={close}>{cancel}</button>
           <button type="button" className={'sp-btn is-solid' + (danger ? ' is-danger' : '')} disabled={disabled}
             onClick={() => { onConfirm(); close() }}>{action}</button>
         </div>

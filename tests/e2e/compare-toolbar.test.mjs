@@ -1514,4 +1514,55 @@ describe('Sprig 对比区版本切换器与窄屏细节 E2E', { concurrency: 1 }
       await context.close()
     }
   })
+
+  it('7. 生成回复时点「回到最新消息」，输出很快也停在底部', async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await seedAndOpen(page, vite.url, buildCompareSeed(mockA.baseUrl), { theme: 'light' })
+      const settings = await openSettings(page)
+      await settings.getByRole('tab', { name: '模型服务' }).click()
+      await settings.getByRole('group', { name: 'API Key' }).locator('input').fill(KEY_A)
+      await settings.locator('footer.sp-actions button.is-primary', { hasText: '保存' }).click()
+      await settings.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
+      await closeSettings(page)
+
+      const scroller = page.locator('.ch-scroll')
+      const paragraph = '风过长廊，灯影微动，远山被薄雾轻轻拢住。\n\n'
+      const gate = Promise.withResolvers()
+      mockA.enqueue(async ({ res, body, cors }) => {
+        res.writeHead(200, { ...cors, 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' })
+        const send = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'chatcmpl-fast', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
+        send({ content: paragraph.repeat(60) })
+        await gate.promise
+        for (let i = 0; i < 100; i++) {
+          send({ content: paragraph.repeat(2) })
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        send({}, 'stop')
+        res.end('data: [DONE]\n\n')
+      })
+      await page.locator('form.ch-compose textarea').fill('写一段很长的景')
+      await page.locator('button.ch-send[aria-label="发送"]').click()
+      await page.waitForFunction(() => { const el = document.querySelector('.ch-scroll'); return el.scrollHeight > el.clientHeight * 3 })
+      await page.waitForTimeout(200)
+      await scroller.evaluate((el) => { el.scrollTop = 0 })
+      const button = page.getByRole('button', { name: '回到最新消息' })
+      // 平滑滚动要大半秒，新内容在滚到一半时才来
+      await button.click()
+      await page.waitForTimeout(120)
+      gate.resolve()
+      await page.locator('button.ch-send.is-stop').waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.waitForTimeout(1000)
+      const gap = await scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+      assert.ok(gap < 12, `应停在底部，实际距底 ${gap}`)
+      assert.equal(await button.count(), 0)
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
 })

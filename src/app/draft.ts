@@ -2,9 +2,9 @@
 import type { Provider } from '../contracts'
 import { cleanLevels } from '../reasoning'
 
-/** Row content without `updated`, which the engine refreshes on every save. Key order does not matter. */
+/** Row content without `updated`, which the engine refreshes on every save. Key order does not matter, and an empty text equals an absent one. */
 export function content(row: object) {
-  return JSON.stringify(Object.entries(row).filter(([k, v]) => k !== 'updated' && v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)))
+  return JSON.stringify(Object.entries(row).filter(([k, v]) => k !== 'updated' && v !== undefined && v !== '').sort(([a], [b]) => (a < b ? -1 : 1)))
 }
 
 /**
