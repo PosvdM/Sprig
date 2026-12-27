@@ -1318,7 +1318,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     assert.deepEqual(await span(models), before)
   }))
 
-  it('26. 重命名时直接点另一个话题，切换到点中的那个，改名照常保存', async () => {
+  it('26. 重命名时直接点另一个话题，切换到点中的那个，改名照常保存；拖选文字时在别的行松开，仍在改名', async () => {
     for (const options of [{}, phone]) {
       await withPage(options, async (page) => {
         const touch = options === phone
@@ -1331,8 +1331,18 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
         if (touch) await renamed.dispatchEvent('contextmenu', { bubbles: true, button: 2 })
         else await renamed.click({ button: 'right' })
         await page.getByRole('menuitem', { name: '重命名' }).click()
-        await page.getByLabel('话题名称').fill('冬天的小屋')
+        const input = page.getByLabel('话题名称')
+        await input.fill('冬天的小屋')
         await page.waitForTimeout(600)
+        if (!touch) {
+          const box = await input.boundingBox()
+          await page.mouse.move(box.x + 70, box.y + box.height / 2)
+          await page.mouse.down()
+          await page.mouse.move(box.x + 20, box.y - 20, { steps: 5 })
+          await page.mouse.up()
+          await page.waitForTimeout(200)
+          assert.equal(await input.count(), 1)
+        }
         // 改名后话题移到最前，原来在它上面的各行下移，松开时手指下已是另一个话题
         const { x, y, height } = await row('雨夜来信').boundingBox()
         if (touch) await page.touchscreen.tap(x + 60, y + height / 2)
@@ -1342,7 +1352,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
         assert.equal(await topicTitle(page), '雨夜来信')
         if (touch) await drawerRests(page, false)
         assert.equal((await page.locator('.ch-topic-title').first().textContent()).trim(), '冬天的小屋')
-        assert.equal(await page.getByLabel('话题名称').count(), 0)
+        assert.equal(await input.count(), 0)
       })
     }
   })
@@ -1453,6 +1463,10 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
 
       // 换成列表里的另一个；复制出来的助手有内容，也要确认
       await dialog.getByRole('button', { name: '复制', exact: true }).click()
+      assert.match(await name.inputValue(), /副本$/)
+      // 用键盘走到窗口后面的「设置」按钮上再按回车，不换页
+      await page.locator('.ch-side').getByRole('button', { name: '设置', exact: true }).focus()
+      await page.keyboard.press('Enter')
       assert.match(await name.inputValue(), /副本$/)
       await dialog.locator('.sp-list button').nth(1).click()
       await confirm.getByRole('button', { name: '放弃修改' }).click()

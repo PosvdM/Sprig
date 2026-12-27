@@ -60,9 +60,9 @@ function Shell({ boot }: { boot: Boot }) {
     root.style.setProperty('--sp-chat-width', `${prefs.chatWidth}%`)
   }, [theme, prefs.chatWidth])
 
-  const settings = useCallback((tab?: Tab, editAssistantId?: string) => {
-    setPanel({ tab, editAssistantId })
-  }, [])
+  // 设置窗口打开时，按 Tab 仍能走到后面的按钮。这时不换页，否则没保存的内容会丢。
+  const settings = useCallback((tab?: Tab, editAssistantId?: string) => setPanel(now => now ?? { tab, editAssistantId }), [])
+  const setTab = useCallback((tab?: Tab) => setPanel({ tab }), [])
   const setAnswers = useCallback((answers: AnswerView) => prefsStore.set({ answers }), [])
   const runSync = useCallback(() => {
     if (!sync.configured()) settings('sync')
@@ -85,7 +85,7 @@ function Shell({ boot }: { boot: Boot }) {
           <div className="sp-demo-frame">{view}</div>
         </>
       ) : view}
-      {panel && <Settings {...panel} onTab={settings} onClose={() => setPanel(null)} state={state} engine={engine} sync={sync} status={status} prefs={prefs} demo={demo} />}
+      {panel && <Settings {...panel} onTab={setTab} onClose={() => setPanel(null)} state={state} engine={engine} sync={sync} status={status} prefs={prefs} demo={demo} />}
     </>
   )
 }

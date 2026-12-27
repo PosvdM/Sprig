@@ -1565,4 +1565,40 @@ describe('Sprig 对比区版本切换器与窄屏细节 E2E', { concurrency: 1 }
       await context.close()
     }
   })
+
+  it('8. 模型没有写正文时，很长的原话在卡片里滚动，单独显示时全部显示', async () => {
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      const seed = buildCompareSeed(mockA.baseUrl)
+      const said = Array.from({ length: 60 }, (_, i) => `第 ${i + 1} 条：这一段不适合继续写，换一个方向也许更好。`).join('\n')
+      Object.assign(seed.library.messages.find((m) => m.id === 'a4'), {
+        mode: 'gemini', error: '模型没有写入正文，直接回复了内容', trace: [{ role: 'assistant', content: said }],
+      })
+      for (const answers of ['side', 'single']) {
+        await seedAndOpen(page, vite.url, seed, { theme: 'light', answers })
+        if (answers === 'single') {
+          const foot = page.locator('.ch-switch', { has: page.locator('button[aria-label="下一版本"]') }).nth(1)
+          while (await versionNumber(foot) !== '4/6') await foot.locator('button[aria-label="下一版本"]').click()
+        }
+        const reply = page.locator('article.ch-msg.is-assistant', { has: page.locator('.ch-msg-err') }).first()
+        const error = reply.locator('.ch-msg-err')
+        await error.scrollIntoViewIfNeeded()
+        assert.equal((await error.textContent()).trim(), `模型没有写正文，它的回复是：${said}`)
+        const size = await reply.evaluate((el) => {
+          const bottom = (target) => target.getBoundingClientRect().bottom
+          const err = el.querySelector('.ch-msg-err')
+          return { below: bottom(el.querySelector('.ch-tools')) - bottom(el.closest('.sp-version') ?? el), hidden: err.scrollHeight - err.clientHeight }
+        })
+        assert.ok(size.below <= 0, `${answers}：按钮应在回答里面，实际超出 ${size.below}`)
+        assert.equal(size.hidden > 0, answers === 'side')
+        await maybeShot(page, `long-refusal-${answers}`)
+      }
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
 })

@@ -63,6 +63,8 @@ export function Sidebar({ asideRef, state, engine, assistants, assistant, topics
     setRenaming(null)
   }
 
+  /** 重命名时在输入框外按下。从输入框里选字拖到别的行再松开，不算点击别处。 */
+  const outside = useRef(false)
   // 用键盘结束重命名后，焦点回到该话题。点别处而失焦时不抢回。
   const refocus = useRef<string | null>(null)
   useEffect(() => {
@@ -93,8 +95,8 @@ export function Sidebar({ asideRef, state, engine, assistants, assistant, topics
 
       <nav className="ch-topics" aria-label="话题列表">
         {/* 重命名时点列表里的别处，先完成这次点击再改名。按下时就改名的话，这个话题马上移到最前，松开时已不在原来那一行上。 */}
-        <ul onMouseDown={e => { if (renaming && !(e.target instanceof HTMLInputElement)) e.preventDefault() }}
-          onClick={e => { if (renaming && !(e.target instanceof HTMLInputElement)) asideRef.current?.querySelector<HTMLElement>('.ch-rename')?.blur() }}>
+        <ul onMouseDown={e => { outside.current = !!renaming && !(e.target instanceof HTMLInputElement); if (outside.current) e.preventDefault() }}
+          onClick={() => { if (outside.current) asideRef.current?.querySelector<HTMLElement>('.ch-rename')?.blur() }}>
           {shown.map(t => (
             <li key={t.id} className={'ch-topic' + (t.id === state.topicId ? ' is-on' : '')}
               onContextMenu={e => { if (renaming === t.id) return; e.preventDefault(); setTopicMenu({ item: t, point: { x: e.clientX, y: e.clientY } }) }}>

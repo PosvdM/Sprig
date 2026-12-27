@@ -547,8 +547,16 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
         await confirm.waitFor({ state: 'hidden' })
       }
 
+      // 填过密码又清空地址，密码框不能用了，不算修改
       await syncTab(d.dialog)
       assert.equal(await addressInput(d.dialog).inputValue(), '')
+      await addressInput(d.dialog).fill(url)
+      await passwordInput(d.dialog).fill(DAV_PASSWORD)
+      await addressInput(d.dialog).fill('')
+      await elsewhere()
+      assert.equal(await confirm.count(), 0)
+
+      await syncTab(d.dialog)
       await addressInput(d.dialog).fill(url)
       await passwordInput(d.dialog).fill(DAV_PASSWORD)
       await elsewhere()

@@ -810,8 +810,10 @@ function Sync({ sync, status, providers, guard, onModels }: { sync: SyncControll
   const [keyRead, setKeyRead] = useState<{ scope: string; status: KeySyncStatus | null } | null>(null)
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
-  const edited = !!form && (content(form) !== content(syncForm(saved)) || !!password || !!passphrase || clearPassword || clearPassphrase)
-  useUnsaved(guard, edited && !saving ? '同步设置' : '')
+  // 地址为空时两个密码框都不能用，留在里面的密码保存时也不会用到，不算修改。
+  const secrets = !!form?.url.trim() && (!!password || !!passphrase)
+  const edited = !!form && (content(form) !== content(syncForm(saved)) || secrets || clearPassword || clearPassphrase)
+  useUnsaved(guard, edited ? '同步设置' : '')
   const aliveRef = useRef(true)
   const loadSeqRef = useRef(0)
   const loadingRef = useRef(false)
