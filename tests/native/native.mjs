@@ -3,18 +3,28 @@
 // See src-tauri/README.md「原生窗口测试」.
 import { createRequire } from 'node:module'
 import { spawn, execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { startMockDav } from '../e2e/mock-dav.mjs'
+import { noise, png } from '../e2e/png.mjs'
+import { acceptConfirm, askDeleteMessage } from '../e2e/ui.mjs'
 const require = createRequire(new URL('../../package.json', import.meta.url))
 const { chromium } = require('playwright-core')
 
 const [EXE, SHOTS, LOGS] = process.argv.slice(2)
 const KEY = 'sk-loopback-e2e-0000'
 const PORT = 9339
+const DAV = { user: 'e2e', password: 'dav-pass' }
+const IMAGES = path.join(process.env.APPDATA, 'com.posvdm.sprig.e2etest', 'images')
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+/** As large as a photo of a phone. */
+const PHOTO = noise(1600, 1200)
+const PHOTO_FILE = `${sha256(PHOTO)}.png`
 const results = []
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-let browser, page, child
+let browser, page, child, dav
 
 function rec(step, ok, detail = '') {
   results.push({ step, ok, detail: String(detail).slice(0, 300) })
@@ -84,6 +94,20 @@ async function send(text) {
   await idle()
 }
 const lastAssistant = () => page.locator('article.ch-msg.is-assistant').last()
+async function waitFor(what, fn) {
+  for (const deadline = Date.now() + 20000; !(await fn()); await sleep(100)) check(Date.now() < deadline, 'timeout: ' + what)
+}
+/** Picks a file for the message being written and waits until its thumbnail has loaded. */
+async function attach(buffer) {
+  await page.locator('form.ch-compose input[type="file"]').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer })
+  return loaded('form.ch-compose .ch-thumb img')
+}
+async function loaded(css) {
+  await page.waitForFunction((css) => document.querySelector(css)?.naturalWidth, css, { timeout: 20000 })
+  return page.locator(css).first().evaluate((img) => `${img.naturalWidth} ${new URL(img.src).origin}`)
+}
+const syncNow = () => page.locator('.ch-sync:enabled').click()
+const davImages = () => [...dav.files.keys()].filter((name) => name.startsWith('/dav/sprig/images/')).map((name) => path.basename(name))
 
 async function openSettings(tab) {
   await page.locator('[aria-label="设置"]').first().click()
@@ -218,6 +242,34 @@ async function run1() {
     check(!text.includes('请求已取消') && !text.includes('AbortError'), 'cancel shown as error')
     return `${(await a.locator('.ch-md').innerText()).length} chars kept`
   })
+  await step('images: a picked photo is shown and sent byte for byte', async () => {
+    await page.locator('button', { hasText: '新话题' }).first().click()
+    const shown = await attach(PHOTO)
+    check(shown === '1600 http://sprig-image.localhost', shown)
+    await send('看图')
+    const t = await lastAssistant().locator('.ch-md').innerText()
+    check(t.includes(PHOTO_FILE.slice(0, 12)) && t.includes('上下文 0 条'), t)
+    check(fs.readFileSync(path.join(IMAGES, PHOTO_FILE)).equals(PHOTO), 'stored file differs')
+    await loaded('article.ch-msg.is-user .ch-thumb img')
+    await send('接着看')
+    check((await lastAssistant().locator('.ch-md').innerText()).includes('上下文 2 条'), 'follow-up failed')
+    return `${PHOTO.length} bytes`
+  })
+  await shot('09-image.png')
+  await step('images: stopping a reply closes its connection and keeps the partial text', async () => {
+    const closed = async () => Number(await (await fetch('http://127.0.0.1:18431/__closed')).text())
+    const before = await closed()
+    await attach(png(64, 48, [200, 40, 90]))
+    const box = page.locator('textarea[aria-label="消息"]').last()
+    await box.fill('慢一点看图')
+    await box.press('Enter')
+    await page.waitForFunction(() => [...document.querySelectorAll('article.ch-msg.is-assistant .ch-md')].at(-1)?.textContent.includes('很慢的回复'), null, { timeout: 15000 })
+    await page.locator('[aria-label="停止生成"]').click()
+    await idle()
+    const text = await lastAssistant().innerText()
+    check(text.includes('已停止') && text.includes('这是一段很慢的回复'), text.slice(0, 120))
+    await waitFor('connection closed', async () => (await closed()) > before)
+  })
   await step('涩涩模式 · read → write → OK shows document text', async () => {
     await page.getByRole('radiogroup', { name: '对话模式' }).getByRole('radio', { name: '涩涩', exact: true }).click()
     await send('写一段春天')
@@ -251,23 +303,23 @@ async function run1() {
   })
   await shot('04-dark.png')
 
-  await step('sync: WebDAV with passphrase uploads library and encrypted key', async () => {
+  await step('sync: WebDAV with passphrase uploads library, encrypted key and images', async () => {
     await openSettings('同步')
-    await field('WebDAV 地址').locator('input').fill('http://127.0.0.1:18432/sprig/')
-    await field('用户名').locator('input').fill('e2e')
-    await field('密码').locator('input').fill('dav-pass')
+    await field('WebDAV 地址').locator('input').fill(`${dav.base}/dav/`)
+    await field('用户名').locator('input').fill(DAV.user)
+    await field('密码').locator('input').fill(DAV.password)
     await field('同步密码（可选）').locator('input[type=password]').fill('sync-pass-e2e')
     await settingsDialog().getByRole('button', { name: '保存并立即同步' }).click()
     await settingsDialog().locator('.sp-status.is-ok').waitFor({ timeout: 20000 })
     await settingsDialog().getByText('API Key 已用同步密码加密同步。').waitFor({ timeout: 10000 })
-    const dump = await (await fetch('http://127.0.0.1:18432/__dump')).json()
-    const names = Object.keys(dump)
-    const all = JSON.stringify(dump)
-    check(names.length === 2, 'files ' + names)
+    const names = [...dav.files.keys()]
+    const all = [...dav.files.values()].map(({ body }) => body.toString()).join()
+    check(names.length === 4 && dav.hasDir('/dav/sprig/images/'), 'files ' + names)
     check(all.includes('本机测试服务'), 'library missing provider')
     check(!all.includes(KEY), 'plaintext API key on server')
-    check(!all.includes('sync-pass-e2e') && !all.includes('dav-pass'), 'password on server')
-    return names.join(',')
+    check(!all.includes('sync-pass-e2e') && !all.includes(DAV.password), 'password on server')
+    check(dav.files.get(`/dav/sprig/images/${PHOTO_FILE}`).body.equals(PHOTO), 'uploaded image differs')
+    return names.map((name) => name.replace(/[0-9a-f]{56}\./, '….')).join(',')
   })
   await shot('05-sync.png')
   await step('sync: wrong passphrase keeps data sync, reports key status', async () => {
@@ -278,9 +330,23 @@ async function run1() {
     await field('同步密码（可选）').locator('.sp-check input').check()
     await settingsDialog().getByRole('button', { name: '保存并立即同步' }).click()
     await settingsDialog().getByText('未填写同步密码，API Key 没有同步').waitFor({ timeout: 20000 })
-    const dump = JSON.stringify(await (await fetch('http://127.0.0.1:18432/__dump')).json())
-    check(!dump.includes(KEY), 'plaintext key uploaded')
+    check(![...dav.files.values()].some(({ body }) => body.includes(KEY)), 'plaintext key uploaded')
     await closeSettings()
+  })
+  await step('sync: images of deleted questions leave the server, missing ones are downloaded again', async () => {
+    await askDeleteMessage(page, page.locator('article.ch-msg.is-user', { hasText: '慢一点看图' }))
+    await acceptConfirm(page, '删除')
+    await syncNow()
+    await waitFor('image deleted on the server', () => davImages().join() === PHOTO_FILE)
+    const file = path.join(IMAGES, PHOTO_FILE)
+    fs.rmSync(file)
+    await syncNow()
+    await waitFor('image downloaded', () => fs.existsSync(file))
+    check(fs.readFileSync(file).equals(PHOTO), 'downloaded image differs')
+    await loaded('article.ch-msg.is-user .ch-thumb img')
+    // Never sent, so the next start removes it.
+    await attach(png(80, 60, [40, 90, 200]))
+    check(fs.readdirSync(IMAGES).length === 3, 'files ' + fs.readdirSync(IMAGES))
   })
   await step('run1 close', async () => close())
 }
@@ -291,6 +357,8 @@ async function run2() {
     check(await page.evaluate(() => document.documentElement.dataset.theme) === 'dark', 'theme pref lost')
     const n = await page.locator('article.ch-msg').count()
     check(n >= 2, 'history lost, messages=' + n)
+    await loaded('article.ch-msg.is-user .ch-thumb img')
+    check(fs.readdirSync(IMAGES).join() === PHOTO_FILE, 'unused images kept: ' + fs.readdirSync(IMAGES))
     await openSettings('模型服务')
     await settingsDialog().locator('.sp-list button', { hasText: '本机测试服务' }).click()
     await field('API Key').getByText('已保存在本机').waitFor({ timeout: 5000 })
@@ -334,6 +402,8 @@ async function run3() {
 fs.mkdirSync(SHOTS, { recursive: true })
 fs.mkdirSync(LOGS, { recursive: true })
 try {
+  dav = await startMockDav(DAV)
+  dav.useDirs(['/dav/'])
   await run1()
   await run2()
   await run3()
