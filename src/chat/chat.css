@@ -143,9 +143,10 @@
 
 .ch-edit { width: 100%; padding: 11px 10px 10px 14px; border: 1px solid var(--c-accent); border-radius: var(--r-m); background: var(--c-raised); }
 .chat .ch-edit textarea { display: block; width: 100%; padding: 0; border: 0; outline: none; resize: none; background: none; font-size: 15px; line-height: 1.75; }
-.ch-edit-act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.ch-edit-act span { flex: 1; min-width: 12em; font-size: 12.5px; color: var(--c-muted); }
-.ch-edit-act .ch-attach { margin-right: -4px; }
+.ch-edit-act { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+/* 窄屏上折成两行，和按钮留在同一行。 */
+.ch-edit-act span { flex: 1; min-width: 6em; font-size: 12.5px; line-height: 1.4; color: var(--c-muted); }
+.ch-edit-act .ch-attach { margin: 0 -4px 0 -7px; }
 
 /* ---------- 图片 ---------- */
 /* 输入框和编辑框里只占一行，放不下时横向滚动。 */
