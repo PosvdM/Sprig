@@ -1526,4 +1526,30 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
     }, shot)
     assert.deepEqual(actual, expected)
   }))
+
+  it('30. 话题的操作按钮随悬停出现，触屏上不随悬停出现，也不盖住时间', async () => {
+    const look = (row) => row.evaluate((el) => ({
+      button: getComputedStyle(el.querySelector(':scope > .ch-icon')).opacity === '1',
+      time: getComputedStyle(el.querySelector('.ch-topic-end')).visibility === 'visible',
+    }))
+    for (const options of [{}, phone]) {
+      await withPage(options, async (page) => {
+        const touch = options === phone
+        if (touch) {
+          await page.locator('button[aria-label="打开话题列表"]').tap()
+          await drawerRests(page, true)
+        }
+        const other = page.locator('.ch-topic', { hasText: '雨夜来信' })
+        assert.deepEqual(await look(page.locator('.ch-topic.is-on')), { button: touch, time: true })
+        assert.deepEqual(await look(other), { button: false, time: true })
+        await other.hover()
+        assert.equal(await other.evaluate((el) => el.matches(':hover')), true)
+        assert.deepEqual(await look(other), { button: !touch, time: touch })
+        // 菜单打开时，触屏上也换成操作按钮，标出是哪个话题
+        await other.locator('.ch-topic-main').dispatchEvent('contextmenu', { bubbles: true, button: 2 })
+        await page.getByRole('menu', { name: '话题操作菜单' }).waitFor()
+        assert.deepEqual(await look(other), { button: true, time: false })
+      })
+    }
+  })
 })
