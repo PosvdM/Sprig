@@ -14,6 +14,8 @@ import { ignoreSecondTap } from '../shared/useFloatingPosition'
 import { useMedia } from '../shared/useMedia'
 import { BranchPanel, treeScroll } from './BranchPanel'
 import { Composer } from './Composer'
+import { emptyDraft, isReady, type Draft, type DraftUpdate } from './draft'
+import { ImageViewer, type Gallery } from './Images'
 import { MessageItem, type MessageActions } from './MessageItem'
 import { Icon, Sprig } from './parts'
 import { Sidebar } from './Sidebar'
@@ -138,6 +140,8 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const [retryPicker, setRetryPicker] = useState<Anchored<{ message: Message }>>(null)
   const [versions, setVersions] = useState<Anchored<{ message: Message; siblings: Message[] }>>(null)
   const [deleting, setDeleting] = useState<{ message: Message; ids: Set<string> } | null>(null)
+  const [viewing, setViewing] = useState<Anchored<{ images: string[]; index: number }>>(null)
+  const gallery: Gallery = { engine, revision: state.imageRevision, open: (images, index, anchorEl) => setViewing({ images, index, anchorEl }) }
 
   const root = useRef<HTMLDivElement>(null)
   const sideRef = useRef<HTMLElement>(null)
@@ -147,14 +151,10 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   useDrawerSwipe({ enabled: mobile && !treeOpen, open: drawer, onChange: setDrawer, area: root, drawer: sideRef, scrim: scrimRef })
 
   // 草稿按话题保存在内存中，切换话题后各自保留。
-  const drafts = useRef(new Map<string, string>())
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const draftKey = state.topicId || 'none:' + state.assistantId
-  const [draft, setDraftState] = useState('')
-  useEffect(() => { setDraftState(drafts.current.get(draftKey) ?? '') }, [draftKey])
-  const setDraft = useCallback((text: string) => {
-    drafts.current.set(draftKey, text)
-    setDraftState(text)
-  }, [draftKey])
+  const draft = drafts[draftKey] ?? emptyDraft
+  const setDraft: DraftUpdate = change => setDrafts(all => ({ ...all, [draftKey]: change(all[draftKey] ?? emptyDraft) }))
 
   useEffect(() => { setEditing(null) }, [state.topicId])
   useEffect(() => { if (state.busy) { setPickerOpen(false); setRetryPicker(null) } }, [state.busy])
@@ -247,8 +247,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   }, [])
 
   const send = () => {
-    const text = draft.trim()
-    if (!text || state.busy || !assistant) return
+    if (!isReady(draft) || state.busy || !assistant) return
     if (!model.ready) {
       if (model.hasAnyModels) {
         setLocalError('请先为当前话题选择模型，草稿已保留')
@@ -256,16 +255,13 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
       } else setLocalError('还没有可用模型，草稿已保留，请先前往「设置 → 模型服务」添加模型')
       return
     }
-    const key = draftKey
-    setDraft('')
+    setDraft(() => emptyDraft)
     setLocalError(null)
     stick.current = true
-    engine.send(text).catch(e => {
+    engine.send(draft.text.trim(), draft.images).catch(e => {
       setLocalError(errorText(e))
-      if (!drafts.current.get(key)) {
-        drafts.current.set(key, text)
-        setDraftState(now => now || text)
-      }
+      // 期间没有写新的草稿时，把没发出去的内容放回来。
+      setDraft(now => (now.text || now.images.length || now.adding ? now : draft))
     })
   }
 
@@ -319,14 +315,15 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     retry: m => retry(m),
     switchModel: (message, anchorEl) => setRetryPicker(now => (now?.message.id === message.id ? null : { message, anchorEl })),
     edit: setEditing,
-    save: (m, text) => {
+    save: (m, text, images) => {
       setEditing(null)
       if (m.role === 'user') stick.current = true
-      run(() => engine.edit(m.id, text))
+      run(() => engine.edit(m.id, text, images))
     },
     more: (message, anchorEl) => setMenu(now => (now?.message.id === message.id ? null : { message, anchorEl })),
     choose: m => choose(m, m.id),
     cancel: () => engine.cancel(),
+    fail: setLocalError,
   }
 
   const switcher = (message: Message, siblings: Message[]) => (
@@ -341,7 +338,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
       onSelect: () => {
         setLocalError(null)
         const fork = engine.forkTopic(menu.message.id)
-        if (fork?.draft !== undefined) drafts.current.set(fork.topicId, fork.draft)
+        if (fork?.draft !== undefined) setDrafts(all => ({ ...all, [fork.topicId]: { ...emptyDraft, text: fork.draft!, images: fork.images ?? [] } }))
       },
     },
     { id: 'tree', label: '在分支树中查看', icon: <GitBranch size={14} />, onSelect: () => showInTree(menu.message.id) },
@@ -359,7 +356,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const sideLabel = mobile ? '打开话题列表' : sideOpen ? '收起侧栏' : '展开侧栏'
 
   return (
-    <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')}>
+    <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')} data-drop={assistant && ''} inert={Boolean(viewing)}>
       <Sidebar asideRef={sideRef} state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
         open={sideShown} overlay={mobile} covered={compact && treeOpen} onClose={() => setDrawer(false)} />
       {mobile && <div ref={scrimRef} className={'ch-scrim is-side' + (drawer ? ' is-open' : '')} onClick={() => setDrawer(false)} aria-hidden="true" />}
@@ -387,7 +384,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
                     busy={state.busy} editing={editing === m.id} copied={copied === m.id} menuOpen={menu?.message.id === m.id}
                     generation={state.generation?.messageId === m.id ? state.generation : undefined}
                     left={selected ? leftOut(i) : undefined}
-                    on={actions} />
+                    gallery={gallery} on={actions} />
                 )}
               </MessageGroup>
             ))}
@@ -400,7 +397,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
             <Icon label="关闭提示" onClick={() => { setLocalError(null); setDismissed(state.errorSeq) }}><X size={15} /></Icon>
           </div>
         )}
-        <Composer engine={engine} assistant={assistant} topic={topic} providers={providers} model={model} busy={state.busy} draft={draft} onDraft={setDraft} onSend={send}
+        <Composer engine={engine} assistant={assistant} topic={topic} providers={providers} model={model} busy={state.busy} draft={draft} onDraft={setDraft} gallery={gallery} area={root} onError={setLocalError} onSend={send}
           pickerOpen={pickerOpen} onPicker={setPickerOpen} onChanged={() => setLocalError(null)} away={away && path.length > 0} onBottom={() => follow('smooth')} touch={mobile || coarse} settings={settings} />
       </main>
 
@@ -420,6 +417,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
         <ConfirmDialog {...deleteMessageRequest(deleting.message, deleting.ids)} disabled={state.busy}
           onConfirm={() => { setLocalError(null); engine.deleteMessage(deleting.message.id, deleting.ids) }} onClose={() => setDeleting(null)} />
       )}
+      {viewing && <ImageViewer gallery={gallery} {...viewing} onClose={() => setViewing(null)} />}
     </div>
   )
 }

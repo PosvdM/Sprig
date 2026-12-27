@@ -5,6 +5,7 @@ import type { Message, Provider } from '../contracts'
 import { effortLabels } from '../reasoning'
 import { providerNameFor } from './modelChoice'
 import { replyError } from './MessageActions'
+import { messageText } from './messageText'
 import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition, useViewportSheet } from './useFloatingPosition'
 import './shared.css'
 
@@ -25,7 +26,7 @@ export interface VersionListPopoverProps {
 
 /** 消息的开头，没有正文时说明状态。 */
 export function summarizePreview(message: Message): string {
-  const clean = message.text.replace(/\s+/g, ' ').trim()
+  const clean = messageText(message)
   if (clean) return clean.length > 96 ? `${clean.slice(0, 96)}…` : clean
   if (message.status === 'pending') return '正在生成回复…'
   if (message.status === 'error') {

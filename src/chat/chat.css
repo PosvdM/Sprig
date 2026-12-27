@@ -145,6 +145,35 @@
 .chat .ch-edit textarea { display: block; width: 100%; padding: 0; border: 0; outline: none; resize: none; background: none; font-size: 15px; line-height: 1.75; }
 .ch-edit-act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .ch-edit-act span { flex: 1; min-width: 12em; font-size: 12.5px; color: var(--c-muted); }
+.ch-edit-act .ch-attach { margin-right: -4px; }
+
+/* ---------- 图片 ---------- */
+/* 输入框和编辑框里只占一行，放不下时横向滚动。 */
+.ch-thumbs { --thumb: 64px; display: flex; flex: none; gap: 6px; margin: 0 0 8px; padding: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; list-style: none; }
+/* 横屏手机弹出键盘后只剩一小条，缩略图缩到最小，给文字留出一行。 */
+:root[data-tight] .ch-compose .ch-thumbs { --thumb: 28px; margin-bottom: 4px; }
+:root[data-tight] .ch-compose .ch-thumb-remove { display: none; }
+.ch-thumbs li { position: relative; flex: none; width: var(--thumb); height: var(--thumb); overflow: hidden; border-radius: var(--r-s); background: var(--c-sunken); }
+.ch-thumbs .is-adding { animation: ch-blink 1.4s ease-in-out infinite; }
+.ch-thumb { display: grid; place-items: center; width: 100%; height: 100%; border-radius: inherit; color: var(--c-muted); }
+.ch-thumb:focus-visible { outline-offset: -2px; }
+.ch-thumb img { width: 100%; height: 100%; object-fit: cover; -webkit-touch-callout: none; }
+.ch-thumb-remove { position: absolute; top: 3px; right: 3px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--c-ink-2); background: var(--c-raised); box-shadow: 0 0 0 1px var(--c-line-2); }
+.ch-thumb-remove::after { content: ""; position: absolute; inset: -3px -3px -10px -10px; }
+.ch-thumb-remove:hover { color: var(--c-danger); }
+.ch-bubble .ch-thumbs { --thumb: 108px; flex-wrap: wrap; margin: 4px 0 5px; overflow: visible; }
+.ch-bubble .ch-thumbs:has(> :only-child) { --thumb: 200px; }
+/* 看大图时占满窗口，在 .chat 之外。 */
+.ch-viewer { position: fixed; inset: 0; display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); font-size: 14px; background: var(--c-paper); animation: sp-pop-fade 140ms ease-out; }
+.ch-viewer:focus-visible { outline: none; }
+.ch-viewer-bar { flex: none; display: flex; align-items: center; gap: 4px; height: 46px; padding: 0 10px; font-variant-numeric: tabular-nums; }
+.ch-viewer-track { flex: 1; min-height: 0; display: flex; overflow-x: auto; overscroll-behavior: contain; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.ch-slide { position: relative; flex: none; width: 100%; display: flex; overflow: auto; scroll-snap-align: start; scroll-snap-stop: always; }
+/* 放大后只在图片里移动。没放大时设了它，滑动就传不到外层，换不了图。 */
+.ch-slide:has(.is-zoomed) { overscroll-behavior: contain; }
+.ch-slide > * { flex: none; margin: auto; }
+.ch-slide img { max-width: 100%; max-height: 100%; cursor: zoom-in; }
+.ch-slide .is-zoomed { max-width: none; max-height: none; cursor: zoom-out; }
 
 /* ---------- 输入框 ---------- */
 .ch-error { display: flex; align-items: center; gap: 8px; flex: none; width: calc(100% - 56px); max-width: calc((100% - 56px) * .9); margin: 0 auto 8px; padding: 5px 6px 5px 14px; border-radius: var(--r-m); font-size: 13.5px; color: var(--c-danger); background: var(--c-danger-soft); }
@@ -155,9 +184,12 @@
 .ch-compose-box, .ch-under { width: 100%; max-width: var(--sp-chat-width, 90%); margin: 0 auto; }
 .ch-compose-box { display: flex; flex-direction: column; min-height: 80px; padding: 11px 8px 8px 14px; border: 1px solid var(--c-line-2); border-radius: var(--r-m); background: var(--c-raised); cursor: text; transition: border-color .15s; }
 .ch-compose-box:focus-within { border-color: var(--c-accent); }
+.ch-compose-box.is-drop, .ch-edit.is-drop { border-color: var(--c-accent); background: var(--c-accent-soft); }
 .chat .ch-compose textarea { display: block; width: 100%; max-height: 260px; padding: 0; border: 0; outline: none; resize: none; background: none; font-size: 15px; line-height: 1.6; }
 .ch-compose textarea::placeholder { color: var(--c-muted); }
 .ch-compose-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; margin-top: auto; }
+.ch-attach { width: 32px; height: 32px; }
+.ch-compose .ch-attach { margin: 0 auto 0 -7px; }
 .ch-tobottom { width: 32px; height: 32px; color: var(--c-accent-ink); background: var(--c-accent-soft); }
 .ch-send { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--r-s); color: var(--c-on-accent) !important; background: var(--c-accent); transition: background .12s; }
 .ch-send:hover:not(:disabled) { background: var(--c-accent-ink); }
@@ -268,7 +300,11 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-msg { margin-bottom: 26px; }
   .ch-tools .sp-reply-info { flex-basis: 100%; }
   .ch-tree-head { height: 51px; }
-  .ch-send, .ch-tobottom { width: 38px; height: 38px; }
+  .ch-send, .ch-tobottom, .ch-attach { width: 38px; height: 38px; }
+  .ch-thumbs { --thumb: 76px; }
+  .ch-bubble .ch-thumbs { --thumb: 84px; }
+  .ch-viewer-bar { height: 50px; padding: 0 5px; }
+  .ch-viewer-bar .ch-icon { width: 42px; height: 42px; }
   .ch-under { padding: 0; }
   .ch-under button { padding: 0 7px; }
   .ch-model small { display: none; }
