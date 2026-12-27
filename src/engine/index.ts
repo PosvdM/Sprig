@@ -1,8 +1,9 @@
 // Local chat state engine: library state, branching, persistence through Platform and model requests.
-import type { Assistant, CacheUsage, Engine, GenerationStage, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
+import type { Assistant, BodyPart, CacheUsage, Engine, GenerationStage, Library, Message, Mode, ModelChoice, Platform, Preset, Row, Snapshot, Topic } from '../contracts'
 import { cleanLevels, modelLevels, resolveReasoning } from '../reasoning'
 import { documentPreview } from './documentStream'
 import { carriedTurns, openQuestion, subtreeIds } from './messageTree'
+import { imageType, readImage } from '../images'
 import { withKeyAccess } from '../keyAccess'
 import { DEFAULT_PRESET_ID, KEYS, defaultAssistant, defaultPreset, defaultProvider, isLibraryShape, isModelChoice, mergeLibrary, newTopicRow, normalize, topicModel } from './library'
 import { ConnectionError, SafeError, apiRoot, httpError, originOf, readReply, rejectsUsageOption, type Reply, type ToolCall } from './net'
@@ -22,6 +23,9 @@ const UI_KEY = 'ui'
 /** Marks the title of a topic made by forkTopic; a fork of a fork keeps a single prefix. */
 export const FORK_PREFIX = '分支 · '
 const forkTitle = (title: string) => (title.startsWith(FORK_PREFIX) ? title : FORK_PREFIX + title)
+/** The request of a Gemini turn whose question has only images. With an empty one the model may refuse to write. */
+export const IMAGE_REQUEST = '请根据本轮的图片创作。'
+const MISSING_IMAGE = '有图片不在这台设备上，请同步后重试'
 const MISSING_PRESET = '助手没有可用的涩涩预设，请在「设置 → 助手」中重新选择预设'
 const LIBRARY_UNREADABLE = '无法读取本机的聊天记录。为避免覆盖已有数据，Sprig 没有继续启动，请稍后重新打开。'
 const LIBRARY_INVALID = '本机的聊天记录无法识别，可能已损坏。为避免覆盖已有数据，Sprig 没有继续启动。'
@@ -36,8 +40,8 @@ type DocumentParts = { prefix: string; setting: string }
 // set when this turn's own read_document result carries the document parts in requests, because
 // no earlier turn on the path can carry them. `usage` sums the cache use reported by the turn's
 // requests so far, and is null once a request reported none. `partial` is the response being read,
-// kept when it breaks off. `text` is the text of the reply shown so far.
-type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; reasoningEffort?: Message['reasoningEffort']; preset?: Preset; context: Wire[]; input: string; inject?: DocumentParts; usage: CacheUsage | null; partial?: Reply; text: string }
+// kept when it breaks off. `text` is the text of the reply shown so far. `images` are the images of the question.
+type Turn = { messageId: string; topicId: string; assistant: Assistant; providerId: string; model: string; reasoningEffort?: Message['reasoningEffort']; preset?: Preset; context: Wire[]; input: string; images: readonly string[]; inject?: DocumentParts; usage: CacheUsage | null; partial?: Reply; text: string }
 // Where the model of a turn comes from: the assistant's default, the topic's override, or a retry.
 type ChoiceSource = 'default' | 'topic' | 'retry'
 
@@ -51,6 +55,24 @@ const sameOrigin = (a: string, b: string) => {
     return false
   }
 }
+
+/**
+ * The content of a user message with images. They come before the text, so that a provider can still
+ * reuse its cache of them when only the text differs. The address of an image is a stand-in for its
+ * content, see `bodyParts`.
+ */
+const withImages = (text: string, images: readonly string[] = []): Wire['content'] =>
+  images.length ? [...images.map((id) => ({ type: 'image_url', image_url: { url: `sprig-image:${id}` } })), ...(text.trim() ? [{ type: 'text', text }] : [])] : text
+/** The steps of a Gemini turn with the images of its question in the user message that opens the turn. */
+const traceWithImages = (trace: Wire[], images?: readonly string[]): Wire[] =>
+  images?.length ? trace.map((s, i) => (i === 0 && s.role === 'user' ? { ...s, content: withImages(String(s.content ?? ''), images) } : s)) : trace
+
+/**
+ * The JSON of a request, cut where the content of an image goes. A text cannot pass for an image
+ * address, because its quotes are escaped in JSON.
+ */
+const bodyParts = (json: string): BodyPart[] =>
+  json.split(/"url":"sprig-image:([0-9a-f]{64}\.[a-z]+)"/).flatMap((part, i): BodyPart[] => (i % 2 ? [`"url":"data:${imageType(part)};base64,`, { image: part, base64: true }, '"'] : [part]))
 
 const callsOf = (step: any): any[] => (Array.isArray(step?.tool_calls) ? step.tool_calls : [])
 const isWrite = (call: any) => call?.function?.name === 'write_document'
@@ -266,6 +288,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   let controller: AbortController | null = null
   // Counts successful API Key writes and removals on this device; never stored or synced.
   let keyRevision = 0
+  let imageRevision = 0
   let snapshot: Snapshot
   const listeners = new Set<() => void>()
 
@@ -297,7 +320,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   const emit = () => {
     // A finished reply is shown as done only after its final state is stored.
     const messages = finalizing ? lib.messages.map((m) => (m.id === finalizing ? { ...m, status: 'pending' as const } : m)) : lib.messages
-    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, ...(generation ? { generation } : {}), ...(error ? { error, errorSeq } : {}) }
+    snapshot = { ...lib, messages, assistantId, topicId, busy, keyRevision, imageRevision, ...(generation ? { generation } : {}), ...(error ? { error, errorSeq } : {}) }
     for (const fn of [...listeners]) fn()
   }
 
@@ -375,7 +398,15 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   assistantId = ui.assistantId ?? ''
   topicId = ui.topicId ?? ''
   fixSelection()
-  snapshot = { ...lib, assistantId, topicId, busy, keyRevision }
+  snapshot = { ...lib, assistantId, topicId, busy, keyRevision, imageRevision }
+
+  // Images that only deleted messages use, or that were added but never sent, are removed here, where no draft can hold one.
+  try {
+    const used = new Set(live(lib.messages).flatMap((m) => m.images ?? []))
+    await Promise.all((await platform.images.list()).filter((image) => !used.has(image)).map((image) => platform.images.remove(image)))
+  } catch {
+    // Left for the next start.
+  }
 
   /** A live message of the topic, or undefined. */
   const messageIn = (tid: string, messageId: string | null | undefined) => {
@@ -582,19 +613,23 @@ export async function createEngine(platform: Platform): Promise<Engine> {
    * Request context for the given path. A turn counts when its reply is done, or broke off or was
    * stopped after some text; other turns are skipped. In Gemini mode a complete trace of a Gemini
    * reply is replayed as it is, whatever the status of the reply, and any other as `writtenTrace`
-   * makes it from the text and `closing`; a reply without such a trace is sent as plain text. With
-   * `parts`, the first replayed trace that has a stored read_document result carries them in that
-   * result, and `injected` is true. The stored traces are not changed.
+   * makes it from the text and `closing`; a reply without such a trace is sent as plain text. The
+   * images of each question are sent with it. With `parts`, the first replayed trace that has a
+   * stored read_document result carries them in that result, and `injected` is true. The stored
+   * traces are not changed. `images` lists the images the context needs.
    */
-  const contextFor = (history: Message[], mode: Mode, closing: string, parts?: DocumentParts): { wire: Wire[]; injected: boolean } => {
+  const contextFor = (history: Message[], mode: Mode, closing: string, parts?: DocumentParts): { wire: Wire[]; injected: boolean; images: string[] } => {
     const out: Wire[] = []
+    const images: string[] = []
     let injected = false
     for (const [m, reply] of carriedTurns(history)) {
-      const trace = mode !== 'gemini' || reply.mode !== 'gemini' ? undefined : traceComplete(reply.trace) ? (reply.trace as Wire[]) : writtenTrace(reply.trace, reply.text, closing)
-      if (!trace) {
-        out.push({ role: 'user', content: m.text }, { role: 'assistant', content: reply.text })
+      images.push(...(m.images ?? []))
+      const stored = mode !== 'gemini' || reply.mode !== 'gemini' ? undefined : traceComplete(reply.trace) ? (reply.trace as Wire[]) : writtenTrace(reply.trace, reply.text, closing)
+      if (!stored) {
+        out.push({ role: 'user', content: withImages(m.text, m.images) }, { role: 'assistant', content: reply.text })
         continue
       }
+      const trace = traceWithImages(stored, m.images)
       const at = parts && !injected ? readResultIndex(trace) : -1
       if (at < 0) {
         out.push(...trace)
@@ -603,7 +638,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       injected = true
       out.push(...trace.map((s, j) => (j === at ? { ...s, content: readResult(storedRequest(s.content)!, parts!.prefix, parts!.setting) } : s)))
     }
-    return { wire: out, injected }
+    return { wire: out, injected, images }
   }
 
   const geminiTools = (p: Preset) => [
@@ -657,29 +692,26 @@ export async function createEngine(platform: Platform): Promise<Engine> {
    * `usageOption`: the body carries `stream_options`; a 400 or 422 response that names it throws
    * `UsageOptionRejected` instead of the HTTP error.
    */
-  const request = async (providerId: string, path: string, init: RequestInit, signal?: AbortSignal, usageOption = false): Promise<{ res: Response; baseUrl: string }> => {
+  const request = async (providerId: string, path: string, { method, body }: { method: string; body?: string | BodyPart[] }, signal?: AbortSignal, usageOption = false): Promise<{ res: Response; baseUrl: string }> => {
     const { key, root, baseUrl } = await credentials(providerId)
     // Stopping while the key was being read must not start the request.
     if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
+    const headers: Record<string, string> = { ...(body ? { 'Content-Type': 'application/json' } : {}), Accept: path.endsWith('completions') ? 'text/event-stream, application/json' : 'application/json', Authorization: `Bearer ${key}` }
+    const images = Array.isArray(body)
     let res: Response
     try {
-      res = await platform.fetch(root + path, {
-        ...init,
-        redirect: 'error',
-        signal,
-        headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), Accept: path.endsWith('completions') ? 'text/event-stream, application/json' : 'application/json', Authorization: `Bearer ${key}` },
-      })
+      res = await (images ? platform.images.send(root + path, { method, headers, body, signal }) : platform.fetch(root + path, { method, body, redirect: 'error', signal, headers }))
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') throw e
       throw new ConnectionError('无法连接服务，请检查网络后重试')
     }
     if (!res.ok) {
       const status = res.status
-      if (usageOption && (status === 400 || status === 422) && (await rejectsUsageOption(res, signal))) throw new UsageOptionRejected(httpError(status).message)
+      if (usageOption && (status === 400 || status === 422) && (await rejectsUsageOption(res, signal))) throw new UsageOptionRejected(httpError(status, images).message)
       // A request stopped while its error was read ends as cancelled and is never sent again.
       if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
       res.body?.cancel().catch(() => undefined)
-      throw httpError(status)
+      throw httpError(status, images)
     }
     return { res, baseUrl }
   }
@@ -718,8 +750,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const service = `${turn.providerId}\0${find('providers', turn.providerId)!.baseUrl}\0${turn.model}`
     const shown = turn.text
-    const post = (usageOption: boolean) =>
-      request(turn.providerId, '/chat/completions', { method: 'POST', body: JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body) }, signal, usageOption)
+    const post = (usageOption: boolean) => {
+      const json = JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body)
+      const parts = bodyParts(json)
+      return request(turn.providerId, '/chat/completions', { method: 'POST', body: parts.length > 1 ? parts : json }, signal, usageOption)
+    }
     const attempt = async (): Promise<Reply> => {
       const reply: Reply = { content: '', toolCalls: [], finished: false }
       let res: Response
@@ -776,7 +811,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   /** Runs a chat turn and stores the reply. Resolves to false when the reply could not be stored. */
   const runChat = async (turn: Turn, signal: AbortSignal): Promise<boolean> => {
     const sys = turn.assistant.system.trim()
-    const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: turn.input }]
+    const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: withImages(turn.input, turn.images) }]
     const publish = streamText(turn)
     const reply = await complete(turn, messages, false, signal, (r) => publish(r.content))
     publish(reply.content)
@@ -804,7 +839,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     // read call's id for the write call, and the write receipt must stay as stored.
     let readStep: Wire | undefined
     let readSent = ''
-    const sent = () => (readStep ? trace.map((s) => (s === readStep ? { ...s, content: readSent } : s)) : trace)
+    const sent = () => traceWithImages(readStep ? trace.map((s) => (s === readStep ? { ...s, content: readSent } : s)) : trace, turn.images)
     const ask = async (onDelta?: (r: Reply) => void) => {
       try {
         return await complete(turn, [...base, ...sent()], true, signal, onDelta)
@@ -976,7 +1011,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       reasoningEffort: effort,
       ...(preset ? { preset: { ...preset } } : {}),
       context: context.wire,
-      input: userMessage.text,
+      input: mode === 'gemini' && !userMessage.text.trim() ? IMAGE_REQUEST : userMessage.text,
+      images: userMessage.images ?? [],
       ...(parts && !context.injected ? { inject: parts } : {}),
       usage: { promptTokens: 0, cachedTokens: 0 },
       text: '',
@@ -1000,6 +1036,11 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     }
     let ok: boolean
     try {
+      const images = [...context.images, ...turn.images]
+      if (images.length) {
+        const have = new Set(await platform.images.list())
+        if (!images.every((image) => have.has(image))) throw new SafeError(MISSING_IMAGE)
+      }
       ok = await (mode === 'gemini' ? runGemini : runChat)(turn, signal)
     } catch (e) {
       const text = e instanceof ConnectionError && turn.text ? '连接中断，已保留收到的内容' : e instanceof SafeError ? e.message : '请求失败'
@@ -1101,8 +1142,22 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       emit()
       save()
     },
-    async send(input) {
-      if (!input.trim() || !guard()) return
+    async addImage(file) {
+      const { id, bytes } = await readImage(file)
+      try {
+        await platform.images.put(id, bytes)
+      } catch {
+        throw new Error('图片保存失败，请检查存储空间')
+      }
+      return id
+    },
+    imageUrl: (id) => platform.images.url(id),
+    imagesArrived() {
+      imageRevision++
+      emit()
+    },
+    async send(input, images = []) {
+      if ((!input.trim() && !images.length) || !guard()) return
       fixSelection()
       const topic = find('topics', topicId)!
       const assistant = find('assistants', topic.assistantId)
@@ -1113,24 +1168,25 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       const open = openQuestion(pathTo(ix, topic.leafId))
       const replace = open && (open !== leaf || !childrenOf(ix, open.id).length)
       const parentId = (replace ? ix.byId.get(open.parentId ?? '') : leaf)?.id ?? null
-      const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: topic.id, parentId, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat' }
+      const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: topic.id, parentId, role: 'user', text: input, status: 'done', mode: assistant?.mode ?? 'chat', ...(images.length ? { images: [...images] } : {}) }
       // The first message of an untitled topic becomes its title; checked before the message is added.
-      const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) : topic.title
+      const title = topic.title === '新话题' && !hasMessages(topic.id) ? input.trim().replace(/\s+/g, ' ').slice(0, 20) || '图片' : topic.title
       upsert('messages', user)
       indexAdd(ix, user)
       upsert('topics', { ...select(topic, ix, user.id), title, updated: now() })
       await generate(find('topics', topic.id)!, user, undefined, false, ix)
     },
-    async edit(messageId, text) {
+    async edit(messageId, text, images) {
       const m = find('messages', messageId)
       if (!m || !guard()) return
       const topic = find('topics', m.topicId)
       if (!topic) return
       if (m.role === 'user') {
-        if (!text.trim()) return
+        const kept = images ?? m.images ?? []
+        if (!text.trim() && !kept.length) return
         const assistant = find('assistants', topic.assistantId)
         const parentId = messageIn(topic.id, m.parentId)?.id ?? null
-        const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode }
+        const user: Message = { id: id(), sentAt: Date.now(), updated: now(), topicId: m.topicId, parentId, role: 'user', text, status: 'done', mode: assistant?.mode ?? m.mode, ...(kept.length ? { images: [...kept] } : {}) }
         upsert('messages', user)
         await generate(topic, user)
         return
@@ -1254,7 +1310,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       assistantId = source.assistantId
       emit()
       save()
-      return m.role === 'user' ? { topicId: tid, draft: m.text } : { topicId: tid }
+      return m.role === 'user' ? { topicId: tid, draft: m.text, ...(m.images ? { images: [...m.images] } : {}) } : { topicId: tid }
     },
     cancel() {
       controller?.abort()

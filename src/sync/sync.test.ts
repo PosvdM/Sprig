@@ -22,6 +22,7 @@ import {
 } from './index'
 import { decryptSecretsEnvelope } from './crypto'
 import { defaultPreset, LEGACY_WRITING } from '../engine/library'
+import { memoryImages } from '../platform/images'
 
 function makeProvider(overrides: Partial<Provider> = {}): Provider {
   return {
@@ -228,6 +229,7 @@ function createMemoryPlatform(fetchImpl: typeof fetch): {
   const secrets = new Map<string, string>()
 
   const platform: Platform = {
+    images: memoryImages(),
     fetch: fetchImpl,
     async get(name: string) {
       return store.has(name) ? store.get(name)! : null

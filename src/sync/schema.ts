@@ -11,6 +11,7 @@ import type {
   Topic,
 } from '../contracts'
 
+import { isImageId } from '../images'
 import { cleanLevels, cleanOverrides, isEffort } from '../reasoning'
 
 export const LIBRARY_DOCUMENT_VERSION = 1
@@ -92,6 +93,13 @@ export function messageCacheUsage(message: Pick<Message, 'role' | 'status'> & { 
   const usage = message.cacheUsage
   if (message.role !== 'assistant' || message.status !== 'done' || !isCacheUsage(usage)) return undefined
   return { promptTokens: usage.promptTokens, cachedTokens: usage.cachedTokens }
+}
+
+/** The usable image ids of a question without repeats, or undefined. Anything else in `images` is dropped. */
+export function messageImages(message: Pick<Message, 'role'> & { images?: unknown }): string[] | undefined {
+  if (message.role !== 'user' || !Array.isArray(message.images)) return undefined
+  const ids = [...new Set(message.images.filter(isImageId))]
+  return ids.length ? ids : undefined
 }
 
 function isFiniteNonNegativeNumber(value: unknown): value is number {
@@ -379,6 +387,8 @@ export function sanitizeMessage(raw: unknown): Message | null {
   }
   const cacheUsage = messageCacheUsage({ role: out.role, status: out.status, cacheUsage: raw.cacheUsage })
   if (cacheUsage) out.cacheUsage = cacheUsage
+  const images = messageImages({ role: out.role, images: raw.images })
+  if (images) out.images = images
   return out
 }
 

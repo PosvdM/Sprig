@@ -4,12 +4,14 @@ import { withKeyAccess } from '../keyAccess'
 import { getKeySyncStatus, KEY_SYNC_STATUS_KEY } from '../sync'
 import { checkAddress, pickLibrary, providerNames } from './library'
 import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, syncDirectory, syncTarget, type KeyFns, type SyncFn } from './sync'
+import { memoryImages } from '../platform/images'
 
 function memory(): Platform & { values: Map<string, string>; secrets: Map<string, string> } {
   const values = new Map<string, string>()
   const secrets = new Map<string, string>()
   return {
     values, secrets,
+    images: memoryImages(),
     fetch: (async () => { throw new Error('offline') }) as typeof fetch,
     get: async n => values.get(n) ?? null,
     set: async (n, v) => { values.set(n, v) },

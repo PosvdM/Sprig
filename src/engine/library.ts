@@ -2,7 +2,7 @@
 import type { Assistant, Library, Message, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
 import { cleanLevels, cleanOverrides, isEffort } from '../reasoning'
 import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
-import { branchChoices, isMessageTime, messageCacheUsage, messageFinishedAt } from '../sync/schema'
+import { branchChoices, isMessageTime, messageCacheUsage, messageFinishedAt, messageImages } from '../sync/schema'
 
 export const DEFAULT_PROVIDER_ID = 'provider-default'
 export const DEFAULT_ASSISTANT_ID = 'assistant-default'
@@ -111,8 +111,8 @@ export function isLibraryShape(value: unknown): boolean {
 /**
  * Keeps only the five library arrays and drops malformed rows. A message keeps `sentAt` only when
  * `isMessageTime` accepts it, so the views can always format it or fall back to `updated`, and
- * keeps `finishedAt` and `cacheUsage` only as `messageFinishedAt` and `messageCacheUsage` return
- * them. A topic keeps `branchChoices` only as `branchChoices` returns it.
+ * keeps `finishedAt`, `cacheUsage` and `images` only as `messageFinishedAt`, `messageCacheUsage` and
+ * `messageImages` return them. A topic keeps `branchChoices` only as `branchChoices` returns it.
  */
 export function normalize(value: unknown): Library {
   const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
@@ -148,6 +148,11 @@ export function normalize(value: unknown): Library {
           const { cacheUsage: _raw, ...rest } = m
           const usage = messageCacheUsage(m)
           m = usage ? { ...rest, cacheUsage: usage } : rest
+        }
+        if ('images' in m) {
+          const { images: _raw, ...rest } = m
+          const images = messageImages(m)
+          m = images ? { ...rest, images } : rest
         }
         return m
       })

@@ -4,6 +4,7 @@ import type { Message, Platform, Snapshot } from '../contracts'
 import { createEngine } from '../engine'
 import { agoText, conversation, layout, leafCount, parseTrace, redact, redactText, RUN_LIMIT, traceLabel } from './tree'
 import type { Branch } from './tree'
+import { memoryImages } from '../platform/images'
 
 function chain(n: number, from: string | null = null, prefix = 'm'): Message[] {
   const out: Message[] = []
@@ -149,6 +150,7 @@ function makeEngineTraceHarness() {
     ])
 
   const platform: Platform = {
+    images: memoryImages(),
     fetch: (async () => {
       const next = responses.shift()
       if (!next) throw new Error('unexpected fetch')

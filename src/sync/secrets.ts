@@ -1,4 +1,5 @@
 import type { Library, Platform } from '../contracts'
+import { encodeBase64Bytes } from '../base64'
 import { withKeyAccess } from '../keyAccess'
 import {
   computeSecretDigest,
@@ -10,7 +11,7 @@ import {
   WrongPassphraseError,
   type SecretEntry,
 } from './crypto'
-import { davGet, davPut, encodeBase64Bytes, validateSafeOrigin } from './dav'
+import { davGet, davPut, validateSafeOrigin } from './dav'
 
 export const KEY_SYNC_STATUS_KEY = 'sync:keyStatus'
 const KEY_SYNC_META_KEY = 'sync:keyMeta'
