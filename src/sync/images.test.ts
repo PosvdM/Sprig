@@ -179,6 +179,31 @@ describe('syncImages', () => {
     expect(dav.requests().filter((r) => r.startsWith('PUT'))).toHaveLength(2)
   })
 
+  it('downloads an image that was gone for a moment once it is back', async () => {
+    const dav = server()
+    const [a, b] = [device(dav), device(dav)]
+    const id = await a.add('photo')
+    const messages = [message([id])]
+    await a.sync(messages)
+    dav.state.answer = (method) => (method === 'GET' ? 404 : undefined)
+    expect(await b.sync(messages)).toEqual([id])
+    dav.state.answer = () => undefined
+    expect(await b.sync(messages)).toEqual([])
+    expect(await b.bytes(id)).toEqual(await a.bytes(id))
+  })
+
+  it('tries a damaged file again when the server does not report sizes', async () => {
+    const dav = server()
+    dav.state.entry = (name) => `<D:response><D:href>${FOLDER}${name}</D:href></D:response>`
+    const [a, b] = [device(dav), device(dav)]
+    const id = await a.add('photo')
+    const messages = [message([id])]
+    dav.files.set(id, (await a.bytes(id)).slice(0, 9))
+    expect(await b.sync(messages)).toEqual([id])
+    dav.files.set(id, await a.bytes(id))
+    expect(await b.sync(messages)).toEqual([])
+  })
+
   it('returns images that neither side has', async () => {
     const dav = server()
     const [a, b] = [device(dav), device(dav)]
@@ -232,6 +257,37 @@ describe('syncImages', () => {
     await expect(a.sync([message([first, large, last, theirs])])).rejects.toThrow('超过服务器允许的大小（HTTP 413）')
     expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(first)}`, `PUT ${short(large)}`, `PUT ${short(last)}`, `GET ${short(theirs)}`])
     expect(a.arrived()).toBe(1)
+  })
+
+  it('uploads an image that is too large again only in a manual run', async () => {
+    const dav = server()
+    const a = device(dav)
+    const [large, small] = [await a.add('large'), await a.add('small')]
+    const messages = [message([large, small])]
+    dav.state.answer = (method, name) => (method === 'PUT' && name === large ? 413 : undefined)
+    const error = 'HTTP 413'
+    await expect(a.sync(messages)).rejects.toThrow(error)
+    expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(large)}`, `PUT ${short(small)}`])
+    await expect(a.sync(messages)).rejects.toThrow(error)
+    expect(dav.requests()).toEqual(['PROPFIND'])
+    await expect(a.sync(messages, { manual: true })).rejects.toThrow(error)
+    expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(large)}`])
+    dav.state.answer = () => undefined
+    await a.sync(messages, { manual: true })
+    await a.sync(messages)
+    expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(large)}`, 'PROPFIND'])
+  })
+
+  it('goes on with the other images when the server always refuses one', async () => {
+    const dav = server()
+    const a = device(dav)
+    const [bad, ...good] = [await a.add('1'), await a.add('2'), await a.add('3')]
+    const messages = [message([bad, ...good])]
+    dav.state.answer = (method, name) => (method === 'PUT' && name === bad ? 500 : undefined)
+    await expect(a.sync(messages)).rejects.toMatchObject({ status: 500 })
+    expect(dav.files.size).toBe(0)
+    await expect(a.sync(messages)).rejects.toMatchObject({ status: 500 })
+    expect([...dav.files.keys()]).toEqual(good)
   })
 
   it('stops at an error the next images would meet too', async () => {

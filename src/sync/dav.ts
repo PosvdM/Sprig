@@ -423,14 +423,14 @@ export async function davPutImage(platform: Platform, url: string, authHeader: s
   if (res.status !== 200 && res.status !== 201 && res.status !== 204) throw mapHttpError(res.status, 'PUT')
 }
 
-/** Downloads the image `id`. False when the server does not have it or its content does not match the id. */
-export async function davGetImage(platform: Platform, url: string, authHeader: string, id: string): Promise<boolean> {
+/** Downloads the image `id`. It is not saved when the server does not have it (404) or its content does not match the id (200). */
+export async function davGetImage(platform: Platform, url: string, authHeader: string, id: string): Promise<{ status: number; saved: boolean }> {
   const { status, saved } = await safely(
     () => platform.images.receive(id, url, { Authorization: authHeader }),
     '图片下载或保存失败，请检查网络和本机的存储空间',
   )
   if (status !== 200 && status !== 404) throw mapHttpError(status, 'GET')
-  return saved
+  return { status, saved }
 }
 
 /** Succeeds when the file is already gone. */

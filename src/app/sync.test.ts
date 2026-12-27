@@ -58,7 +58,7 @@ async function setup(opts: { auto?: boolean; run?: SyncFn; images?: ImagesFn } =
     suspend: vi.fn<KeyFns['suspend']>(async () => { suspendedWith.push(platform.secrets.get(SYNC_PASSPHRASE) ?? null) }),
   }
   const images = vi.fn(opts.images ?? (async () => []))
-  const ctl = new SyncController(platform, e.engine, run, { configDelay: 100, idleDelay: 50, errorPause: 1000, imageDelay: 300, keys, images })
+  const ctl = new SyncController(platform, e.engine, run, { configDelay: 100, idleDelay: 50, errorPause: 1000, imageDelay: 300, imageWait: 1800, keys, images })
   return { platform, ...e, run, ctl, keys, images, suspendedWith }
 }
 
@@ -1282,17 +1282,37 @@ describe('images', () => {
     t.ctl.dispose()
   })
 
-  it('that are on neither side are looked for once more', async () => {
-    const t = await setup({ images: async () => ['x'] })
+  it('that are on neither side are looked for a few more times', async () => {
+    const at: number[] = []
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return ['x'] } })
+    const began = Date.now()
     await t.ctl.start()
-    await vi.advanceTimersByTimeAsync(299)
-    expect(t.run).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(10000)
-    expect(t.run).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(at).toEqual([0, 300, 900, 2700])
+
+    // Another one that is missing starts over; one that arrived is forgotten.
     t.images.mockResolvedValue(['x', 'y'])
     await t.ctl.sync()
-    await vi.advanceTimersByTimeAsync(10000)
-    expect(t.run).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(299)
+    expect(t.run).toHaveBeenCalledTimes(5)
+    t.images.mockResolvedValue([])
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(t.run).toHaveBeenCalledTimes(6)
+    t.ctl.dispose()
+  })
+
+  it('are still looked for later when a change made another sync run first', async () => {
+    let finish!: (missing: string[]) => void
+    const t = await setup({ images: () => new Promise(r => { finish = r }) })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.set({ providers: [provider('p')] })
+    finish(['x'])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    finish(['x'])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(t.run).toHaveBeenCalledTimes(3)
     t.ctl.dispose()
   })
 

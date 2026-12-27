@@ -9,6 +9,8 @@ export type ImageSyncOptions = {
   current: IsCurrent
   /** 每下载好一张图调用一次。 */
   onArrived: () => void
+  /** 手动同步：上次因太大被拒绝的图片再传一次。 */
+  manual?: boolean
 }
 
 /**
@@ -17,13 +19,15 @@ export type ImageSyncOptions = {
  */
 const uploaded = new Map<string, number | undefined>()
 const damaged = new Map<string, number | undefined>()
+/** 本次运行中服务器拒绝接收的图片，以及它返回的错误。 */
+const refused = new Map<string, DavError>()
 
 /**
  * 删除云端不再使用的图片，再上传和下载 `messages` 用到的图片，新消息的先传。
  *
  * 返回本机和云端都没有的图片，它们可能正由另一台设备上传。有图片没有传成时，其余的传完后抛出第一个 `DavError`。
  */
-export async function syncImages(platform: Platform, config: Dav, messages: readonly Message[], { current, onArrived }: ImageSyncOptions): Promise<string[]> {
+export async function syncImages(platform: Platform, config: Dav, messages: readonly Message[], { current, onArrived, manual }: ImageSyncOptions): Promise<string[]> {
   const rows = messages.filter((m) => m.images?.length).sort((a, b) => b.updated - a.updated)
   if (!rows.length || !current()) return []
   const imagesOf = (deleted: boolean) => new Set(rows.filter((m) => !!m.deleted === deleted).flatMap((m) => m.images ?? []))
@@ -61,18 +65,31 @@ export async function syncImages(platform: Platform, config: Dav, messages: read
 
   let hasFolder = !!listed
   const uploads = used.filter((id) => local.has(id) && (!remote.has(id) || (isIncomplete(id) && !isUnchanged(id, uploaded))))
+  // 被拒绝过的排在最后，免得每次都停在同一张，其余的一直传不了。
+  uploads.sort((a, b) => Number(refused.has(imagesUrl + a)) - Number(refused.has(imagesUrl + b)))
   await each(uploads, async (id) => {
+    const url = imagesUrl + id
+    const before = refused.get(url)
+    if (before?.status === 413 && !manual) throw before
     if (!hasFolder) await davMkcol(platform, imagesUrl, authHeader)
     hasFolder = true
-    await davPutImage(platform, imagesUrl + id, authHeader, id)
-    uploaded.set(imagesUrl + id, remote.get(id))
+    try {
+      await davPutImage(platform, url, authHeader, id)
+    } catch (error) {
+      if (error instanceof DavError && error.status) refused.set(url, error)
+      throw error
+    }
+    refused.delete(url)
+    uploaded.set(url, remote.get(id))
   }, (status) => status !== 413)
 
   const absent = used.filter((id) => !local.has(id))
   const missing = absent.filter((id) => !remote.has(id) || isUnchanged(id, damaged))
   await each(absent.filter((id) => !missing.includes(id)), async (id) => {
-    if (await davGetImage(platform, imagesUrl + id, authHeader, id)) return onArrived()
-    damaged.set(imagesUrl + id, remote.get(id))
+    const { status, saved } = await davGetImage(platform, imagesUrl + id, authHeader, id)
+    if (saved) return onArrived()
+    // 列出后又被删除的（404），以后可能重新上传。不知道大小时，看不出文件有没有换过。
+    if (status === 200 && remote.get(id) !== undefined) damaged.set(imagesUrl + id, remote.get(id))
     missing.push(id)
   }, (status) => status < 400 || [401, 429, 503].includes(status))
 
