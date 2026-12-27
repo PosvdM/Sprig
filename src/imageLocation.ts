@@ -30,6 +30,25 @@ function clearJpeg(bytes: Uint8Array) {
     if (text(segment, 0, 6) === 'Exif\0\0') clearExif(segment.subarray(6))
     else if (text(segment, 0, 20) === 'http://ns.adobe.com/') clearXmp(segment)
   }
+  clearVideo(bytes)
+}
+
+/**
+ * 安卓的动态照片在 JPEG 后面接着一段 MP4，视频的 `©xyz` 和 `loci` 也记着拍摄地点。把它们清空，标成空闲的 `free`。
+ */
+function clearVideo(bytes: Uint8Array) {
+  const view = viewOf(bytes)
+  for (const name of ['\xa9xyz', 'loci']) {
+    const [first, second] = [name.charCodeAt(0), name.charCodeAt(1)]
+    for (let at = bytes.indexOf(first, 4); at >= 0; at = bytes.indexOf(first, at + 1)) {
+      if (bytes[at + 1] !== second || text(bytes, at, 4) !== name) continue
+      // 名称前面是整段的长度。压缩数据里碰巧出现这个名称时，前面不会是合理的长度。
+      const size = view.getUint32(at - 4)
+      if (size <= 8 || size > 256) continue
+      bytes.fill(0, at + 4, at - 4 + size)
+      bytes.set([0x66, 0x72, 0x65, 0x65], at)
+    }
+  }
 }
 
 function clearPng(bytes: Uint8Array) {

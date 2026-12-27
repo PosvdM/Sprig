@@ -111,6 +111,16 @@ describe('去除拍摄地点', () => {
     const clean = jpg(exifWithoutGps(true), xmpWithoutGps)
     expect(Buffer.from((await read(join(one, one))).bytes).equals(join(clean, clean))).toBe(true)
   })
+  it('动态照片里的视频也清空坐标，名称碰巧相同的其他数据不动', async () => {
+    const box = (type: string, body: string | Uint8Array) => join(u32(body.length + 8), type, body)
+    const film = (...parts: Uint8Array[]) => join(jpg(exifWithoutGps(true), '<x/>'), box('ftyp', 'mp42'), box('moov', join(...parts)), '\xa9xyz', u32(7), 'loci')
+    const place = '\0\x12\x15\xc7+31.2304+121.4737/'
+    const loci = join('\0\0\0\0\x15\xc7\0\0', u32(121 << 16), u32(31 << 16), u32(0), 'earth\0\0')
+    const title = box('\xa9nam', '+31.2304')
+    const { bytes } = await read(film(box('\xa9xyz', place), title, box('loci', loci)))
+    const free = (size: number) => box('free', new Uint8Array(size))
+    expect(Buffer.from(bytes).equals(film(free(place.length), title, free(loci.length)))).toBe(true)
+  })
   it('没有 GPS 的图片一个字节也不变', async () => {
     const plain = [join([0xff, 0xd8], scan), jpg(exifWithoutGps(true).fill(0, 34, 46), '<x/>'), join('GIF89a', exif(true))]
     for (const bytes of plain) expect(Buffer.from((await read(bytes)).bytes).equals(bytes)).toBe(true)
