@@ -1,5 +1,7 @@
 import { memo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkCjk from 'remark-cjk-friendly'
+import remarkCjkStrike from 'remark-cjk-friendly-gfm-strikethrough'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 
@@ -36,6 +38,12 @@ const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 }
 
+/**
+ * 按 CommonMark 的规则，标记紧贴着文字、另一侧是标点时不生效，如 `他说*“好”*。`。中文的词之间没有空格，这种写法很常见，
+ * 后两个插件让它照常显示为强调和删除线。删除线的插件要放在 remarkGfm 后面。
+ */
+const plugins = [remarkGfm, remarkCjk, remarkCjkStrike]
+
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={components}>{text}</ReactMarkdown>
+  return <ReactMarkdown remarkPlugins={plugins} skipHtml components={components}>{text}</ReactMarkdown>
 })
