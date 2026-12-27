@@ -10,11 +10,12 @@
 | --- | --- | --- |
 | 侧栏 | 新建、搜索、重命名和删除话题。底部是切换和编辑助手、同步状态、设置入口 | `src/chat/Sidebar.tsx` |
 | 顶栏 | 收起侧栏、话题标题、打开分支面板 | `src/chat/index.tsx` |
-| 输入框 | 输入、发送、停止和回到最新消息。框下的一行决定下一条回复怎样生成：模型、思考等级、对话模式 | `src/chat/Composer.tsx` |
+| 输入框 | 输入、添加图片、发送、停止和回到最新消息。框下的一行决定下一条回复怎样生成：模型、思考等级、对话模式 | `src/chat/Composer.tsx` |
 | 消息操作栏 | 复制、重试、切换模型回答、编辑。「更多操作」中是复制至新话题、在分支树中查看和删除。回复的时间、模型、思考等级和缓存命中率在这一行末尾 | `src/chat/MessageItem.tsx` |
 | 版本切换器 | 切换同级版本，选择单独还是并排显示多个回答 | `src/chat/VersionSwitch.tsx` |
 | 对比区 | 并排显示同一提问的多个回答，选择哪个作为上下文 | `src/shared/MessageActions.tsx` |
 | 分支面板 | 整个话题的分支树 | `src/chat/BranchPanel.tsx` |
+| 看图窗口 | 放大和切换一条提问里的图片，点缩略图打开 | `src/chat/Images.tsx` |
 
 - 宽度不超过 760px 时侧栏是抽屉，不超过 1180px 时分支面板浮在聊天区右侧。
 - 抽屉可用一根手指拖动开合：在聊天区右滑拉出，左滑收回（`src/chat/useDrawerSwipe.ts`）。输入框、代码块和对比卡片等能横向滚动的地方不响应这个手势，菜单、确认框或分支面板打开时和双指放大后也不响应。从屏幕左缘 40px 内起手可能是系统的返回手势，要多拖 24px 才露出侧栏，系统接管触摸时侧栏不会闪一下。
@@ -120,6 +121,38 @@
   - 提问在气泡内显示发送时间，回复在末尾显示结束时间，正在生成的回复不显示时间。当天的时间显示为 `HH:mm`，更早的加上日期，跨年时再加上年份（`formatMessageTime`，`src/shared/MessageActions.tsx`）。回复时间的悬停提示给出发送时间、结束时间和用时。
   - 两个字段都必须是 `Date` 可表示的毫秒数（`isMessageTime`），`finishedAt` 还不能出现在提问和生成中的回复上，否则同步模块和本机读取丢弃该字段。
 
+## 图片
+
+提问可以带图片，图片 id 按顺序存在 `Message.images` 中。支持 JPEG、PNG、WebP 和 GIF，单张不超过 20 MB，一条提问最多 10 张（`src/images.ts`）。图片文件由 `Platform.images`（`ImageStore`，`src/contracts.ts`）存取和发送，怎样同步见 [`sync.md`](sync.md#图片)。
+
+### 添加和显示
+
+- 输入框和提问的编辑框都能添加图片（`useImageInput`，`src/chat/Images.tsx`）：点「添加图片」选择，粘贴，或拖入文件。文件拖到编辑框上时放进编辑框，拖到界面的其他位置时放进输入框。可以只发图片，不写文字。
+- 剪贴板里既有文字又有图片时只粘贴文字，因为从 Word、Excel 复制文字时，剪贴板里还有一张截图。文字是网址时仍当作图片，在 macOS 上复制网页里的图片就是这种情况（`pastedFiles`，`src/chat/draft.ts`）。
+- 设置窗口等不接收文件的地方也要取消拖放的默认行为，否则 WebView 会离开应用，去打开拖进来的文件（`src/chat/useFileDrop.ts`）。Tauri 自带的拖放处理会让 Windows 上的网页收不到拖放事件，因此 `tauri.conf.json` 把 `dragDropEnabled` 设为 `false`。
+- 提问里的图片显示为缩略图，点开后占满窗口。左右滑动、点箭头或按方向键切换，点图片放大到原始像素（至少放大一倍），再点还原，点空白处关闭。
+- 版本列表、分支面板和手机上的消息菜单只用文字代表一条消息，图片写成「[图片]」（`messageText`，`src/shared/messageText.ts`）。话题的第一条提问只有图片时，话题标题为「图片」。
+- 编辑、重试、切换模型回答、切换分支和复制到新话题都带着原来的图片。编辑提问时可以增减图片。
+- 本机没有的图片显示占位图标。同步下载到缺少的图片后，引擎递增 `Snapshot.imageRevision`（只在内存中），界面随之重新读取。
+
+### 存储
+
+- 图片 id 是内容的 SHA-256 加扩展名，也是本机和 WebDAV 上的文件名。同一张图只存一份，同名文件的内容总是相同。格式按文件开头的几个字节判断，不看文件名。
+- 图片按原文件保存和发送，不缩小，也不重新编码。添加时只清空照片 EXIF 和 XMP 中的 GPS 信息（`clearLocation`，`src/imageLocation.ts`），画面数据、其他信息和文件长度都不变。iOS 交出图片前可能转换格式，见 [`mobile.md`](mobile.md#选择图片)。
+- 原生版存在应用数据目录的 `images/`，由 `src-tauri/src/images.rs` 读写，界面用 `sprig-image` 协议显示。浏览器开发版存在 Cache Storage，演示和单元测试存在内存（`src/platform/images.ts`）。
+- 引擎启动时删除没有消息使用的图片：只有已删除的消息用过的，以及添加后没有发出去的。运行期间不删除，因为输入框里的草稿可能还在用。
+
+### 发送
+
+- 普通对话把图片和文字放在同一条用户消息里，图片在前。只改文字时，部分服务商仍能复用图片的缓存。
+- 涩涩模式把图片放在每轮开头的轮次指令里，文字要求仍由 `read_document` 返回。按 OpenAI 的 Chat Completions 接口，工具消息的内容只能是文字。没有写文字时，要求写成 `IMAGE_REQUEST`（「请根据本轮的图片创作。」），留空时模型有时会拒绝写。
+- 每次请求都带上当前路径上全部轮次的图片，内容和位置固定，便于服务商复用提示词缓存。对话变长后也不去掉旧图片，去掉会改变前缀，使缓存失效。
+- 流量随之增加：图片要转成 Base64，体积增加三分之一，5 MB 的照片每次请求约传 6.7 MB。涩涩模式每写一段发一次请求，每次都要重传。
+- 引擎在请求中先写占位地址 `sprig-image:<id>`，由 `bodyParts`（`src/engine/index.ts`）切开后交给 `platform.images.send`，发送时换成 `data:` 地址。保存的 `trace` 不含图片。
+- 原生版由 Rust 拼接正文并发送。安卓的 WebView 只能用 JSON 向原生端传数据，经 `tauri-plugin-http` 传一张照片要占用上百 MB 内存。20 MB 的上限也是为了避免手机因内存不足结束应用。
+- 请求用到的图片有一张不在本机，就不发请求，回复记为出错，提示「有图片不在这台设备上，请同步后重试」。
+- 带图片的请求返回 400、404、415 或 422 时，错误提示写明模型可能不支持图片，因为各服务对不支持图片的模型返回的状态不同。返回 413 时提示图片太大或太多（`httpError`，`src/engine/net.ts`）。
+
 ## 提示缓存命中率
 
 `Message.cacheUsage`（`{ promptTokens, cachedTokens }`，定义在 `src/contracts.ts`）记录一条回复所有请求的输入 token 总数和其中命中提示缓存的 token 总数。普通对话每条回复发 1 次请求，涩涩模式的读取、每次写入和收尾各发 1 次，断线等失败的请求不计入。命中率为两个总数相除，不对各次请求的百分比取平均。
@@ -171,7 +204,7 @@
 
 同步模块（`src/sync/merge.ts` 的 `mergeLibraries`）与引擎（`src/engine/library.ts` 的 `mergeLibrary`）共用 `src/sync/recovery.ts` 的 `mergeRowMaps`，按行 ID 合并 `Library` 的五张表（`providers`、`assistants`、`presets`、`topics`、`messages`）：
 
-- **单行胜出规则**：`pickRowWinner` 优先选择 `updated` 较大的版本；时间相同时墓碑优先，其次非 `pending` 消息优先，再其次比较去掉 `legacyDroppedFields`（话题的 `modelOverride`、`branchChoices`，消息的 `providerId`、`sentAt`、`finishedAt`、`cacheUsage`，预设的 `documentPrefix`）后的规范 JSON，较大者优先；仍相同时保留带有这些字段的版本，最后比较完整规范 JSON。每一步都只按单行自身的值比较，结果与参数顺序无关且满足传递性。上传前 `prepareUploadLibrary` 会剔除本地 `pending` 消息并临时将指向 `pending` 消息的话题 `leafId` 回退到已落定祖先；合并后 `restoreLocalActiveState` 在话题未被更新的远端删除覆盖的前提下恢复本地 `pending` 状态。
+- **单行胜出规则**：`pickRowWinner` 优先选择 `updated` 较大的版本；时间相同时墓碑优先，其次非 `pending` 消息优先，再其次比较去掉 `legacyDroppedFields`（话题的 `modelOverride`、`branchChoices`，消息的 `providerId`、`sentAt`、`finishedAt`、`cacheUsage`、`images`，预设的 `documentPrefix`）后的规范 JSON，较大者优先；仍相同时保留带有这些字段的版本，最后比较完整规范 JSON。每一步都只按单行自身的值比较，结果与参数顺序无关且满足传递性。上传前 `prepareUploadLibrary` 会剔除本地 `pending` 消息并临时将指向 `pending` 消息的话题 `leafId` 回退到已落定祖先；合并后 `restoreLocalActiveState` 在话题未被更新的远端删除覆盖的前提下恢复本地 `pending` 状态。
 - **`Row.base` 与配置删除冲突副本**：删除服务商、助手、预设或话题时，墓碑在 `base` 字段记录删除设备当时看到的版本 `updated`（同步文档仅保留墓碑上 `0 <= base <= updated` 的值）。合并服务商、助手或预设时，若删除方胜出但另一方有未被删除涵盖的修改（内容不同，且墓碑缺少 `base` 或修改版 `updated > tomb.base`），生成派生 ID（追加 `~r`，已有被删副本且未涵盖时继续追加，最多 16 层）并带「（冲突）」后缀的副本。副本使用新 ID，不会自动带走原服务商的 API Key，也不会改写其他行的引用。
 - **话题删除、离线续写与恢复叶节点**：
   - 删除话题会为删除设备可见的全部消息写入墓碑。合并时，已删除话题下仍存活的非 `pending` 消息迁入恢复话题（ID 为 `<topicId>~r`，已删除则顺延），标题加「（已恢复）」；仅当父消息同属该次恢复且在任一输入中确实位于原话题时才保留 `parentId`，已删除的祖先不重新接回。
@@ -184,6 +217,7 @@
   - 两台设备离线同时修改同一条服务商、助手、预设或话题元数据（包括 `modelOverride`）时，不做字段级合并，按 `pickRowWinner` 保留较新的一份。
   - 不认识 `Message.sentAt` 或 `Message.finishedAt` 的旧版本同步时会去掉相应字段且不改变 `updated`，合并时保留带该字段的原行；旧版本设备修改过的消息会失去相应时间，回退为 `updated`。
   - `Message.cacheUsage` 不合法或出现在提问、未完成的回复上时，同步模块和本机读取只丢弃该字段，保留消息。不认识该字段的旧版本同步时会去掉它且不改变 `updated`，合并时保留带该字段的原行；旧版本设备修改过的回复会失去缓存统计，显示「缓存 —」。
+  - `Message.images` 只保留提问上格式正确的图片 id，去掉重复的，其余丢弃（`messageImages`，`src/sync/schema.ts`）。0.5.1 及更早的版本不认识这个字段，看不到图片，发送时也不带图片。它们同步时会去掉这个字段且不改变 `updated`，合并时保留带该字段的原行；它们修改过的提问会失去图片。因此各设备要一起更新。
   - [思考等级](#思考等级)涉及的服务商、助手、话题和回复字段都可省略。本机和同步读取时只保留已知档位。旧版同步去掉字段但未更改 `updated` 时，合并保留带字段的行。旧版修改过的行可能丢失该行的等级设置或记录。
   - 0.4.0 及更早的版本只支持一次写完正文。它们把分段写入的回复按纯文本放进请求，并保留自己的默认提示词，不产生冲突副本。在当前版本上改过的涩涩预设同步过去后，那里的模型也会分段写，第二段被当成出错，因此各设备要一起更新。
   - `Topic.modelOverride` 和 `Message.providerId` 由同步模块校验：覆盖值必须是只含字符串 `providerId`、`model` 的对象（多余字段丢弃），`providerId` 必须是字符串，远端文档中有格式错误时整次同步停止。本机宽松读取时，如仅模型覆盖损坏，保留话题和消息，以空的服务商和模型标记覆盖失效，用户重新选模或恢复默认后才能发送。不认识这两个字段的旧版本在同步时会去掉它们且不改变 `updated`；这样的行与原行只差这两个字段，合并时保留原行。本机清除话题模型时总会写入更大的 `updated`，不会被旧值撤回。旧版本设备对同一行做了新的修改（如重命名话题、切换分支，或合并恢复时迁移消息）后，新版本更新且不含这两个字段，话题会回到跟随助手默认模型。
@@ -193,7 +227,7 @@
 
 ## WebDAV 凭据、API Key 同步与调度
 
-设置页填写父目录，实际同步目录一般以 `sprig/` 结尾。自动建目录的条件和旧版地址处理见 [WebDAV 地址与同步文件夹](sync.md)。
+设置页填写父目录，实际同步目录一般以 `sprig/` 结尾。自动建目录的条件、旧版地址处理和图片的同步见 [WebDAV 同步目录](sync.md)。
 
 同步设置、凭据和密钥状态分开存储，都不进入 `Library`：
 
@@ -206,7 +240,7 @@
 | `sync:keyStatusScope` | `platform.set` | `sync:keyStatus` 对应的规范目录与用户名 |
 | `sync:keyMeta` | `platform.set` | 按密钥文件完整 URL 与用户名隔离的加盐摘要基线（v2） |
 
-WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.json`（PBKDF2-SHA256 600,000 次 + AES-256-GCM），两者均通过 `If-None-Match` / `If-Match` / `If-Unmodified-Since` 做乐观并发控制。每个文件最多尝试 4 次。首次写入遇到 HTTP 412 冲突后，最多再试 3 次。
+WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.json`（PBKDF2-SHA256 600,000 次 + AES-256-GCM），两者均通过 `If-None-Match` / `If-Match` / `If-Unmodified-Since` 做乐观并发控制。每个文件最多尝试 4 次。首次写入遇到 HTTP 412 冲突后，最多再试 3 次。提问里的图片以明文存在 `images/`，每张一个文件。
 
 ### 凭据绑定与读失败保护
 
@@ -227,6 +261,7 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 
 - **触发来源**：变更指纹 `changeSignature` 覆盖全部五张表（每行的 `id`、`updated`、`deleted`）以及引擎内存中的 `keyRevision`；仅在引擎空闲时计算，流式输出时不读取消息正文。开启自动同步且配置有效时，在启动、页面回到前台（`visibilitychange`）、回复生成完毕（`busy` 由真变假）以及五张表或 `keyRevision` 变化后触发。本地变动防抖 3 秒（`configDelay`），生成完毕后延迟 1.5 秒（`idleDelay`）。
 - **同步排队与空闲等待**：同一时间只运行一次同步，期间的请求合并为一次后续同步（区分手动和自动）。引擎生成回复期间不执行同步，等生成完毕后再运行；上传期间引擎开始生成导致 `applyLibrary` 被拒时，同样标记等待并在生成完毕后重试。`applyLibrary` 引起的快照变化不计为本地变动，不会触发二次同步。
+- **图片**：对话在本机生效后才传图片（[传输规则](sync.md#图片)）。图片没有传完时，状态显示「对话已同步，图片没有同步完。」和原因，之后 1 分钟内（`errorPause`）自动同步只同步对话，手动同步立即重试。两张图片之间，如果有新的同步在等待，或同步目标已换，就先停下，由下一次同步接着传。本机和云端都没有的图片可能正由另一台设备上传，20 秒后（`imageDelay`）再同步一次，每张只补一次。
 - **失败退避与补同步**：同步失败后暂停自动触发 1 分钟（`errorPause`），手动同步不受影响。暂停期间回到前台不会触发重试。如果本地在同步过程中或暂停期间有改动（`dirty`），控制器会在暂停结束且引擎空闲后补同步一次。
 - **保存队列与请求排队**：`save()` 调用通过内部 Promise 队列串行执行，不等待旧的网络请求完成。在 `save()` 写入设置与两种密码期间调用 `sync()` 时，同步会先等待当前保存队列结束再以新配置发起，避免读写半更新凭据或串目录。
 - **切目录/换凭据与 `options.current` 失效**：修改同步目标（来源或用户名）、切换同源同账号下的目录路径、修改任一密码或从损坏设置恢复时，`save()` 先在 `withKeyAccess` 密钥锁内递增 `epoch`，清空待执行定时器与等待状态，并在目标或目录变更时清空内存和持久化的 `sync:keyStatus` 与 `sync:keyStatusScope`。进行中的同步通过 `syncDav(..., { current })` 的 `options.current` 回调检查 `epoch` 是否仍有效；一旦失效，该次同步不再写入远端密钥文件，也不在密钥锁内写入本机 API Key、基线或 `sync:keyStatus`，调用方同时丢弃其返回的 `Library`。
@@ -251,6 +286,9 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 - `src/engine/completion.test.ts`：完成时间、断线重发、思考阶段、涩涩模式的分段写入和完成时机，以及断线或停止的回复在后续请求中的回放
 - `src/engine/branches.test.ts`：分支选择记录在切换、重答、编辑、删除、重启、同步和旧库中的行为，畸形与失效条目，未回答提问的重答和发送，不会发给模型的轮次，以及启动和同步合并后选中有回复的提问时的修复
 - `src/engine/cacheUsage.test.ts`：`usage` 的读取和累加、`stream_options` 被拒绝后的重发条件（包括 Google 的错误格式）、重答编辑分支时的缓存统计，以及该字段的重启、同步和旧数据读取
+- `src/images.test.ts`：图片的格式判断、大小限制和 id，以及清空照片中的 GPS 信息
+- `src/engine/images.test.ts`：图片在两种模式的请求中的位置、后续请求和重启后原样重复、只有图片的提问、编辑和复制话题、缺少图片时不发请求、出错提示，以及启动时的清理
+- `src/sync/images.test.ts`：图片的上传、下载、云端清理、分页列目录，以及各种失败时的处理
 - `src/shared/useBack.test.ts`：安卓返回键的监听时机和各层的关闭顺序
 - `src/shared/messageActions.test.ts`、`src/shared/pending.test.ts`：消息时间和缓存命中率的格式、错误文案、等待状态，以及「重新回答」按钮和不会发给模型的轮次的说明
 
