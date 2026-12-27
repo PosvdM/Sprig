@@ -1,5 +1,5 @@
 /* 聊天界面的布局和样式。颜色和圆角变量见 src/app/theme.css。 */
-.chat { position: fixed; inset: 0; display: flex; height: 100dvh; overflow: hidden; background: var(--c-paper); color: var(--c-ink); font: 14px/1.6 var(--c-font); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.chat { position: fixed; inset: 0; display: flex; height: 100dvh; overflow: hidden; background: var(--c-paper); color: var(--c-ink); font: 14px/1.6 var(--c-font); -webkit-font-smoothing: antialiased; }
 .chat *, .chat *::before, .chat *::after { box-sizing: border-box; }
 .chat input, .chat textarea { font: inherit; color: inherit; }
 :where(.chat) button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -8,7 +8,7 @@
 :where(.chat) :is(h1, h2, p) { margin: 0; }
 .ch-grow { flex: 1; }
 .ch-muted { color: var(--c-muted); }
-.ch-sprig { display: block; flex: none; object-fit: contain; user-select: none; }
+.ch-sprig { display: block; flex: none; object-fit: contain; -webkit-user-select: none; user-select: none; }
 .ch-icon { display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--r-s); color: var(--c-muted); transition: background .12s, color .12s; }
 .ch-icon:hover:not(:disabled) { background: var(--c-hover); color: var(--c-ink); }
 .ch-icon.is-on { background: var(--c-accent-soft); color: var(--c-accent-ink); }
@@ -34,7 +34,7 @@
 .ch-topic { position: relative; display: flex; align-items: center; height: 34px; border-radius: var(--r-s); color: var(--c-ink-2); }
 .ch-topic:hover { background: var(--c-hover); }
 .ch-topic.is-on { background: var(--c-active); color: var(--c-ink); }
-.ch-topic-main { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: var(--r-s); text-align: left; user-select: none; -webkit-touch-callout: none; }
+.ch-topic-main { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: var(--r-s); text-align: left; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .ch-topic-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-topic-end { flex: none; min-width: 20px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--c-muted); }
 .ch-topic-busy { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; vertical-align: 1px; background: var(--c-accent); animation: ch-blink 1.4s ease-in-out infinite; }
@@ -45,7 +45,7 @@
 .chat .ch-rename { width: 100%; height: 100%; padding: 0 12px; border: 0; border-radius: var(--r-s); outline: 2px solid var(--c-accent); outline-offset: -2px; background: var(--c-raised); }
 .ch-side-empty { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; color: var(--c-muted); }
 .ch-side-foot { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 10px 0 8px; border-top: 1px solid var(--c-line); }
-.ch-asst-current { user-select: none; -webkit-touch-callout: none; min-width: 0; display: flex; align-items: center; gap: 9px; height: 36px; margin-right: auto; padding: 0 9px 0 6px; border-radius: var(--r-s); text-align: left; color: var(--c-muted); transition: background .12s; }
+.ch-asst-current { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; min-width: 0; display: flex; align-items: center; gap: 9px; height: 36px; margin-right: auto; padding: 0 9px 0 6px; border-radius: var(--r-s); text-align: left; color: var(--c-muted); transition: background .12s; }
 .ch-asst-current:hover, .ch-asst-current.is-open { background: var(--c-hover); }
 .ch-asst-current > svg { flex: none; }
 .ch-asst-current .ch-asst-name { font-weight: 600; color: var(--c-ink); }
@@ -61,7 +61,7 @@
 .is-assistants .sp-pop-body { padding: 6px; }
 .ch-asst { display: flex; align-items: center; gap: 2px; padding-right: 6px; border-radius: var(--r-s); }
 .ch-asst:hover { background: var(--c-hover); }
-.ch-asst-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 7px 4px 7px 9px; border-radius: var(--r-s); text-align: left; font-size: 14px; user-select: none; -webkit-touch-callout: none; }
+.ch-asst-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 7px 4px 7px 9px; border-radius: var(--r-s); text-align: left; font-size: 14px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .ch-asst-mark { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--r-s); font-size: 13px; color: var(--c-ink-2); background: var(--c-sunken); }
 .ch-asst.is-on .ch-asst-mark { color: var(--c-on-accent); background: var(--c-accent); }
 .ch-asst-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }

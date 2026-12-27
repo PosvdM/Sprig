@@ -52,6 +52,13 @@
   animation: sp-pop-fade 140ms ease-out;
 }
 
+/* 长按弹出菜单后手指还没抬起，iOS 会从手指下的遮罩或菜单开始选字，选中整页。 */
+.sp-sheet-scrim,
+.sp-pop.is-action-menu {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* Floating panel container */
 .sp-pop {
   display: flex;
