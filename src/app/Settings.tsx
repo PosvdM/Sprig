@@ -1,10 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import type { Assistant, Engine, Mode, ModelListing, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
 import { ArrowLeft, Bot, Cloud, Palette, Plug, ScrollText, X, type LucideIcon } from 'lucide-react'
 import { defaultPreset } from '../engine'
 import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reasoning'
-import { follow, isDirty, refreshProviderDraft } from './draft'
+import { content, follow, isDirty, refreshProviderDraft } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
+import { PickModels, type ModelChange } from './PickModels'
 import { confirmOpen, useConfirm } from '../shared/ConfirmDialog'
 import { useBack } from '../shared/useBack'
 import { useMedia } from '../shared/useMedia'
@@ -52,26 +53,58 @@ function message(error: unknown) {
   return error instanceof Error && error.message ? error.message : '操作失败'
 }
 
+/** 离开没保存的内容前先确认，由各个编辑器共用。 */
+type Guard = {
+  /** 有没保存的修改时先询问，用户选择放弃才执行 `go`。 */
+  leave: (go: () => void) => void
+  /** 正在编辑、还没保存的内容，用在询问的文字里，如「通用助手」。没有时为空。 */
+  unsaved: RefObject<string>
+  /** 正在询问是否放弃修改。 */
+  asking: boolean
+}
+
+function useGuard() {
+  const unsaved = useRef('')
+  const { ask, dialog } = useConfirm(null)
+  const leave = useCallback(async (go: () => void) => {
+    const body = `${unsaved.current}的修改还没有保存，离开后不会保留。`
+    if (!unsaved.current || await ask({ title: '放弃没有保存的修改？', body, action: '放弃修改', cancel: '继续编辑' })) go()
+  }, [ask])
+  const asking = Boolean(dialog)
+  return { guard: useMemo<Guard>(() => ({ leave, unsaved, asking }), [leave, asking]), dialog }
+}
+
+/** 编辑器用它登记没保存的内容，保存或关闭编辑器后清除。 */
+function useUnsaved({ unsaved }: Guard, what: string) {
+  useEffect(() => {
+    unsaved.current = what
+    return () => { unsaved.current = '' }
+  }, [unsaved, what])
+}
+
 export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, sync, status, prefs, demo }: Props) {
+  const { guard, dialog: confirmDialog } = useGuard()
+  const { leave } = guard
+  const close = () => leave(onClose)
   useEffect(() => {
     // 在捕获阶段处理，避免设置窗口下面的抽屉和分支面板被同一次 Esc 关闭。
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || confirmOpen()) return
       e.preventDefault()
       e.stopPropagation()
-      onClose()
+      leave(onClose)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  }, [leave, onClose])
 
   // 手机上分两页：先列出各项，选中后显示内容。
   const narrow = useMedia('(max-width: 760px)')
   const current = tabs.find(t => t.id === tab) ?? (narrow ? undefined : tabs[0])
   const shown = current?.id
   // 手机上的返回键先回到列表，再关闭窗口。
-  useBack(true, onClose)
-  useBack(Boolean(current), () => onTab(), narrow)
+  useBack(true, close)
+  useBack(Boolean(current), () => leave(() => onTab()), narrow)
   // 宽屏上总有一项打开着，把它记下来。折叠屏合上后仍停在这一项，没保存的内容不会丢。
   useEffect(() => { if (!narrow && !tab) onTab(tabs[0].id) }, [narrow, tab, onTab])
   // 换页后，刚才点的按钮已不在页面上，焦点放回窗口。窗口变窄时正在输入的，焦点留在原处。
@@ -94,36 +127,37 @@ export function Settings({ tab, editAssistantId, onTab, onClose, state, engine, 
     return () => observer.disconnect()
   }, [shown])
   return (
-    <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="sp-overlay" onMouseDown={e => { if (e.target === e.currentTarget) close() }}>
       <div ref={dialog} className="sp-dialog" role="dialog" aria-modal="true" aria-label="设置" tabIndex={-1}>
         {(!narrow || !current) && (
           <nav className="sp-tabs" role="tablist" aria-label="设置分类">
             {tabs.map(({ id, label, note, icon: TabIcon }) => (
-              <button key={id} role="tab" aria-selected={id === shown} className={id === shown ? 'is-on' : ''} onClick={() => onTab(id)}>
+              <button key={id} role="tab" aria-selected={id === shown} className={id === shown ? 'is-on' : ''} onClick={() => { if (id !== shown) leave(() => onTab(id)) }}>
                 <TabIcon size={16} aria-hidden="true" /><span>{label}{narrow && <small>{note}</small>}</span>
               </button>
             ))}
           </nav>
         )}
         <header className="sp-head">
-          {narrow && current && <button className="sp-icon" onClick={() => onTab()} aria-label="返回设置列表"><ArrowLeft size={18} /></button>}
+          {narrow && current && <button className="sp-icon" onClick={() => leave(() => onTab())} aria-label="返回设置列表"><ArrowLeft size={18} /></button>}
           <div>
             <h2>{current?.label ?? '设置'}</h2>
             {current && <p>{current.note}</p>}
           </div>
-          <button className="sp-icon" onClick={onClose} aria-label="关闭设置"><X size={18} /></button>
+          <button className="sp-icon" onClick={close} aria-label="关闭设置"><X size={18} /></button>
         </header>
         {current && (
           <main ref={body} className="sp-body">
             {demo && <p className="sp-banner">演示模式：修改只保存在内存中，刷新页面后还原，不会联网或同步。</p>}
-            {shown === 'models' && <Providers state={state} engine={engine} syncAt={status.state === 'ok' ? status.at : undefined} />}
-            {shown === 'assistants' && <Assistants state={state} engine={engine} initialId={editAssistantId ?? state.assistantId} />}
-            {shown === 'presets' && <Presets state={state} engine={engine} />}
-            {shown === 'sync' && <Sync sync={sync} status={status} providers={state.providers} onModels={() => onTab('models')} />}
+            {shown === 'models' && <Providers state={state} engine={engine} guard={guard} syncAt={status.state === 'ok' ? status.at : undefined} />}
+            {shown === 'assistants' && <Assistants state={state} engine={engine} guard={guard} initialId={editAssistantId ?? state.assistantId} />}
+            {shown === 'presets' && <Presets state={state} engine={engine} guard={guard} />}
+            {shown === 'sync' && <Sync sync={sync} status={status} providers={state.providers} guard={guard} onModels={() => leave(() => onTab('models'))} />}
             {shown === 'appearance' && <Appearance prefs={prefs} />}
           </main>
         )}
       </div>
+      {confirmDialog}
     </div>
   )
 }
@@ -148,7 +182,7 @@ function Layout<T extends { id: string; name: string }>({ items, selected, onSel
       <aside className="sp-list">
         <button className="sp-add" onClick={onAdd}>＋ {addLabel}</button>
         {items.map(item => (
-          <button key={item.id} className={item.id === selected ? 'is-on' : ''} onClick={() => onSelect(item.id)}>
+          <button key={item.id} className={item.id === selected ? 'is-on' : ''} onClick={() => { if (item.id !== selected) onSelect(item.id) }}>
             <span>{item.name || '未命名'}</span>{badge?.(item)}
           </button>
         ))}
@@ -179,6 +213,7 @@ function sameVersion(rows: Row[], source: Row | null): boolean {
 function useDraft<T extends { id: string }>(rows: T[], initialId?: string, refreshEdited?: (draft: T, base: T, source: T) => T | null) {
   const [selected, setSelected] = useState<string | null>(() => rows.find(row => row.id === initialId)?.id ?? rows[0]?.id ?? null)
   const [fresh, setFresh] = useState<T | null>(null)
+  const [copied, setCopied] = useState(false)
   const [draft, setDraft] = useState<T | null>(null)
   const [note, setNote] = useState<Note>(null)
   const base = useRef<T | null>(null)
@@ -193,11 +228,15 @@ function useDraft<T extends { id: string }>(rows: T[], initialId?: string, refre
     if (next) { setDraft({ ...next }); base.current = source }
   }, [source, draft, refreshEdited])
   const select = (id: string) => { setFresh(null); setSelected(id) }
-  const create = (row: T) => { setFresh(row); setSelected(row.id); setDraft({ ...row }); base.current = row }
+  const create = (row: T, copy = false) => { setFresh(row); setCopied(copy); setSelected(row.id); setDraft({ ...row }); base.current = row }
   const saved = () => setFresh(null)
   const dirty = isDirty(draft, source, isNew)
-  return { selected, select, create, draft, setDraft, isNew, source, saved, note, setNote, dirty }
+  // 新建后什么都没填，离开时不用确认。复制出来的有内容，要确认。
+  const unsaved = isDirty(draft, source, isNew && copied)
+  return { selected, select, create, draft, setDraft, isNew, source, saved, note, setNote, dirty, unsaved }
 }
+
+const quoted = (row: { name: string }) => `「${row.name.trim() || '未命名'}」`
 
 /* ---------- 模型服务 ---------- */
 
@@ -232,6 +271,12 @@ export function resolveProviderKeyDraft(
   return { value: keyDraft.value, mismatch: false }
 }
 
+/** 选完模型后的说明。 */
+function pickedNote({ add, remove }: ModelChange): string {
+  const parts = [add.length && `添加 ${add.length} 个`, remove.length && `移除 ${remove.length} 个`].filter(Boolean)
+  return parts.length ? `已${parts.join('、')}模型` : '模型列表没有变化'
+}
+
 const KEY_ORIGIN_CHANGED_NOTE = '服务地址已变更，已清空尚未保存的 API Key，请重新填写。'
 
 async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
@@ -241,15 +286,19 @@ async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
   return { usable, stored }
 }
 
-function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine; syncAt?: number }) {
+function Providers({ state, engine, guard, syncAt }: { state: Snapshot; engine: Engine; guard: Guard; syncAt?: number }) {
   const providers = useMemo(() => live(state.providers), [state.providers])
   const d = useDraft<Provider>(providers, undefined, refreshProviderDraft)
   const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const [keyDraft, setKeyDraft] = useState<ProviderKeyDraft | null>(null)
   const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [modelInput, setModelInput] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [listing, setListing] = useState<ModelListing | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [fetching, setFetching] = useState(false)
+  const busy = saving || fetching
   const listId = useId()
+  const fetchSeq = useRef(0)
   const keyReadSeq = useRef(0)
   const mountedRef = useRef(true)
 
@@ -280,11 +329,14 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
 
   // Reset transient inputs only when switching providers or creating a new one;
   // same-origin background updates keep unsaved Key, model input and draft edits intact.
+  // A model name typed but not added also survives the first save of a new provider.
+  useEffect(() => setModelInput(''), [d.selected])
   useEffect(() => {
     setKeyDraft(null)
-    setModelInput('')
     setKeyState(null)
-  }, [d.selected, d.isNew])
+    setListing(null)
+    return dropFetch
+  }, [d.selected, d.isNew]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Refresh key status when selection, saved baseUrl, local keyRevision or sync completion changes.
   // Stale out-of-order reads are ignored via keyReadSeq.
@@ -305,6 +357,8 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     dirty,
   })
 
+  useUnsaved(guard, draft && (d.unsaved || key.trim() || modelInput.trim()) ? quoted(draft) : '')
+
   useEffect(() => {
     if (!keyOriginMismatch) return
     const hadValue = !!keyDraft?.value.trim()
@@ -319,8 +373,15 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
   const users = draft ? live(state.assistants).filter(a => a.providerId === draft.id) : []
 
+  /** 换了服务商、改了地址或关闭设置窗口后，正在拉取的列表已经用不上，不再等它，也不打开选择窗口。 */
+  function dropFetch() {
+    fetchSeq.current++
+    setFetching(false)
+  }
+
   function update(patch: Partial<Provider>) {
     if (!draft) return
+    if (patch.baseUrl !== undefined) dropFetch()
     const next = { ...draft, ...patch }
     if (patch.models || patch.baseUrl !== undefined) {
       next.reasoningLevels = next.baseUrl.trim() === d.source?.baseUrl
@@ -348,7 +409,7 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   }
   function addModel(name: string) {
     const value = name.trim()
-    if (!draft || !value || draft.models.includes(value)) return
+    if (!draft || busy || !value || draft.models.includes(value)) return
     update({ models: [...draft.models, value] })
     setModelInput('')
   }
@@ -376,10 +437,12 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     }
     const trimmedKey = resolvedKey.value.trim()
     if (!d.isNew && !dirty && !trimmedKey) return
-    setBusy(true)
+    setSaving(true)
     try {
       if (d.isNew || dirty) {
-        engine.saveProvider({ ...draft, name: draft.name.trim(), baseUrl: nextBaseUrl })
+        const next = { ...draft, name: draft.name.trim(), baseUrl: nextBaseUrl }
+        engine.saveProvider(next)
+        d.setDraft(next)
       }
       if (trimmedKey) await engine.setKey(draft.id, trimmedKey)
       d.saved(); setKeyDraft(null)
@@ -387,18 +450,18 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
       d.setNote({ kind: 'ok', text: info.usable ? '已保存' : '已保存。还没有可用的 API Key，请填写后再使用。' })
     } catch (e) {
       d.setNote({ kind: 'error', text: message(e) })
-    } finally { setBusy(false) }
+    } finally { setSaving(false) }
   }
 
   async function clearKey() {
     if (!draft || !await ask({ title: '清除本机的 API Key？', body: '云端加密保存的 Key 不会删除。填写了同步密码时，下次同步会从云端取回。', action: '清除' })) return
-    setBusy(true)
+    setSaving(true)
     try {
       await engine.setKey(draft.id, '')
       setKeyDraft(null)
       await refreshKeyInfo(draft.id, currentProviderOrigin(draft.id))
       d.setNote({ kind: 'ok', text: '已清除本机的 API Key' })
-    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setSaving(false) }
   }
 
   async function saveKey() {
@@ -418,23 +481,37 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     }
     const trimmed = resolvedKey.value.trim()
     if (!trimmed || !liveOrigin || dirty) return
-    setBusy(true)
+    setSaving(true)
     try {
       await engine.setKey(draft.id, trimmed)
       setKeyDraft(null)
       await refreshKeyInfo(draft.id, liveOrigin)
       d.setNote({ kind: 'ok', text: 'API Key 已保存在本机' })
-    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setSaving(false) }
   }
 
   async function fetchModels() {
     if (!draft) return
-    setBusy(true)
+    const seq = ++fetchSeq.current
+    const dropped = () => seq !== fetchSeq.current
+    setFetching(true)
     try {
-      const models = await engine.fetchModels(draft.id)
-      const kept = draft.models.some(m => !models.includes(m))
-      d.setNote({ kind: 'ok', text: `拉取到 ${models.length} 个模型${kept ? '，已保留列表中的其他模型' : ''}` })
-    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+      const next = await engine.fetchModels(draft.id)
+      if (dropped()) return
+      if (next.models.length) { d.setNote(null); setListing(next) }
+      else d.setNote({ kind: 'error', text: '服务商没有列出模型，请手动填写模型名' })
+    } catch (e) {
+      if (!dropped()) d.setNote({ kind: 'error', text: message(e) })
+    } finally { if (!dropped()) setFetching(false) }
+  }
+
+  async function pickModels(from: ModelListing, change: ModelChange) {
+    if (!d.selected) return
+    setSaving(true)
+    try {
+      await engine.pickModels(d.selected, from, change)
+      d.setNote({ kind: 'ok', text: pickedNote(change) })
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setSaving(false) }
   }
 
   async function remove() {
@@ -446,8 +523,8 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
 
   return (
     <>
-    <Layout items={providers} selected={d.selected} onSelect={d.select} addLabel="添加服务商" empty="还没有模型服务商。添加一个 OpenAI 兼容的服务，填写地址和 API Key。"
-      onAdd={() => d.create({ id: uid(), updated: 0, name: '新服务商', baseUrl: 'https://', models: [] })}>
+    <Layout items={providers} selected={d.selected} onSelect={id => guard.leave(() => d.select(id))} addLabel="添加服务商" empty="还没有模型服务商。添加一个 OpenAI 兼容的服务，填写地址和 API Key。"
+      onAdd={() => guard.leave(() => d.create({ id: uid(), updated: 0, name: '新服务商', baseUrl: 'https://', models: [] }))}>
       {draft && (
         <div className="sp-form">
           <Field label="名称"><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
@@ -461,16 +538,16 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
               {!d.isNew && (hasKey || staleKey) && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
             </div>
           </Field>
-          <Field label="模型" hint={d.isNew || dirty ? '保存后可从服务商拉取模型列表，也可以手动填写模型名。' : '从服务商拉取，或手动填写模型名。'}>
+          <Field label="模型" hint={d.isNew || dirty ? '保存后可从服务商拉取模型列表，也可以手动填写模型名。' : '拉取服务商的模型列表，勾选要使用的，或手动填写模型名。'}>
             <div className="sp-chips">
               {draft.models.map(m => (
-                <span key={m} className="sp-chip">{m}<button aria-label={`移除 ${m}`} onClick={() => update({ models: draft.models.filter(x => x !== m) })}>×</button></span>
+                <span key={m} className="sp-chip">{m}<button aria-label={`移除 ${m}`} disabled={busy} onClick={() => update({ models: draft.models.filter(x => x !== m) })}>×</button></span>
               ))}
               {!draft.models.length && <span className="sp-muted">暂无模型</span>}
             </div>
             <div className="sp-row">
               <input placeholder="手动填写模型名，回车添加" value={modelInput} list={listId} onChange={e => setModelInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addModel(modelInput) } }} />
-              <button className="sp-btn" disabled={!modelInput.trim()} onClick={() => addModel(modelInput)}>添加</button>
+              <button className="sp-btn" disabled={busy || !modelInput.trim()} onClick={() => addModel(modelInput)}>添加</button>
               <button className="sp-btn" disabled={busy || d.isNew || dirty} onClick={fetchModels}>拉取模型</button>
             </div>
           </Field>
@@ -483,6 +560,8 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
       )}
     </Layout>
     {confirmDialog}
+    {/* 有确认框时先不弹出，否则拉取刚好完成时会盖住它。 */}
+    {listing && d.source && !confirmDialog && !guard.asking && <PickModels listing={listing} added={d.source.models} onPick={change => void pickModels(listing, change)} onClose={() => setListing(null)} />}
     </>
   )
 }
@@ -495,7 +574,7 @@ function optionalNumber(value: string): number | undefined {
   return Number.isFinite(n) ? n : undefined
 }
 
-function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Engine; initialId: string }) {
+function Assistants({ state, engine, guard, initialId }: { state: Snapshot; engine: Engine; guard: Guard; initialId: string }) {
   const assistants = useMemo(() => live(state.assistants), [state.assistants])
   const providers = useMemo(() => live(state.providers), [state.providers])
   const presets = useMemo(() => live(state.presets), [state.presets])
@@ -508,6 +587,7 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
   const options = provider && model ? reasoningOptions(provider, model) : undefined
   const effort = draft?.reasoningEffort && options?.levels.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined
   const dirty = d.dirty
+  useUnsaved(guard, draft && d.unsaved ? quoted(draft) : '')
 
   function update(patch: Partial<Assistant>) { if (draft) d.setDraft({ ...draft, ...patch }) }
 
@@ -545,7 +625,7 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
 
   return (
     <>
-    <Layout items={assistants} selected={d.selected} onSelect={d.select} addLabel="添加助手" empty="还没有助手。" onAdd={() => d.create(blank())}
+    <Layout items={assistants} selected={d.selected} onSelect={id => guard.leave(() => d.select(id))} addLabel="添加助手" empty="还没有助手。" onAdd={() => guard.leave(() => d.create(blank()))}
       badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">涩涩</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
       {draft && (
         <div className="sp-form">
@@ -607,7 +687,7 @@ function Assistants({ state, engine, initialId }: { state: Snapshot; engine: Eng
           <Feedback note={d.note} />
           <footer className="sp-actions">
             <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
-            {!d.isNew && <button className="sp-btn" onClick={() => d.create({ ...draft, id: uid(), updated: 0, name: `${draft.name} 副本` })}>复制</button>}
+            {!d.isNew && <button className="sp-btn" onClick={() => d.create({ ...draft, id: uid(), updated: 0, name: `${draft.name} 副本` }, true)}>复制</button>}
             <button className="sp-btn" disabled={!dirty && draft.id === state.assistantId} onClick={() => save(true)}>保存并使用</button>
             <button className="sp-btn is-primary" disabled={!dirty} onClick={() => save(false)}>保存</button>
           </footer>
@@ -633,12 +713,13 @@ const presetFields: { key: PresetText; label: string; hint: string; rows: number
   { key: 'expected', label: '期望输出', hint: '正文全部写完后，模型最后应回复的内容。回复里没有它时，已写的正文保留，并提示可能不完整。', rows: 3, advanced: true },
 ]
 
-function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
+function Presets({ state, engine, guard }: { state: Snapshot; engine: Engine; guard: Guard }) {
   const presets = useMemo(() => live(state.presets), [state.presets])
   const d = useDraft<Preset>(presets)
   const { ask, dialog: confirmDialog } = useConfirm(d.selected)
   const draft = d.draft
   const dirty = d.dirty
+  useUnsaved(guard, draft && d.unsaved ? quoted(draft) : '')
   const users = draft ? live(state.assistants).filter(a => a.mode === 'gemini' && a.presetId === draft.id) : []
 
   function update(patch: Partial<Preset>) { if (draft) d.setDraft({ ...draft, ...patch }) }
@@ -653,7 +734,9 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
     if (!draft) return
     if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
     try {
-      engine.savePreset({ ...draft, name: draft.name.trim() })
+      const next = { ...draft, name: draft.name.trim() }
+      engine.savePreset(next)
+      d.setDraft(next)
       d.saved(); d.setNote({ kind: 'ok', text: '已保存' })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) }
   }
@@ -680,7 +763,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
 
   return (
     <>
-    <Layout items={presets} selected={d.selected} onSelect={d.select} addLabel="添加预设" empty="还没有涩涩预设。添加后可为使用涩涩模式的助手选用。" onAdd={() => d.create(fresh('新预设'))}>
+    <Layout items={presets} selected={d.selected} onSelect={id => guard.leave(() => d.select(id))} addLabel="添加预设" empty="还没有涩涩预设。添加后可为使用涩涩模式的助手选用。" onAdd={() => guard.leave(() => d.create(fresh('新预设')))}>
       {draft && (
         <div className="sp-form">
           <Field label="名称" hint={users.length ? `${users.length} 个助手正在使用` : undefined}><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
@@ -693,7 +776,7 @@ function Presets({ state, engine }: { state: Snapshot; engine: Engine }) {
           <footer className="sp-actions">
             <button className="sp-btn is-danger" onClick={remove}>{d.isNew ? '放弃' : '删除'}</button>
             <button className="sp-btn" onClick={restore}>恢复默认</button>
-            {!d.isNew && <button className="sp-btn" onClick={() => d.create({ ...draft, id: uid(), updated: 0, name: `${draft.name} 副本` })}>复制</button>}
+            {!d.isNew && <button className="sp-btn" onClick={() => d.create({ ...draft, id: uid(), updated: 0, name: `${draft.name} 副本` }, true)}>复制</button>}
             <button className="sp-btn is-primary" disabled={!dirty} onClick={save}>保存</button>
           </footer>
         </div>
@@ -711,7 +794,7 @@ const statusText: Record<SyncStatus['state'], string> = { off: '未设置', sync
 /** Form values for saved settings: the address field shows the parent directory, never the added `sprig/`. */
 const syncForm = (s: SyncSettings): SyncSettings => ({ ...s, url: syncInputFromSaved(s.url) })
 
-function Sync({ sync, status, providers, onModels }: { sync: SyncController; status: SyncStatus; providers: Provider[]; onModels: () => void }) {
+function Sync({ sync, status, providers, guard, onModels }: { sync: SyncController; status: SyncStatus; providers: Provider[]; guard: Guard; onModels: () => void }) {
   // The form waits for a readable load: an unreadable or empty placeholder must never be submitted as turning sync off.
   // `form.url` holds the address as typed; `saved.url` and what `save` receives are the actual sync directory.
   const [form, setForm] = useState<SyncSettings | null>(null)
@@ -727,6 +810,10 @@ function Sync({ sync, status, providers, onModels }: { sync: SyncController; sta
   const [keyRead, setKeyRead] = useState<{ scope: string; status: KeySyncStatus | null } | null>(null)
   const [note, setNote] = useState<Note>(null)
   const [saving, setSaving] = useState(false)
+  // 地址为空时两个密码框都不能用，留在里面的密码保存时也不会用到，不算修改。
+  const secrets = !!form?.url.trim() && (!!password || !!passphrase)
+  const edited = !!form && (content(form) !== content(syncForm(saved)) || secrets || clearPassword || clearPassphrase)
+  useUnsaved(guard, edited ? '同步设置' : '')
   const aliveRef = useRef(true)
   const loadSeqRef = useRef(0)
   const loadingRef = useRef(false)

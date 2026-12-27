@@ -122,10 +122,21 @@ export function ReplyInfo({ message, model, provider }: { message: Message; mode
   )
 }
 
-/** Hide internal tool-protocol wording on Gemini-mode replies while keeping actionable errors. */
-export function replyError(message: Pick<Message, 'mode' | 'error' | 'reasoningEffort'>): string {
-  if (message.mode === 'gemini' && INTERNAL_GEMINI_ERROR.test(message.error ?? '')) {
-    return '回复未完成，请重试。'
+/** 涩涩模式中，模型没有写正文就直接回复的话，保存在工具记录的最后一步。 */
+function plainReply({ error, trace }: Pick<Message, 'error' | 'trace'>): string {
+  const last = /直接回复了内容$/.test(error ?? '') ? trace?.at(-1) : undefined
+  return last?.role === 'assistant' && typeof last.content === 'string' ? last.content.trim() : ''
+}
+
+/**
+ * Hide internal tool-protocol wording on Gemini-mode replies while keeping actionable errors. What the
+ * model said instead of writing is quoted, as it usually gives the reason, such as a refusal.
+ */
+export function replyError(message: Pick<Message, 'mode' | 'error' | 'reasoningEffort' | 'trace'>): string {
+  if (message.mode === 'gemini') {
+    const said = plainReply(message)
+    if (said) return `模型没有写正文，它的回复是：${said}`
+    if (INTERNAL_GEMINI_ERROR.test(message.error ?? '')) return '回复未完成，请重试。'
   }
   if (message.reasoningEffort && /^请求失败（HTTP (400|422)）$/.test(message.error ?? '')) {
     return message.error + '。若服务商不支持所选思考等级，请改回默认后重试。'

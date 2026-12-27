@@ -16,13 +16,17 @@
 .sp-compare { display: grid; grid-auto-flow: column; grid-auto-columns: calc(50% - 6px); gap: 12px; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; border-radius: var(--r-m); }
 .sp-compare.has-more { grid-auto-columns: calc(46% - 6px); }
 .sp-compare:focus-visible { outline: 2px solid var(--c-ring); outline-offset: 2px; }
-.sp-version { display: flex; flex-direction: column; min-width: 0; max-height: min(68dvh, 620px); padding: 8px 14px 6px; border: 1px solid var(--c-line); border-radius: var(--r-m); background: var(--c-sunken); scroll-snap-align: start; overflow-wrap: anywhere; }
+/* 自成一层，定位时的高亮（`.ch-msg.is-flash`）才不会落到卡片背景后面。 */
+.sp-version { isolation: isolate; display: flex; flex-direction: column; min-width: 0; max-height: min(68dvh, 620px); padding: 8px 14px 6px; border: 1px solid var(--c-line); border-radius: var(--r-m); background: var(--c-sunken); scroll-snap-align: start; overflow-wrap: anywhere; }
 .sp-version.is-context { border-color: var(--c-leaf); background: var(--c-raised); }
 .sp-version:has(.is-editing) { max-height: none; }
 .sp-version > article { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0; }
 .sp-version .ch-meta { flex: none; }
 .sp-version .sp-set-context { margin-left: auto; }
-.sp-version .ch-md { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
+.sp-version :is(.ch-md, .ch-msg-err) { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
+.sp-version .ch-md, .sp-version .ch-md:empty + .ch-msg-err { flex: 1; }
+/* 没有正文、只有错误时，从卡片顶部开始显示。 */
+.sp-version .ch-md:empty { flex: none; }
 .sp-version .ch-tools { flex: none; }
 .sp-compare-foot { display: flex; margin-top: 8px; }
 .sp-compare-foot .ch-switch { margin-left: 0; }

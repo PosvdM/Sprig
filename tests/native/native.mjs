@@ -9,7 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startMockDav } from '../e2e/mock-dav.mjs'
 import { noise, png } from '../e2e/png.mjs'
-import { acceptConfirm, askDeleteMessage } from '../e2e/ui.mjs'
+import { acceptConfirm, askDeleteMessage, pullModels } from '../e2e/ui.mjs'
 const require = createRequire(new URL('../../package.json', import.meta.url))
 const { chromium } = require('playwright-core')
 
@@ -142,8 +142,7 @@ async function run1() {
     await settingsDialog().getByText('已保存', { exact: true }).waitFor({ timeout: 10000 })
     const fetchBtn = settingsDialog().getByRole('button', { name: '拉取模型', exact: true })
     check(await fetchBtn.isEnabled(), '拉取模型 disabled after save')
-    await fetchBtn.click()
-    await settingsDialog().getByText('拉取到 2 个模型').waitFor({ timeout: 10000 })
+    await pullModels(page)
     const chips = await settingsDialog().locator('.sp-chip').allInnerTexts()
     check(chips.join().includes('fake-chat'), 'models missing: ' + chips)
     check(await settingsDialog().locator('.sp-actions .is-primary').isDisabled(), 'form still dirty after fetching models')
@@ -286,9 +285,9 @@ async function run1() {
     await send('跳过写入的请求')
     const a = lastAssistant()
     const err = (await a.locator('.ch-msg-err').innerText()).trim()
-    check(err === '回复未完成，请重试。', err)
+    check(err === '模型没有写正文，它的回复是：OK', err)
     const all = await a.innerText()
-    for (const leak of ['写入正文', '直接回复了内容', 'write_document', 'read_document', '工具', 'OK']) check(!all.includes(leak), `internal error shown (${leak}): ${all.slice(0, 200)}`)
+    for (const leak of ['写入正文', '直接回复了内容', 'write_document', 'read_document', '工具']) check(!all.includes(leak), `internal error shown (${leak}): ${all.slice(0, 200)}`)
     return err
   })
 

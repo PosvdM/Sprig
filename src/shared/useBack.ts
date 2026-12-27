@@ -10,7 +10,7 @@ const layers: Layer[] = []
 const top = () => layers.filter(layer => layer.active).at(-1)
 
 /** 关闭最后打开的一层。 */
-export const goBack = () => top()?.close()
+export const goBack = () => { top()?.close() }
 
 let stop: (() => void) | undefined
 /** 应用监听返回键时，系统不再自己处理，所以只在有层打开时监听。 */

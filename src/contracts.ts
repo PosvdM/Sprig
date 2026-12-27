@@ -8,6 +8,8 @@ export type Row = { id: string; updated: number; deleted?: boolean; base?: numbe
 export type ReasoningEffort = 'none' | 'auto' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent'
 export type ReasoningOverride = ModelChoice & { effort: ReasoningEffort | 'default' }
 export type Provider = Row & { name: string; baseUrl: string; models: string[]; reasoningLevels?: Record<string, ReasoningEffort[]> }
+/** The models a provider listed when asked at `baseUrl`, sorted, with the reasoning levels it declares for them. */
+export type ModelListing = Pick<Provider, 'baseUrl' | 'models' | 'reasoningLevels'>
 export type Assistant = Row & { name: string; system: string; providerId: string; model: string; mode: Mode; presetId: string; reasoningEffort?: ReasoningEffort; temperature?: number; maxTokens?: number }
 // `documentPrefix`: text placed before the assistant setting and the input in one read_document result when a request is
 // built: the earliest usable one on the selected path, or this turn's own when the path has none. Absent means none.
@@ -125,7 +127,14 @@ export interface Engine {
    * Used only to offer removing it; such a key is never sent.
    */
   hasStoredKey?(providerId: string): Promise<boolean>
-  fetchModels(providerId: string): Promise<string[]>
+  /** Asks the provider for its models. Stores nothing; `pickModels` adds the ones the user picks. */
+  fetchModels(providerId: string): Promise<ModelListing>
+  /**
+   * Adds and removes models of the provider, as the user picked them from `listing`, and takes over the
+   * reasoning levels the listing declares for the models the provider then has. A model that is not in the
+   * listing keeps its known levels. Rejects when the provider is gone or has another address by now.
+   */
+  pickModels(providerId: string, listing: ModelListing, change: { add: string[]; remove: string[] }): Promise<void>
   applyLibrary(incoming: Library): Promise<void>
 }
 /** A piece of a request body: text sent as it is, or the content of a stored image, as Base64 with `base64`. */

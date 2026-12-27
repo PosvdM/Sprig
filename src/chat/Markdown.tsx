@@ -1,5 +1,6 @@
 import { memo, useRef, useState, type ReactNode } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import ReactMarkdown, { type Components, type Options } from 'react-markdown'
+import remarkCjk from 'remark-cjk-friendly'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 
@@ -36,6 +37,15 @@ const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 }
 
+/**
+ * 按 CommonMark 的规则，标记紧贴着文字、另一侧是标点时不生效，如 `他说*“好”*。`。中文的词之间没有空格，这种写法很常见，
+ * remarkCjk 让它照常显示为强调。代价是紧贴括号的乘号也会当成标记，如 `长*（宽+高）*2`。
+ *
+ * `~` 和 `~~` 常用来表示语气和范围，如 `“好哒~”`、`10~20元`，成对出现时会误当成删除线。所以单个 `~` 不作标记，
+ * `~~` 紧贴标点时也不放宽。
+ */
+const plugins: Options['remarkPlugins'] = [[remarkGfm, { singleTilde: false }], remarkCjk]
+
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={components}>{text}</ReactMarkdown>
+  return <ReactMarkdown remarkPlugins={plugins} skipHtml components={components}>{text}</ReactMarkdown>
 })

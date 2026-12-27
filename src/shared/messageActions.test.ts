@@ -221,6 +221,18 @@ describe('replyError', () => {
     }
   })
 
+  it('涩涩模式里显示模型没有写正文时的回复', () => {
+    const trace = [{ role: 'user', content: '指令' }, { role: 'assistant', content: ' 抱歉，我不能写这个。\n\n可以换个方向。 ' }]
+    const shown = '模型没有写正文，它的回复是：抱歉，我不能写这个。\n\n可以换个方向。'
+    for (const error of ['模型没有读取文档，直接回复了内容', '模型没有写入正文，直接回复了内容']) {
+      expect(replyError({ mode: 'gemini', error, trace })).toBe(shown)
+      expect(replyError({ mode: 'gemini', error, trace: trace.slice(0, 1) })).toBe('回复未完成，请重试。')
+    }
+    // 其他错误的最后一步是工具调用或保存回执，不是回复。
+    expect(replyError({ mode: 'gemini', error: '模型调用工具的顺序不对', trace })).toBe('回复未完成，请重试。')
+    expect(replyError({ mode: 'gemini', error: '无法连接服务', trace })).toBe('无法连接服务')
+  })
+
   it('keeps actionable errors and chat-mode errors intact', () => {
     expect(replyError({ mode: 'gemini', error: '请先在设置中填写 API Key' })).toBe('请先在设置中填写 API Key')
     expect(replyError({ mode: 'gemini', error: 'HTTP 502' })).toBe('HTTP 502')

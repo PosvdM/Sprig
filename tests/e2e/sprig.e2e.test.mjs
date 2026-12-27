@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { acceptConfirm, closeSettings, openSettings, sendAndWait, versionNumber } from './ui.mjs'
+import { acceptConfirm, closeSettings, openSettings, pullModels, sendAndWait, versionNumber } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const API_KEY = 'sk-sprig-e2e-key-01'
@@ -418,7 +418,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       const fakeReply1 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err1 = (await fakeReply1.locator('.ch-msg-err').innerText()).trim()
-      assert.equal(err1, '回复未完成，请重试。', `读后假 OK 应给出统一错误提示且隐藏工具细节，实际：${err1}`)
+      assert.equal(err1, '模型没有写正文，它的回复是：OK', `读后假 OK 应显示模型的回复且隐藏工具细节，实际：${err1}`)
       assert.ok(!(await fakeReply1.locator('.ch-md').innerText()).includes('OK'), '假 OK 文本不得被渲染为正文')
 
       // 3d. 假 OK 场景二：跳过 read_document 和 write_document，直接回 OK -> 必须报错且不泄露工具细节。
@@ -428,7 +428,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       const fakeReply2 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err2 = (await fakeReply2.locator('.ch-msg-err').innerText()).trim()
-      assert.equal(err2, '回复未完成，请重试。', `跳过读取直接假 OK 应给出统一错误提示，实际：${err2}`)
+      assert.equal(err2, '模型没有写正文，它的回复是：OK', `跳过读取直接假 OK 应显示模型的回复，实际：${err2}`)
 
       // 3e. 假写入场景三：write_document 传入空白 text -> 必须报错且不泄露工具细节
       mock.enqueueGeminiEmptyWrite('call_empty_r1', 'call_empty_w1')
@@ -493,8 +493,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       // 验证非脏状态下的「拉取模型」能走通 GET /v1/models 并更新模型列表
       mock.setModels([...DEFAULT_MODELS, 'fetched-loopback-model'])
-      await dialog.getByRole('button', { name: '拉取模型', exact: true }).click()
-      await dialog.locator('.sp-note.is-ok', { hasText: /拉取到 \d+ 个模型/ }).waitFor({ state: 'visible' })
+      await pullModels(page)
       await dialog.locator('.sp-chip', { hasText: 'fetched-loopback-model' }).waitFor({ state: 'visible' })
       const fetchedReq = mock.requests.find((r) => r.method === 'GET' && r.path === '/v1/models')
       assert.ok(fetchedReq, '拉取模型应向本地回环服务发起 GET /v1/models')
@@ -545,6 +544,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       assert.equal((await page.locator('article.ch-msg.is-assistant .ch-md').last().innerText()).trim(), '窄屏流式回复')
       await page.locator('header.ch-bar button[aria-label^="展开分支树"]').click()
       await tree.waitFor({ state: 'visible' })
+      // 「收起分支树」在开关原来的位置，紧接着点算连点，不生效
+      await page.waitForTimeout(600)
       await page.locator('aside.ch-tree button[aria-label="收起分支树"]').click()
       await tree.waitFor({ state: 'hidden' })
 
@@ -587,8 +588,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
         '新建服务商点击「保存」并提示「已保存」后，「拉取模型」按钮仍处于 disabled 状态（表单脏状态未随引擎写回的 updated 字段同步清除）',
       )
 
-      await fetchBtn.click()
-      await dialog.locator('.sp-note.is-ok', { hasText: /拉取到 \d+ 个模型/ }).waitFor({ state: 'visible' })
+      await pullModels(page)
       const modelReq = mock.requests.find((r) => r.method === 'GET' && r.path === '/v1/models')
       assert.ok(modelReq, '点击「拉取模型」后应当向回环服务发起 GET /v1/models')
       assert.equal(modelReq.headers.authorization, `Bearer ${API_KEY}`)

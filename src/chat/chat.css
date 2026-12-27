@@ -40,8 +40,13 @@
 .ch-topic-busy { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; vertical-align: 1px; background: var(--c-accent); animation: ch-blink 1.4s ease-in-out infinite; }
 /* 行尾平时显示时间，悬停、聚焦或菜单打开时换成操作按钮。 */
 .ch-topic > .ch-icon { position: absolute; right: 5px; width: 26px; height: 26px; opacity: 0; }
-.ch-topic:is(:hover, :has(> .ch-icon:focus-visible), :has(> .ch-icon.is-on)) > .ch-icon { opacity: 1; }
-.ch-topic:is(:hover, :has(> .ch-icon:focus-visible), :has(> .ch-icon.is-on)) .ch-topic-end { visibility: hidden; }
+.ch-topic:has(> .ch-icon:is(:focus-visible, .is-on)) > .ch-icon { opacity: 1; }
+.ch-topic:has(> .ch-icon:is(:focus-visible, .is-on)) .ch-topic-end { visibility: hidden; }
+/* 触屏上不随悬停显示，否则 iPhone 上要点两下才能切换话题，原因见 docs/app.md。 */
+@media (hover: hover) {
+  .ch-topic:hover > .ch-icon { opacity: 1; }
+  .ch-topic:hover .ch-topic-end { visibility: hidden; }
+}
 .chat .ch-rename { width: 100%; height: 100%; padding: 0 12px; border: 0; border-radius: var(--r-s); outline: 2px solid var(--c-accent); outline-offset: -2px; background: var(--c-raised); }
 .ch-side-empty { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; color: var(--c-muted); }
 .ch-side-foot { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 10px 0 8px; border-top: 1px solid var(--c-line); }
@@ -124,7 +129,7 @@
 .ch-imgalt, .ch-deadlink { color: var(--c-muted); }
 .ch-caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -.15em; border-radius: 2px; background: var(--c-accent); animation: ch-blink 1s ease-in-out infinite; }
 @keyframes ch-blink { 50% { opacity: .15; } }
-.chat .ch-msg-err { margin-top: 6px; font-size: 13.5px; color: var(--c-danger); overflow-wrap: anywhere; }
+.chat .ch-msg-err { margin-top: 6px; font-size: 13.5px; color: var(--c-danger); overflow-wrap: anywhere; white-space: pre-line; }
 .chat .ch-stopped { margin-top: 4px; font-size: 12.5px; color: var(--c-muted); }
 
 .ch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; min-height: 28px; margin: 6px 0 0 -7px; }
@@ -328,7 +333,7 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-topic:not(.is-on) > .ch-icon { position: absolute; pointer-events: none; }
   .ch-topic.is-on > .ch-icon { opacity: 1; }
   .ch-topic.is-on > .ch-topic-main { padding-right: 4px; }
-  .ch-topic:is(.is-on, :not(:has(> .ch-icon:is(:focus-visible, .is-on)))) .ch-topic-end { visibility: visible !important; }
+  .ch-topic.is-on .ch-topic-end { visibility: visible !important; }
   /* 它就在看大图的关闭按钮下面。关闭后 iOS 把悬停转给它，像是被点过。 */
   .ch-branch-btn:not(.is-on):hover { background: none; color: var(--c-ink-2); }
 }

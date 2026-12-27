@@ -637,6 +637,49 @@
   .sp-confirm-actions .sp-btn { flex: 1; min-height: 46px; justify-content: center; }
 }
 
+/* 选择模型：只有列表滚动，搜索框和按钮一直看得见。键盘弹出时留在键盘上方，变量和 data-fit 由 useKeyboardFit 设置。 */
+.sp-confirm.is-models { --room: calc(100% - var(--view-top, 0px) - var(--keyboard, 0px)); inset-block: var(--view-top, 0px) var(--keyboard, 0px); width: min(520px, 92vw); max-height: min(680px, calc(var(--room) - 32px)); }
+.sp-confirm.is-models[open] { display: flex; flex-direction: column; }
+/* 不写 `flex: 1`：窗口的高度由内容决定，iOS 18 的 WebKit 会把其中的 0% 算成 0，窗口就只剩内边距那么高。 */
+.is-models .sp-confirm-body { min-height: 0; display: flex; flex-direction: column; }
+.is-models .sp-confirm-body > :not(.sp-pick-list) { flex: none; }
+.is-models .sp-confirm-body > p { margin-bottom: 14px; font-size: 13px; }
+.sp-pick-bar { display: flex; gap: 8px; margin-bottom: 8px; }
+.sp-pick-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--c-line-2); border-radius: var(--r-s); color: var(--c-muted); }
+.sp-pick-search:focus-within { border-color: var(--c-accent); box-shadow: 0 0 0 3px var(--c-accent-soft); }
+.sp-pick-search input { flex: 1; min-width: 0; height: 38px; padding: 0; border: 0; outline: none; font: inherit; color: var(--c-ink); background: none; }
+.sp-pick-search input::placeholder { color: var(--c-muted); }
+.sp-pick-list { flex: 0 1 auto; min-height: 0; margin: 0 -10px 16px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; outline: none; }
+.sp-pick-list label { display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 5px 10px; border-radius: var(--r-s); cursor: pointer; }
+.sp-pick-list label:hover { background: var(--c-hover); }
+.sp-pick-list input { flex: none; width: 17px; height: 17px; margin: 0; accent-color: var(--c-accent); }
+.sp-pick-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sp-pick-list small { flex: none; font-size: 12px; color: var(--c-muted); }
+.sp-pick-list p { margin: 18px 10px; }
+.sp-pick-count { align-self: center; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--c-muted); }
+.sp-confirm-actions .sp-pick-count { flex: 1; }
+@media (max-width: 760px) {
+  .sp-confirm.is-models { width: 100%; max-height: min(86%, calc(var(--room) - env(safe-area-inset-top, 0px) - 16px)); }
+  .sp-pick-search input { height: 42px; font-size: 16px; }
+  .sp-pick-list label { min-height: 46px; }
+  .is-models .sp-confirm-actions .sp-btn { flex: 0 1 auto; min-width: 88px; }
+}
+/* 键盘弹出时收起说明，多露出几个模型。 */
+:root[data-fit] .is-models .sp-confirm-body { padding-bottom: 12px; }
+:root[data-fit] .is-models .sp-confirm-body > p { display: none; }
+:root[data-fit] .is-models h2 { margin-bottom: 12px; }
+/* 横屏的手机很矮，按钮已和搜索框排在同一行（见 PickModels.tsx），标题和说明一直收起。如果只在搜索时收起，按下时搜索框失去焦点，内容随即下移，松开时已不在原来的按钮上，这次点按无效。 */
+@media (max-height: 480px) and (min-width: 480px) {
+  .sp-confirm.is-models { max-height: calc(var(--room) - 16px); }
+  .is-models .sp-confirm-body { padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
+  .is-models .sp-confirm-body > :is(h2, p) { display: none; }
+  .sp-pick-search input { font-size: 16px; }
+  .sp-pick-list { margin-bottom: 0; }
+}
+@media (max-height: 480px) and (min-width: 761px) {
+  .is-models .sp-confirm-body { padding-top: 14px; }
+}
+
 /* Shared Pending Output Indicator */
 .sp-pending {
   display: inline-flex;

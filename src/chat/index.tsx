@@ -172,6 +172,9 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   // 侧栏打开后，「新话题」出现在侧栏开关的位置。连点时不能点中它，收起时也不能点中露出来的消息按钮。
   const sideShown = mobile ? drawer : sideOpen
   useEffect(() => { ignoreSecondTap(!sideShown) }, [sideShown])
+  // 分支面板浮在聊天区上时同样如此：打开后，「收起分支树」出现在开关的位置。
+  const treeOver = treeOpen && compact
+  useEffect(() => { ignoreSecondTap(!treeOver) }, [treeOver])
 
   /* ---------- 滚动跟随 ---------- */
 
@@ -194,6 +197,8 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     setAway(false)
     el.scrollTo({ top: el.scrollHeight, behavior })
   }, [])
+  // 平滑滚动只滚到开始时的底部。生成回复时直接跳到底，否则途中来的新内容会把底部推远，最后停在半路。
+  const toBottom = () => follow(state.busy ? 'auto' : 'smooth')
   // 切换版本或显示方式会换掉版本切换器。新的留在原来的屏幕位置，焦点留在原来的按钮上，可以在原处接着操作。
   const held = useRef<{ parentId: string; top: number; button: number } | null>(null)
   const switcherOf = (parentId: string) => scroller.current?.querySelector(`[data-switch="${CSS.escape(parentId)}"]`)
@@ -398,7 +403,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
           </div>
         )}
         <Composer engine={engine} assistant={assistant} topic={topic} providers={providers} model={model} busy={state.busy} draft={draft} onDraft={setDraft} gallery={gallery} area={root} onError={setLocalError} onSend={send}
-          pickerOpen={pickerOpen} onPicker={setPickerOpen} onChanged={() => setLocalError(null)} away={away && path.length > 0} onBottom={() => follow('smooth')} touch={mobile || coarse} settings={settings} />
+          pickerOpen={pickerOpen} onPicker={setPickerOpen} onChanged={() => setLocalError(null)} away={away && path.length > 0} onBottom={toBottom} touch={mobile || coarse} settings={settings} />
       </main>
 
       {treeOpen && compact && <div className="ch-scrim is-tree" onClick={() => setTreeOpen(false)} aria-hidden="true" />}

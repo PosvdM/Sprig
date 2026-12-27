@@ -16,6 +16,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from '../e2e/browser.mjs'
+import { pullModels } from '../e2e/ui.mjs'
 import { startViteServer } from '../e2e/vite-server.mjs'
 const require = createRequire(new URL('../../package.json', import.meta.url))
 const { chromium } = require('playwright-core')
@@ -339,8 +340,7 @@ async function main(dav, oldApi, newApi, vite, chromiumBrowser) {
     await d.locator('.sp-note.is-ok', { hasText: KEY_OK }).waitFor({ timeout: 10000 })
     check(!(await d.locator('.sp-note', { hasText: MISMATCH }).count()), 'mismatch warning still shown')
     await openProvider(d, MOVED, '已保存在本机')
-    await d.getByRole('button', { name: '拉取模型' }).click()
-    await d.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor({ timeout: 10000 })
+    await pullModels(app.page)
     check(JSON.stringify(newApi.keys) === JSON.stringify([NEW_KEY]), 'new address keys ' + newApi.keys.length)
     check(oldApi.keys.length === 0, 'old address received a request')
   })
@@ -368,8 +368,7 @@ async function main(dav, oldApi, newApi, vite, chromiumBrowser) {
     await saveAndSync(b)
     await b.locator('.sp-note.is-ok', { hasText: KEY_OK }).waitFor({ timeout: 10000 })
     await openProvider(b, CONFLICT, '已保存在本机')
-    await b.getByRole('button', { name: '拉取模型' }).click()
-    await b.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor({ timeout: 10000 })
+    await pullModels(app.page)
     check(newApi.keys.at(-1) === CONFLICT_KEY_A, 'conflict provider did not use the cloud key')
     check(!newApi.keys.includes(CONFLICT_KEY_B), 'local conflicting key was sent')
     check(dav.requests.some((r) => r.method === 'PUT' && r.status === 204), 'no 204 overwrite')

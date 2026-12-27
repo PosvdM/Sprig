@@ -148,6 +148,47 @@ describe('思考等级', () => {
     expect(topicOf(ctx).reasoningOverrides).toBeUndefined()
   })
 
+  /** 拉取后添加列出的全部模型。 */
+  async function pullAll(ctx: Awaited<ReturnType<typeof setup>>) {
+    const listing = await ctx.engine.fetchModels(ctx.providerId)
+    await ctx.engine.pickModels(ctx.providerId, listing, { add: listing.models, remove: [] })
+  }
+
+  it('拉取只返回列表，选择后才增减模型，没有选的不保存', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    const provider = () => e.getSnapshot().providers[0]
+    e.saveProvider({ ...provider(), models: ['m1', '手填'] })
+    const before = provider()
+    ctx.replies.push(() => Response.json({ data: [{ id: 'm3', reasoning: false }, { id: 'm1', reasoning_levels: ['low'] }, { id: 'm2', reasoning_levels: ['high'] }] }))
+    const listing = await e.fetchModels(ctx.providerId)
+    expect(listing).toEqual({ baseUrl: before.baseUrl, models: ['m1', 'm2', 'm3'], reasoningLevels: { m1: ['low'], m2: ['high'], m3: [] } })
+    expect(provider()).toEqual(before)
+
+    await e.pickModels(ctx.providerId, listing, { add: ['m2'], remove: [] })
+    expect(provider()).toMatchObject({ models: ['m1', '手填', 'm2'], reasoningLevels: { m1: ['low'], m2: ['high'] } })
+    expect(provider().reasoningLevels).not.toHaveProperty('m3')
+    await e.pickModels(ctx.providerId, listing, { add: ['m3', 'm2'], remove: ['m1', '手填'] })
+    expect(provider()).toMatchObject({ models: ['m2', 'm3'], reasoningLevels: { m2: ['high'], m3: [] } })
+    expect(provider().updated).toBeGreaterThan(before.updated)
+    expect((await createEngine(ctx.platform)).getSnapshot().providers[0]).toEqual(provider())
+  })
+
+  it('选择期间服务商改了地址或被删除时，不写入原地址的模型', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    const provider = () => e.getSnapshot().providers.find(p => p.id === ctx.providerId)!
+    ctx.replies.push(() => Response.json([{ id: 'm2' }]))
+    const listing = await e.fetchModels(ctx.providerId)
+    const change = { add: ['m2'], remove: ['m1'] }
+    e.saveProvider({ ...provider(), baseUrl: 'https://new.example.com' })
+    await expect(e.pickModels(ctx.providerId, listing, change)).rejects.toThrow('服务地址已变更')
+    expect(provider().models).toEqual(['m1'])
+    e.saveProvider({ ...provider(), deleted: true })
+    await expect(e.pickModels(ctx.providerId, listing, change)).rejects.toThrow('模型服务不存在')
+    expect(provider()).toMatchObject({ deleted: true, models: ['m1'] })
+  })
+
   it('拉取两种等级列表并保留手填模型，忽略未知等级，按最新能力限制参数', async () => {
     const ctx = await setup()
     const e = ctx.engine
@@ -157,7 +198,7 @@ describe('思考等级', () => {
       { id: 'm3', supported_reasoning_levels: [{ effort: 'max', extra: 'ignore' }, { effort: 'none' }] },
       { id: 'm4', reasoning: false }, { id: 'm5', reasoning_levels: [] }, 'm6',
     ] }))
-    await e.fetchModels(ctx.providerId)
+    await pullAll(ctx)
     expect(provider().models).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6'])
     expect(provider().reasoningLevels).toEqual({ m2: ['low', 'high'], m3: ['none', 'max'], m4: [], m5: [] })
     e.setTopicModel({ providerId: ctx.providerId, model: 'm2' })
@@ -165,7 +206,7 @@ describe('思考等级', () => {
     e.setReasoningEffort('xhigh')
     expect(topicOf(ctx).reasoningOverrides?.[0].effort).toBe('high')
     ctx.replies.push(() => Response.json([{ id: 'm2', reasoning_levels: ['low'] }]), () => text('回答'))
-    await e.fetchModels(ctx.providerId)
+    await pullAll(ctx)
     expect(provider().reasoningLevels).toMatchObject({ m2: ['low'], m4: [], m5: [] })
     await e.send('更新后')
     expect(ctx.calls.at(-1)!.body).not.toHaveProperty('reasoning_effort')
@@ -178,7 +219,7 @@ describe('思考等级', () => {
     const e = ctx.engine
     e.setReasoningEffort('high')
     ctx.replies.push(() => Response.json({ data: [{ id: 'm1', reasoning: false }] }))
-    await e.fetchModels(ctx.providerId)
+    await pullAll(ctx)
     const original = e.getSnapshot().providers[0]
     for (const body of ['<html>', '{}', '{"data":[{"error":true}]}']) {
       ctx.replies.push(() => new Response(body))
@@ -195,7 +236,7 @@ describe('思考等级', () => {
     const e = ctx.engine
     e.saveAssistant({ ...assistantOf(ctx), reasoningEffort: 'low' })
     ctx.replies.push(() => Response.json([{ id: 'm1', reasoning_levels: ['medium', 'low'] }]), () => text('好'))
-    await e.fetchModels(ctx.providerId)
+    await pullAll(ctx)
     e.setReasoningEffort('medium')
     await e.send('请回答')
     const reloaded = (await createEngine(ctx.platform)).getSnapshot()
