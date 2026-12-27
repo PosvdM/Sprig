@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- 添加图片时，系统的菜单里有「拍照」。缺少这一项，点它时系统会结束应用。 -->
+  <key>NSCameraUsageDescription</key>
+  <string>拍照并添加到对话中。</string>
+</dict>
+</plist>
