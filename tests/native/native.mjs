@@ -9,7 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startMockDav } from '../e2e/mock-dav.mjs'
 import { noise, png } from '../e2e/png.mjs'
-import { acceptConfirm, askDeleteMessage } from '../e2e/ui.mjs'
+import { acceptConfirm, askDeleteMessage, pullModels } from '../e2e/ui.mjs'
 const require = createRequire(new URL('../../package.json', import.meta.url))
 const { chromium } = require('playwright-core')
 
@@ -142,8 +142,7 @@ async function run1() {
     await settingsDialog().getByText('已保存', { exact: true }).waitFor({ timeout: 10000 })
     const fetchBtn = settingsDialog().getByRole('button', { name: '拉取模型', exact: true })
     check(await fetchBtn.isEnabled(), '拉取模型 disabled after save')
-    await fetchBtn.click()
-    await settingsDialog().getByText('拉取到 2 个模型').waitFor({ timeout: 10000 })
+    await pullModels(page)
     const chips = await settingsDialog().locator('.sp-chip').allInnerTexts()
     check(chips.join().includes('fake-chat'), 'models missing: ' + chips)
     check(await settingsDialog().locator('.sp-actions .is-primary').isDisabled(), 'form still dirty after fetching models')

@@ -134,7 +134,7 @@ describe('provider address changed on another device', () => {
     expect(imported?.state).toBe('ok')
     expect(imported?.skippedOriginMismatch).toBeUndefined()
     expect(await b.engine.hasKey(p1.id)).toBe(true)
-    expect(await b.engine.fetchModels(p1.id)).toEqual(['fake-model'])
+    expect((await b.engine.fetchModels(p1.id)).models).toEqual(['fake-model'])
     expect(newApi.keys).toEqual([NEW_KEY])
     expect(oldApi.keys).not.toContain(NEW_KEY)
     expect(oldApi.keys).not.toContain(OLD_KEY)

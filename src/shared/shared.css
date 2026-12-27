@@ -637,6 +637,39 @@
   .sp-confirm-actions .sp-btn { flex: 1; min-height: 46px; justify-content: center; }
 }
 
+/* 选择模型：只有列表滚动，搜索框和按钮一直看得见。 */
+.sp-confirm.is-models { width: min(520px, 92vw); max-height: min(680px, calc(100dvh - 32px)); }
+.sp-confirm.is-models[open] { display: flex; flex-direction: column; }
+.is-models .sp-confirm-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.is-models .sp-confirm-body > :not(.sp-pick-list) { flex: none; }
+.is-models .sp-confirm-body > p { margin-bottom: 14px; font-size: 13px; }
+.sp-pick-bar { display: flex; gap: 8px; margin-bottom: 8px; }
+.sp-pick-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--c-line-2); border-radius: var(--r-s); color: var(--c-muted); }
+.sp-pick-search:focus-within { border-color: var(--c-accent); box-shadow: 0 0 0 3px var(--c-accent-soft); }
+.sp-pick-search input { flex: 1; min-width: 0; height: 38px; padding: 0; border: 0; outline: none; font: inherit; color: var(--c-ink); background: none; }
+.sp-pick-search input::placeholder { color: var(--c-muted); }
+.sp-pick-list { flex: 0 1 auto; min-height: 0; margin: 0 -10px 16px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; outline: none; }
+.sp-pick-list label { display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 5px 10px; border-radius: var(--r-s); cursor: pointer; }
+.sp-pick-list label:hover { background: var(--c-hover); }
+.sp-pick-list input { flex: none; width: 17px; height: 17px; margin: 0; accent-color: var(--c-accent); }
+.sp-pick-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sp-pick-list small { flex: none; font-size: 12px; color: var(--c-muted); }
+.sp-pick-list p { margin: 18px 10px; }
+.sp-pick-count { flex: 1; align-self: center; font-variant-numeric: tabular-nums; color: var(--c-muted); }
+@media (max-width: 760px) {
+  .sp-confirm.is-models { width: 100%; max-height: 86dvh; }
+  .sp-pick-search input { height: 42px; font-size: 16px; }
+  .sp-pick-list label { min-height: 46px; }
+  .is-models .sp-confirm-actions .sp-btn { flex: 0 1 auto; min-width: 88px; }
+}
+/* 键盘弹出时留在键盘上方，收起说明，多露出几个模型。变量、data-fit 和 data-tight 由 useKeyboardFit 设置。 */
+:root[data-fit] .is-models { inset-block: var(--view-top) var(--keyboard); max-height: min(680px, calc(100dvh - var(--view-top) - var(--keyboard) - env(safe-area-inset-top, 0px) - 16px)); }
+:root[data-fit] .is-models .sp-confirm-body { padding-bottom: 12px; }
+:root[data-fit] .is-models .sp-confirm-body > p { display: none; }
+:root[data-fit] .sp-pick-bar { margin-top: 12px; }
+/* 横屏的手机只剩一小条，整个窗口一起滚动。 */
+:root[data-tight] .is-models, :root[data-tight] .is-models .sp-confirm-body { display: block; }
+
 /* Shared Pending Output Indicator */
 .sp-pending {
   display: inline-flex;

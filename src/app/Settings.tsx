@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Assistant, Engine, Mode, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
+import type { Assistant, Engine, Mode, ModelListing, Preset, Provider, Row, Snapshot, Tab, Theme } from '../contracts'
 import { ArrowLeft, Bot, Cloud, Palette, Plug, ScrollText, X, type LucideIcon } from 'lucide-react'
 import { defaultPreset } from '../engine'
 import { cleanLevels, effortLabels, isEffort, reasoningOptions } from '../reasoning'
 import { follow, isDirty, refreshProviderDraft } from './draft'
 import { checkAddress, live, originOf, providerNames, uid } from './library'
+import { PickModels, type ModelChange } from './PickModels'
 import { confirmOpen, useConfirm } from '../shared/ConfirmDialog'
 import { useBack } from '../shared/useBack'
 import { useMedia } from '../shared/useMedia'
@@ -232,6 +233,12 @@ export function resolveProviderKeyDraft(
   return { value: keyDraft.value, mismatch: false }
 }
 
+/** 选完模型后的说明。 */
+function pickedNote({ add, remove }: ModelChange): string {
+  const parts = [add.length && `添加 ${add.length} 个`, remove.length && `移除 ${remove.length} 个`].filter(Boolean)
+  return parts.length ? `已${parts.join('、')}模型` : '模型列表没有变化'
+}
+
 const KEY_ORIGIN_CHANGED_NOTE = '服务地址已变更，已清空尚未保存的 API Key，请重新填写。'
 
 async function readKey(engine: Engine, providerId: string): Promise<KeyInfo> {
@@ -248,8 +255,10 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   const [keyDraft, setKeyDraft] = useState<ProviderKeyDraft | null>(null)
   const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [modelInput, setModelInput] = useState('')
+  const [listing, setListing] = useState<ModelListing | null>(null)
   const [busy, setBusy] = useState(false)
   const listId = useId()
+  const listingSeq = useRef(0)
   const keyReadSeq = useRef(0)
   const mountedRef = useRef(true)
 
@@ -284,6 +293,8 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
     setKeyDraft(null)
     setModelInput('')
     setKeyState(null)
+    setListing(null)
+    return () => { listingSeq.current++ }
   }, [d.selected, d.isNew])
 
   // Refresh key status when selection, saved baseUrl, local keyRevision or sync completion changes.
@@ -348,7 +359,7 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
   }
   function addModel(name: string) {
     const value = name.trim()
-    if (!draft || !value || draft.models.includes(value)) return
+    if (!draft || busy || !value || draft.models.includes(value)) return
     update({ models: [...draft.models, value] })
     setModelInput('')
   }
@@ -429,11 +440,25 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
 
   async function fetchModels() {
     if (!draft) return
+    const seq = ++listingSeq.current
     setBusy(true)
     try {
-      const models = await engine.fetchModels(draft.id)
-      const kept = draft.models.some(m => !models.includes(m))
-      d.setNote({ kind: 'ok', text: `拉取到 ${models.length} 个模型${kept ? '，已保留列表中的其他模型' : ''}` })
+      const next = await engine.fetchModels(draft.id)
+      // 等待期间切换了服务商或关闭了设置窗口，就不再打开选择窗口。
+      if (seq !== listingSeq.current) return
+      if (next.models.length) { d.setNote(null); setListing(next) }
+      else d.setNote({ kind: 'error', text: '服务商没有列出模型，请手动填写模型名' })
+    } catch (e) {
+      if (seq === listingSeq.current) d.setNote({ kind: 'error', text: message(e) })
+    } finally { setBusy(false) }
+  }
+
+  async function pickModels(from: ModelListing, change: ModelChange) {
+    if (!d.selected) return
+    setBusy(true)
+    try {
+      await engine.pickModels(d.selected, from, change)
+      d.setNote({ kind: 'ok', text: pickedNote(change) })
     } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
   }
 
@@ -461,16 +486,16 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
               {!d.isNew && (hasKey || staleKey) && <button className="sp-btn" disabled={busy} onClick={clearKey}>清除 Key</button>}
             </div>
           </Field>
-          <Field label="模型" hint={d.isNew || dirty ? '保存后可从服务商拉取模型列表，也可以手动填写模型名。' : '从服务商拉取，或手动填写模型名。'}>
+          <Field label="模型" hint={d.isNew || dirty ? '保存后可从服务商拉取模型列表，也可以手动填写模型名。' : '拉取服务商的模型列表，勾选要使用的，或手动填写模型名。'}>
             <div className="sp-chips">
               {draft.models.map(m => (
-                <span key={m} className="sp-chip">{m}<button aria-label={`移除 ${m}`} onClick={() => update({ models: draft.models.filter(x => x !== m) })}>×</button></span>
+                <span key={m} className="sp-chip">{m}<button aria-label={`移除 ${m}`} disabled={busy} onClick={() => update({ models: draft.models.filter(x => x !== m) })}>×</button></span>
               ))}
               {!draft.models.length && <span className="sp-muted">暂无模型</span>}
             </div>
             <div className="sp-row">
               <input placeholder="手动填写模型名，回车添加" value={modelInput} list={listId} onChange={e => setModelInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addModel(modelInput) } }} />
-              <button className="sp-btn" disabled={!modelInput.trim()} onClick={() => addModel(modelInput)}>添加</button>
+              <button className="sp-btn" disabled={busy || !modelInput.trim()} onClick={() => addModel(modelInput)}>添加</button>
               <button className="sp-btn" disabled={busy || d.isNew || dirty} onClick={fetchModels}>拉取模型</button>
             </div>
           </Field>
@@ -483,6 +508,7 @@ function Providers({ state, engine, syncAt }: { state: Snapshot; engine: Engine;
       )}
     </Layout>
     {confirmDialog}
+    {listing && d.source && <PickModels listing={listing} added={d.source.models} onPick={change => void pickModels(listing, change)} onClose={() => setListing(null)} />}
     </>
   )
 }

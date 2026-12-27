@@ -9,13 +9,20 @@ export const confirmOpen = () => Boolean(document.querySelector('dialog.sp-confi
 
 export type ConfirmRequest = { title: string; body: ReactNode; action: string; danger?: boolean }
 
-/** 应用内的确认框，手机布局里是底部面板。打开后焦点在「取消」上，Esc、点击框外和往下拖都视为取消。 */
-export function ConfirmDialog({ title, body, action, danger = true, disabled, onConfirm, onClose }: ConfirmRequest & {
-  disabled?: boolean
-  onConfirm: () => void
+/**
+ * 应用内的模态框，手机布局里是底部面板。打开后焦点在第一个控件上，Esc、点击框外和往下拖都会关闭。
+ * `children` 收到关闭用的函数。
+ */
+export function Modal({ className = '', title, body, onClose, children }: {
+  className?: string
+  title: string
+  body: ReactNode
   onClose: () => void
+  children: (close: () => void) => ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  /** 按下时就在框外。从搜索框里选字拖到框外再松开，不算点击框外。 */
+  const outside = useRef(false)
   const id = useId()
   useEffect(() => {
     const dialog = ref.current
@@ -29,21 +36,37 @@ export function ConfirmDialog({ title, body, action, danger = true, disabled, on
   useBack(true, close)
   useSheetDrag({ open: true, panelRef: ref, onClose: close })
   return (
-    <dialog ref={ref} className="sp-confirm" aria-labelledby={id + 't'} aria-describedby={id + 'b'}
+    <dialog ref={ref} className={'sp-confirm ' + className} aria-labelledby={id + 't'} aria-describedby={id + 'b'}
       onClose={onClose}
       onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}
-      onClick={e => { if (e.target === ref.current) close() }}>
+      onMouseDown={e => { outside.current = e.target === ref.current }}
+      onClick={e => { if (outside.current && e.target === ref.current) close() }}>
       <div className="sp-confirm-body">
         <div className="sp-sheet-handle" aria-hidden="true" />
         <h2 id={id + 't'}>{title}</h2>
         <p id={id + 'b'}>{body}</p>
+        {children(close)}
+      </div>
+    </dialog>
+  )
+}
+
+/** 确认框。打开后焦点在「取消」上，不点确认按钮就关闭视为取消。 */
+export function ConfirmDialog({ title, body, action, danger = true, disabled, onConfirm, onClose }: ConfirmRequest & {
+  disabled?: boolean
+  onConfirm: () => void
+  onClose: () => void
+}) {
+  return (
+    <Modal title={title} body={body} onClose={onClose}>
+      {close => (
         <div className="sp-confirm-actions">
           <button type="button" className="sp-btn" autoFocus onClick={close}>取消</button>
           <button type="button" className={'sp-btn is-solid' + (danger ? ' is-danger' : '')} disabled={disabled}
             onClick={() => { onConfirm(); close() }}>{action}</button>
         </div>
-      </div>
-    </dialog>
+      )}
+    </Modal>
   )
 }
 

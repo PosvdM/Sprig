@@ -135,7 +135,7 @@ describe('addresses and keys', () => {
   it('fetches models with a bearer key, no redirects, and keeps the key out of the library', async () => {
     const ctx = await setup()
     ctx.replies.push(() => Response.json({ data: [{ id: 'b' }, { id: 'a' }] }))
-    expect(await ctx.engine.fetchModels(ctx.providerId)).toEqual(['a', 'b'])
+    expect(await ctx.engine.fetchModels(ctx.providerId)).toEqual({ baseUrl: 'https://api.example.com', models: ['a', 'b'] })
     expect(ctx.calls[0].url).toBe('https://api.example.com/v1/models')
     expect(ctx.calls[0].init.redirect).toBe('error')
     expect((ctx.calls[0].init.headers as any).Authorization).toBe('Bearer sk-secret-123')

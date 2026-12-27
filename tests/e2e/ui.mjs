@@ -18,6 +18,24 @@ export async function closeSettings(page) {
   await dialog.waitFor({ state: 'hidden' })
 }
 
+/** 点「拉取模型」并返回打开的选择窗口。 */
+export async function openPicker(page) {
+  await page.getByRole('dialog', { name: '设置' }).getByRole('button', { name: '拉取模型', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: '选择模型' })
+  await picker.waitFor({ state: 'visible' })
+  return picker
+}
+
+/** 拉取后选中列出的全部模型。 */
+export async function pullModels(page) {
+  const picker = await openPicker(page)
+  const all = picker.getByRole('button', { name: '全选', exact: true })
+  if (await all.count()) await all.click()
+  await picker.getByRole('button', { name: '确定' }).click()
+  await picker.waitFor({ state: 'hidden' })
+  await page.locator('.sp-note.is-ok', { hasText: /^已添加 \d+ 个模型$|^模型列表没有变化$/ }).waitFor({ state: 'visible' })
+}
+
 /** 打开助手列表并返回浮层。 */
 export async function openAssistants(page) {
   await page.getByRole('button', { name: /^切换助手，当前/ }).click()

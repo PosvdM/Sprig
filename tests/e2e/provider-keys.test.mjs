@@ -6,7 +6,7 @@ import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
-import { acceptConfirm } from './ui.mjs'
+import { acceptConfirm, pullModels } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const USER = 'e2e-keys-user'
@@ -246,8 +246,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await b.dialog.locator('.sp-note.is-ok', { hasText: KEY_OK }).waitFor()
       assert.equal(await b.dialog.locator('.sp-note', { hasText: MISMATCH }).count(), 0)
       await openProvider(b.dialog, MOVED, '已保存在本机')
-      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
-      await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
+      await pullModels(b.page)
 
       // 覆盖已有文件的 PUT 都收到了 204，且同步照常完成。
       assert.ok(dav.puts.filter((s) => s === 204).length >= 2, JSON.stringify(dav.puts))
@@ -356,8 +355,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await keyHint(b.dialog, '已保存在本机')
       assert.equal(await keyInput.getAttribute('placeholder'), '••••••••（已保存）')
 
-      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
-      await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
+      await pullModels(b.page)
       assert.deepEqual(newApi.keys.slice(beforeNewKeys), [NEW_KEY])
       assert.ok(!newApi.keys.includes(TEMP_KEY_A))
       assert.ok(!newApi.keys.includes(OLD_KEY))
@@ -494,8 +492,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       assert.equal(await nameInput.inputValue(), `${DIRTY_NAME} 本地版`)
       assert.equal(await urlInput.inputValue(), `${oldApi.base}/v1`)
 
-      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
-      await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
+      await pullModels(b.page)
       assert.deepEqual(oldApi.keys.slice(beforeOldKeys), [DRAFT_KEY_A])
       assert.deepEqual(newApi.keys.slice(beforeNewKeys), [])
       assert.ok(!newApi.keys.includes(DRAFT_KEY_A))

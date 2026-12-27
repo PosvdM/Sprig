@@ -8,6 +8,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { cors, listen, startMockDav } from './mock-dav.mjs'
+import { pullModels } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const USER = 'e2e-sync-user'
@@ -232,8 +233,7 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
       await b.dialog.locator('.sp-note.is-ok', { hasText: KEY_OK }).waitFor()
       assert.equal(await conflict.count(), 0)
       await openProvider(b.dialog, PROVIDER, '已保存在本机')
-      await b.dialog.getByRole('button', { name: '拉取模型' }).click()
-      await b.dialog.locator('.sp-note.is-ok', { hasText: '拉取到 1 个模型' }).waitFor()
+      await pullModels(b.page)
       assert.deepEqual(api.keys, [KEY_A])
 
       for (const [path, file] of dav.files) if (!path.endsWith('secrets.v1.json')) assert.ok(!file.body.includes('sk-fake'), path)

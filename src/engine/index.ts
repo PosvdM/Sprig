@@ -1057,6 +1057,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (!ok) save()
   }
 
+  /**
+   * The provider a model listing belongs to. It may have been deleted or given another address while
+   * the request was running or the user was picking.
+   */
+  const listedProvider = (providerId: string, baseUrl: string) => {
+    const current = find('providers', providerId)
+    if (!current) throw new SafeError('模型服务不存在')
+    if (current.baseUrl !== baseUrl) throw new SafeError('服务地址已变更，请重新获取模型列表')
+    return current
+  }
+
   const guard = (): boolean => {
     if (busy) fail('正在生成回复，请稍候或先停止')
     return !busy
@@ -1386,23 +1397,22 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         const ids = list.map(item => typeof item === 'string' ? item : item?.id)
         const models = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()))].sort()
         if (list.length && !models.length) throw new SafeError('获取模型列表失败，未找到有效的模型 ID')
-        // The provider may have been edited or deleted while the request was running.
-        const current = find('providers', providerId)
-        if (!current) throw new SafeError('模型服务不存在')
-        if (current.baseUrl !== baseUrl) throw new SafeError('服务地址已变更，请重新获取模型列表')
-        const { reasoningLevels: previous, ...row } = current
-        // 只刷新本次返回的模型。列表可能分页，未返回的模型仍保留已知限制。
-        const refreshed = new Set(models)
-        const retained = Object.entries(previous ?? {}).filter(([id]) => !refreshed.has(id))
-        const merged = [...new Set([...current.models, ...models])]
-        const reasoningLevels = cleanLevels({ ...Object.fromEntries(retained), ...modelLevels(list, models) }, merged)
-        upsert('providers', { ...row, models: merged, ...(reasoningLevels ? { reasoningLevels } : {}), updated: now() })
-        emit()
-        await persist()
-        return models
+        listedProvider(providerId, baseUrl)
+        const reasoningLevels = modelLevels(list, models)
+        return { baseUrl, models, ...(reasoningLevels ? { reasoningLevels } : {}) }
       } catch (e) {
         throw new Error(e instanceof SafeError ? e.message : '获取模型列表失败')
       }
+    },
+    async pickModels(providerId, listing, { add, remove }) {
+      const { reasoningLevels: previous, ...row } = listedProvider(providerId, listing.baseUrl)
+      const models = [...new Set([...row.models.filter((id) => !remove.includes(id)), ...add])]
+      // 列表可能分页，没有列出的模型保留已知限制。
+      const retained = Object.entries(previous ?? {}).filter(([id]) => !listing.models.includes(id))
+      const reasoningLevels = cleanLevels({ ...Object.fromEntries(retained), ...listing.reasoningLevels }, models)
+      upsert('providers', { ...row, models, ...(reasoningLevels ? { reasoningLevels } : {}), updated: now() })
+      emit()
+      if (!(await stored())) throw new Error('保存失败')
     },
     async applyLibrary(incoming) {
       if (busy) throw new Error('正在生成回复，同步结果暂不应用')

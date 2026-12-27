@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { chooseAssistant, closeSettings, currentAssistant, openAssistants, openSettings, preferSideBySide, sendAndWait, versionNumber } from './ui.mjs'
+import { chooseAssistant, closeSettings, currentAssistant, openAssistants, openPicker, openSettings, preferSideBySide, pullModels, sendAndWait, versionNumber } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -148,20 +148,23 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
         await dialog.locator('.sp-list button', { hasText: '云芽' }).click()
         const extra = edit === 'address' ? 'alpha-3' : 'alpha-2'
         mockA.setModels([{ id: model, reasoning_levels: levels }, { id: extra, reasoning: false }])
-        const fetch = dialog.getByRole('button', { name: '拉取模型' })
         if (edit) {
           const gate = Promise.withResolvers()
           await page.route(mockA.baseUrl + '/models', async route => {
             await gate.promise
             await route.continue()
           }, { times: 1 })
-          await fetch.click()
+          const opened = openPicker(page)
           try {
+            await dialog.getByRole('button', { name: '拉取模型' }).and(page.locator(':disabled')).waitFor()
             if (edit === 'address') await address.fill(mockA.baseUrl + '/other')
             else await name.fill('云芽新版')
           } finally { gate.resolve() }
-        } else await fetch.click()
-        await dialog.getByText(/拉取到 2 个模型/).waitFor()
+          const picker = await opened
+          await picker.getByRole('checkbox', { name: extra }).check()
+          await picker.getByRole('button', { name: '确定' }).click()
+          await picker.waitFor({ state: 'hidden' })
+        } else await pullModels(page)
       }
       await refresh(['low'])
       await close()
@@ -220,7 +223,7 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
           { id: 'alpha-fast', supported_reasoning_levels: [{ effort: 'none' }, { effort: 'low' }] },
           { id: 'alpha-basic', reasoning: false },
         ])
-        await dialog.getByRole('button', { name: '拉取模型' }).click()
+        await pullModels(page)
         await dialog.locator('.sp-chip', { hasText: 'alpha-fast' }).waitFor()
         await addAssistant(dialog, { name: '旅行助手', providerName: '云芽', model })
         const defaults = dialog.getByLabel('默认思考等级', { exact: true }).locator('option')
