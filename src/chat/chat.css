@@ -329,6 +329,8 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-topic.is-on > .ch-icon { opacity: 1; }
   .ch-topic.is-on > .ch-topic-main { padding-right: 4px; }
   .ch-topic:is(.is-on, :not(:has(> .ch-icon:is(:focus-visible, .is-on)))) .ch-topic-end { visibility: visible !important; }
+  /* 它就在看大图的关闭按钮下面。关闭后 iOS 把悬停转给它，像是被点过。 */
+  .ch-branch-btn:not(.is-on):hover { background: none; color: var(--c-ink-2); }
 }
 /* 手机弹出键盘时收起输入框下的选项，把高度留给正文。键盘已盖住屏幕底部，不再需要安全区。 */
 @media (hover: none) and (max-width: 760px), (hover: none) and (max-height: 480px) {

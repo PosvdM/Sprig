@@ -2,6 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <!-- 界面只有中文。不声明时，系统的选图菜单、键盘上方的按钮等显示英文。 -->
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+  </array>
   <!-- 添加图片时，系统的菜单里有「拍照」。缺少这一项，点它时系统会结束应用。 -->
   <key>NSCameraUsageDescription</key>
   <string>拍照并添加到对话中。</string>
