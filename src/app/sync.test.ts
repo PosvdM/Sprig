@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Engine, Library, Message, Platform, Snapshot, Topic } from '../contracts'
 import { withKeyAccess } from '../keyAccess'
-import { getKeySyncStatus, KEY_SYNC_STATUS_KEY } from '../sync'
+import { DavError, getKeySyncStatus, KEY_SYNC_STATUS_KEY, type ImageSyncResult } from '../sync'
 import { checkAddress, pickLibrary, providerNames } from './library'
 import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, syncDirectory, syncTarget, type ImagesFn, type KeyFns, type SyncFn } from './sync'
 import { memoryImages } from '../platform/images'
@@ -57,7 +57,7 @@ async function setup(opts: { auto?: boolean; run?: SyncFn; images?: ImagesFn } =
     status: vi.fn<KeyFns['status']>(p => getKeySyncStatus(p)),
     suspend: vi.fn<KeyFns['suspend']>(async () => { suspendedWith.push(platform.secrets.get(SYNC_PASSPHRASE) ?? null) }),
   }
-  const images = vi.fn(opts.images ?? (async () => []))
+  const images = vi.fn<ImagesFn>(opts.images ?? (async () => ({ missing: [] })))
   const ctl = new SyncController(platform, e.engine, run, { configDelay: 100, idleDelay: 50, errorPause: 1000, imageDelay: 300, imageWait: 1800, keys, images })
   return { platform, ...e, run, ctl, keys, images, suspendedWith }
 }
@@ -1253,7 +1253,7 @@ describe('images', () => {
     await vi.advanceTimersByTimeAsync(100)
     expect(t.images).toHaveBeenCalledTimes(2)
 
-    t.images.mockResolvedValue([])
+    t.images.mockResolvedValue({ missing: [] })
     await t.ctl.sync()
     expect(t.images).toHaveBeenCalledTimes(3)
     expect(t.ctl.getStatus().state).toBe('ok')
@@ -1266,7 +1266,7 @@ describe('images', () => {
     const t = await setup({ auto: false, images: async (_p, _c, _m, options) => {
       await new Promise<void>(r => { next = r })
       current.push(options.current())
-      return []
+      return { missing: [] }
     } })
     await t.ctl.start()
     const first = t.ctl.sync()
@@ -1313,35 +1313,86 @@ describe('images', () => {
 
   it('that are on neither side are looked for a few more times', async () => {
     const at: number[] = []
-    const t = await setup({ images: async () => { at.push(Date.now() - began); return ['x'] } })
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return { missing: ['x'] } } })
     const began = Date.now()
     await t.ctl.start()
     await vi.advanceTimersByTimeAsync(60000)
     expect(at).toEqual([0, 300, 900, 2700])
 
     // Another one that is missing starts over; one that arrived is forgotten.
-    t.images.mockResolvedValue(['x', 'y'])
+    t.images.mockResolvedValue({ missing: ['x', 'y'] })
     await t.ctl.sync()
     await vi.advanceTimersByTimeAsync(299)
     expect(t.run).toHaveBeenCalledTimes(5)
-    t.images.mockResolvedValue([])
+    t.images.mockResolvedValue({ missing: [] })
     await vi.advanceTimersByTimeAsync(60000)
     expect(t.run).toHaveBeenCalledTimes(6)
     t.ctl.dispose()
   })
 
   it('are still looked for later when a change made another sync run first', async () => {
-    let finish!: (missing: string[]) => void
+    let finish!: (result: ImageSyncResult) => void
     const t = await setup({ images: () => new Promise(r => { finish = r }) })
     await t.ctl.start()
     await vi.advanceTimersByTimeAsync(0)
     t.set({ providers: [provider('p')] })
-    finish(['x'])
+    finish({ missing: ['x'] })
     await vi.advanceTimersByTimeAsync(100)
     expect(t.run).toHaveBeenCalledTimes(2)
-    finish(['x'])
+    finish({ missing: ['x'] })
     await vi.advanceTimersByTimeAsync(300)
     expect(t.run).toHaveBeenCalledTimes(3)
+    t.ctl.dispose()
+  })
+
+  it('too large for the server are shown and hold up nothing', async () => {
+    const at: number[] = []
+    const tooLarge = new DavError('HTTP_ERROR', '太大', 413)
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return { missing: ['x'], tooLarge } } })
+    const began = Date.now()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.ctl.getStatus()).toMatchObject({ state: 'error', error: '对话已同步，图片没有同步完。太大' })
+    t.set({ providers: [provider('p')] })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(at).toEqual([0, 100, 400, 1200, 3600])
+    t.ctl.dispose()
+  })
+
+  it('left out during the pause follow once it ends', async () => {
+    const at: number[] = []
+    const failure = new DavError('HTTP_ERROR', '空间不足', 507)
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return { missing: [], failure } } })
+    const began = Date.now()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.set({ providers: [provider('p')] })
+    await vi.advanceTimersByTimeAsync(60000)
+    // The sync at 100 left them out, the one at 1000 did not: it needs no other after it failed.
+    expect(at).toEqual([0, 1000])
+    expect(t.run).toHaveBeenCalledTimes(3)
+    t.ctl.dispose()
+  })
+
+  it('that are missing are still looked for after a failure', async () => {
+    const at: number[] = []
+    const failure = new DavError('HTTP_ERROR', '空间不足', 507)
+    const answers = [() => ({ missing: ['x'] }), () => { throw failure }, () => ({ missing: ['x'], failure })]
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return (answers.shift() ?? (() => ({ missing: [] })))() } })
+    const began = Date.now()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(at).toEqual([0, 300, 1300, 3900])
+    t.ctl.dispose()
+  })
+
+  it('that are missing are not looked for forever when the clock is set back', async () => {
+    const t = await setup({ images: async () => ({ missing: ['x'] }) })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(Date.now() - 3600_000)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(t.images).toHaveBeenCalledTimes(5)
     t.ctl.dispose()
   })
 

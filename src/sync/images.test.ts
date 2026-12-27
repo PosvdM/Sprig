@@ -98,12 +98,12 @@ describe('syncImages', () => {
     const [a, b] = [device(dav), device(dav)]
     const [old, recent] = [await a.add('old'), await a.add('recent')]
     const messages = [message([old]), message([recent])]
-    expect(await a.sync(messages)).toEqual([])
+    expect(await a.sync(messages)).toEqual({ missing: [] })
     expect(dav.requests()).toEqual(['PROPFIND', 'MKCOL', `PUT ${short(recent)}`, `PUT ${short(old)}`])
     await a.sync(messages)
     expect(dav.requests()).toEqual(['PROPFIND'])
 
-    expect(await b.sync(messages)).toEqual([])
+    expect(await b.sync(messages)).toEqual({ missing: [] })
     expect(dav.requests()).toEqual(['PROPFIND', `GET ${short(recent)}`, `GET ${short(old)}`])
     expect(b.arrived()).toBe(2)
     for (const id of [old, recent]) expect(await b.bytes(id)).toEqual(await a.bytes(id))
@@ -115,7 +115,7 @@ describe('syncImages', () => {
     const dav = server()
     const a = device(dav)
     await a.add('never sent')
-    expect(await a.sync([message(), message([])])).toEqual([])
+    expect(await a.sync([message(), message([])])).toEqual({ missing: [] })
     expect(dav.requests()).toEqual([])
   })
 
@@ -144,14 +144,14 @@ describe('syncImages', () => {
     const messages = [message([id])]
     dav.files.set(id, (await a.bytes(id)).slice(0, 9))
 
-    expect(await b.sync(messages)).toEqual([id])
-    expect(await b.sync(messages)).toEqual([id])
+    expect(await b.sync(messages)).toEqual({ missing: [id] })
+    expect(await b.sync(messages)).toEqual({ missing: [id] })
     expect(dav.requests()).toEqual(['PROPFIND', `GET ${short(id)}`, 'PROPFIND'])
     expect(b.arrived()).toBe(0)
     expect((await b.images.list()).size).toBe(0)
 
     await a.sync(messages)
-    expect(await b.sync(messages)).toEqual([])
+    expect(await b.sync(messages)).toEqual({ missing: [] })
     expect(await b.bytes(id)).toEqual(await a.bytes(id))
   })
 
@@ -163,9 +163,9 @@ describe('syncImages', () => {
     await a.images.remove(id)
     dav.files.set(id, bytes.slice(0, 9))
     const messages = [message([id])]
-    expect(await a.sync(messages)).toEqual([id])
+    expect(await a.sync(messages)).toEqual({ missing: [id] })
     await a.add('photo')
-    expect(await a.sync(messages)).toEqual([])
+    expect(await a.sync(messages)).toEqual({ missing: [] })
     expect(dav.files.get(id)).toEqual(bytes)
   })
 
@@ -186,9 +186,9 @@ describe('syncImages', () => {
     const messages = [message([id])]
     await a.sync(messages)
     dav.state.answer = (method) => (method === 'GET' ? 404 : undefined)
-    expect(await b.sync(messages)).toEqual([id])
+    expect(await b.sync(messages)).toEqual({ missing: [id] })
     dav.state.answer = () => undefined
-    expect(await b.sync(messages)).toEqual([])
+    expect(await b.sync(messages)).toEqual({ missing: [] })
     expect(await b.bytes(id)).toEqual(await a.bytes(id))
   })
 
@@ -199,9 +199,9 @@ describe('syncImages', () => {
     const id = await a.add('photo')
     const messages = [message([id])]
     dav.files.set(id, (await a.bytes(id)).slice(0, 9))
-    expect(await b.sync(messages)).toEqual([id])
+    expect(await b.sync(messages)).toEqual({ missing: [id] })
     dav.files.set(id, await a.bytes(id))
-    expect(await b.sync(messages)).toEqual([])
+    expect(await b.sync(messages)).toEqual({ missing: [] })
   })
 
   it('downloads a damaged file again in a manual run', async () => {
@@ -210,11 +210,11 @@ describe('syncImages', () => {
     const id = await a.add('photo')
     const messages = [message([id])]
     dav.files.set(id, (await a.bytes(id)).map((byte) => byte ^ 1))
-    expect(await b.sync(messages)).toEqual([id])
+    expect(await b.sync(messages)).toEqual({ missing: [id] })
     // Replaced by the right content of the same size.
     dav.files.set(id, await a.bytes(id))
-    expect(await b.sync(messages)).toEqual([id])
-    expect(await b.sync(messages, { manual: true })).toEqual([])
+    expect(await b.sync(messages)).toEqual({ missing: [id] })
+    expect(await b.sync(messages, { manual: true })).toEqual({ missing: [] })
     expect(await b.bytes(id)).toEqual(await a.bytes(id))
   })
 
@@ -222,7 +222,7 @@ describe('syncImages', () => {
     const dav = server()
     const [a, b] = [device(dav), device(dav)]
     const [here, elsewhere] = [await a.add('here'), await b.add('elsewhere')]
-    expect(await a.sync([message([here, elsewhere])])).toEqual([elsewhere])
+    expect(await a.sync([message([here, elsewhere])])).toEqual({ missing: [elsewhere] })
   })
 
   it('reads listings of different servers', async () => {
@@ -238,7 +238,7 @@ describe('syncImages', () => {
     ]
     for (const entry of entries) {
       dav.state.entry = entry
-      expect(await a.sync([message(ids)])).toEqual([])
+      expect(await a.sync([message(ids)])).toEqual({ missing: [] })
       expect(dav.requests()).toEqual(['PROPFIND'])
     }
   })
@@ -268,7 +268,9 @@ describe('syncImages', () => {
     const [first, large, last] = [await a.add('1'), await a.add('2'), await a.add('3')]
     dav.requests()
     dav.state.answer = (method, name) => (method === 'PUT' && name === large ? 413 : undefined)
-    await expect(a.sync([message([first, large, last, theirs])])).rejects.toThrow('超过服务器允许的大小（HTTP 413）')
+    const { failure, tooLarge } = await a.sync([message([first, large, last, theirs])])
+    expect(tooLarge?.message).toContain('超过服务器允许的大小（HTTP 413）')
+    expect(failure).toBeUndefined()
     expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(first)}`, `PUT ${short(large)}`, `PUT ${short(last)}`, `GET ${short(theirs)}`])
     expect(a.arrived()).toBe(1)
   })
@@ -279,12 +281,12 @@ describe('syncImages', () => {
     const [large, small] = [await a.add('large'), await a.add('small')]
     const messages = [message([large, small])]
     dav.state.answer = (method, name) => (method === 'PUT' && name === large ? 413 : undefined)
-    const error = 'HTTP 413'
-    await expect(a.sync(messages)).rejects.toThrow(error)
+    const refused = { missing: [], tooLarge: { status: 413 } }
+    expect(await a.sync(messages)).toMatchObject(refused)
     expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(large)}`, `PUT ${short(small)}`])
-    await expect(a.sync(messages)).rejects.toThrow(error)
+    expect(await a.sync(messages)).toMatchObject(refused)
     expect(dav.requests()).toEqual(['PROPFIND'])
-    await expect(a.sync(messages, { manual: true })).rejects.toThrow(error)
+    expect(await a.sync(messages, { manual: true })).toMatchObject(refused)
     expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(large)}`])
     dav.state.answer = () => undefined
     await a.sync(messages, { manual: true })
@@ -298,9 +300,9 @@ describe('syncImages', () => {
     const [bad, ...good] = [await a.add('1'), await a.add('2'), await a.add('3')]
     const messages = [message([bad, ...good])]
     dav.state.answer = (method, name) => (method === 'PUT' && name === bad ? 500 : undefined)
-    await expect(a.sync(messages)).rejects.toMatchObject({ status: 500 })
+    expect(await a.sync(messages)).toMatchObject({ failure: { status: 500 } })
     expect(dav.files.size).toBe(0)
-    await expect(a.sync(messages)).rejects.toMatchObject({ status: 500 })
+    expect(await a.sync(messages)).toMatchObject({ failure: { status: 500 } })
     expect([...dav.files.keys()]).toEqual(good)
   })
 
@@ -314,13 +316,14 @@ describe('syncImages', () => {
     dav.requests()
 
     dav.state.answer = (method) => (method === 'PUT' ? 507 : undefined)
-    await expect(a.sync(messages)).rejects.toThrow('WebDAV 存储空间不足（HTTP 507）')
+    expect((await a.sync(messages)).failure?.message).toBe('WebDAV 存储空间不足（HTTP 507）')
     expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(ours[0])}`, `GET ${short(theirs[0])}`, `GET ${short(theirs[1])}`])
 
     dav.state.answer = (method) => (method === 'GET' ? 0 : undefined)
-    const error = await device(dav).sync(messages).catch((e: Error) => e)
-    expect(error).toMatchObject({ code: 'NETWORK_ERROR' })
-    expect(String(error)).not.toContain('dav')
+    const { failure, missing } = await device(dav).sync(messages)
+    expect(missing).toEqual(ours)
+    expect(failure).toMatchObject({ code: 'NETWORK_ERROR' })
+    expect(String(failure)).not.toContain('dav')
     expect(dav.requests()).toEqual(['PROPFIND', `GET ${short(theirs[0])}`])
 
     dav.state.answer = (method) => (method === 'PROPFIND' ? 405 : undefined)
@@ -339,6 +342,6 @@ describe('syncImages', () => {
     dav.state.answer = (method) => { current = method !== 'PUT'; return undefined }
     await a.sync(messages, { current: () => current })
     expect(dav.requests()).toEqual(['PROPFIND', `PUT ${short(ids[0])}`])
-    expect(await b.sync(messages)).toEqual([ids[1]])
+    expect(await b.sync(messages)).toEqual({ missing: [ids[1]] })
   })
 })

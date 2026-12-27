@@ -13,6 +13,15 @@ export type ImageSyncOptions = {
   manual?: boolean
 }
 
+export type ImageSyncResult = {
+  /** 本机和云端都没有的图片，可能正由另一台设备上传。 */
+  missing: string[]
+  /** 有图片因太大没有传成。自动同步不再传它，也不影响其他图片。 */
+  tooLarge?: DavError
+  /** 因其他原因没有传成的第一个错误，过一会儿可以再试。 */
+  failure?: DavError
+}
+
 /**
  * 本次运行中重传过的云端文件，和下载后发现内容不对的云端文件，以及当时的大小。大小没变就不再传，
  * 否则服务器报告的大小不准，或文件已损坏时，每次同步都要传一遍。
@@ -25,11 +34,12 @@ const refused = new Map<string, DavError>()
 /**
  * 删除云端不再使用的图片，再上传和下载 `messages` 用到的图片，新消息的先传。
  *
- * 返回本机和云端都没有的图片，它们可能正由另一台设备上传。有图片没有传成时，其余的传完后抛出第一个 `DavError`。
+ * 有图片没有传成时，在结果里说明原因。列不出云端的图片时抛出 `DavError`。
  */
-export async function syncImages(platform: Platform, config: Dav, messages: readonly Message[], { current, onArrived, manual }: ImageSyncOptions): Promise<string[]> {
+export async function syncImages(platform: Platform, config: Dav, messages: readonly Message[], { current, onArrived, manual }: ImageSyncOptions): Promise<ImageSyncResult> {
   const rows = messages.filter((m) => m.images?.length).sort((a, b) => b.updated - a.updated)
-  if (!rows.length || !current()) return []
+  const result: ImageSyncResult = { missing: [] }
+  if (!rows.length || !current()) return result
   const imagesOf = (deleted: boolean) => new Set(rows.filter((m) => !!m.deleted === deleted).flatMap((m) => m.images ?? []))
   const used = [...imagesOf(false)]
 
@@ -48,8 +58,7 @@ export async function syncImages(platform: Platform, config: Dav, messages: read
   // 上传中断时，有的服务器会留下不完整的文件。
   const isIncomplete = (id: string) => remote.get(id) !== undefined && remote.get(id) !== local.get(id)
 
-  let failure: DavError | undefined
-  /** 逐张处理，记下第一个错误。`stops` 判断后面的图片会不会也遇到这个错误。 */
+  /** 逐张处理，记下错误。`stops` 判断后面的图片会不会也遇到这个错误，太大的只影响这一张。 */
   const each = async (ids: string[], work: (id: string) => Promise<void>, stops: (status: number) => boolean) => {
     for (const id of ids) {
       if (!current()) return
@@ -57,8 +66,11 @@ export async function syncImages(platform: Platform, config: Dav, messages: read
         await work(id)
       } catch (error) {
         if (!(error instanceof DavError)) throw error
-        failure ??= error
-        if (!error.status || stops(error.status)) return
+        if (error.status === 413) result.tooLarge ??= error
+        else {
+          result.failure ??= error
+          if (!error.status || stops(error.status)) return
+        }
       }
     }
   }
@@ -81,18 +93,16 @@ export async function syncImages(platform: Platform, config: Dav, messages: read
     }
     refused.delete(url)
     uploaded.set(url, remote.get(id))
-  }, (status) => status !== 413)
+  }, () => true)
 
   const absent = used.filter((id) => !local.has(id))
-  const missing = absent.filter((id) => !remote.has(id) || (!manual && isUnchanged(id, damaged)))
-  await each(absent.filter((id) => !missing.includes(id)), async (id) => {
+  result.missing = absent.filter((id) => !remote.has(id) || (!manual && isUnchanged(id, damaged)))
+  await each(absent.filter((id) => !result.missing.includes(id)), async (id) => {
     const { status, saved } = await davGetImage(platform, imagesUrl + id, authHeader, id)
     if (saved) return onArrived()
     // 列出后又被删除的（404），以后可能重新上传。不知道大小时，看不出文件有没有换过。
     if (status === 200 && remote.get(id) !== undefined) damaged.set(imagesUrl + id, remote.get(id))
-    missing.push(id)
+    result.missing.push(id)
   }, (status) => status < 400 || [401, 429, 503].includes(status))
-
-  if (failure) throw failure
-  return missing
+  return result
 }

@@ -1,6 +1,6 @@
 import type { Dav, Engine, Library, Message, Platform, Row, Snapshot } from '../contracts'
 import { withKeyAccess } from '../keyAccess'
-import type { ImageSyncOptions, KeySyncStatus, SyncRunOptions } from '../sync'
+import type { ImageSyncOptions, ImageSyncResult, KeySyncStatus, SyncRunOptions } from '../sync'
 import { syncAddressInput, syncFolderUrl } from '../sync/folder'
 import { checkAddress, originOf, pickLibrary } from './library'
 
@@ -16,7 +16,7 @@ export type KeyFns = {
   suspend(platform: Platform): Promise<void>
 }
 /** See `syncImages`. */
-export type ImagesFn = (platform: Platform, config: Dav, messages: readonly Message[], options: ImageSyncOptions) => Promise<string[]>
+export type ImagesFn = (platform: Platform, config: Dav, messages: readonly Message[], options: ImageSyncOptions) => Promise<ImageSyncResult>
 export type SyncOptions = { configDelay: number; idleDelay: number; errorPause: number; imageDelay: number; imageWait: number; disabled: boolean; keys: KeyFns; images: ImagesFn }
 /**
  * Which of the two sync secrets this device holds for the saved sync target. `legacyPassword` and
@@ -197,9 +197,10 @@ function describe(error: unknown) {
  *   once the pause ends and the engine is idle.
  * - Images follow once the library is applied. Between two images a run gives way to a requested
  *   sync, which goes on with the rest. A failure is shown but does not pause the library: automatic
- *   runs only leave the images out for `errorPause` ms. While an image is on neither side, the device
- *   that sent it may still be uploading it: sync runs again after `imageDelay` ms, then each time
- *   twice as long as the image has been missing, until that reaches `imageWait` ms.
+ *   runs only leave the images out for `errorPause` ms, and if one did, another follows after that.
+ *   An image too large for the server is shown too, but does not pause anything. While an image is on
+ *   neither side, the device that sent it may still be uploading it: sync runs again after `imageDelay`
+ *   ms, then each time twice as long as the image has been missing, until that reaches `imageWait` ms.
  * - Changing the sync target (see `syncTarget`), the normalized WebDAV directory, a password, or
  *   turning sync off makes a running sync stale: it never reads the secrets saved afterwards, its
  *   library result is neither applied nor shown, and its API Key part stops writing on this device
@@ -228,6 +229,8 @@ export class SyncController {
   private key: KeySyncStatus | null | undefined
   private imageError: string | null = null
   private imagesPausedUntil = 0
+  // An automatic run left the images out during the pause.
+  private imagesLeftOut = false
   // The images that were on neither side in the last run that looked for them, and since when.
   private missing = new Map<string, number>()
   private saving: Promise<unknown> = Promise.resolve()
@@ -525,6 +528,7 @@ export class SyncController {
       this.dirty = false
       this.imageError = null
       this.imagesPausedUntil = 0
+      this.imagesLeftOut = false
       this.missing.clear()
     }
     if (passphraseChanged) {
@@ -642,23 +646,36 @@ export class SyncController {
    * meanwhile is still on the server, so its images stay until the next sync has uploaded the deletion.
    */
   private async syncImages(config: Dav, messages: Message[], manual: boolean, stale: () => boolean): Promise<void> {
-    if (!manual && Date.now() < this.imagesPausedUntil) return
-    let missing: string[] = []
-    let error: string | null = null
+    this.imagesLeftOut = !manual && Date.now() < this.imagesPausedUntil
+    if (this.imagesLeftOut) return
+    let missing: string[] | undefined
+    let tooLarge: unknown
+    let failure: unknown
     try {
-      missing = await this.options.images(this.platform, config, messages, {
+      ({ missing, tooLarge, failure } = await this.options.images(this.platform, config, messages, {
         current: () => !stale() && this.pending === 'none',
         onArrived: () => this.engine.imagesArrived(),
         manual,
-      })
+      }))
     } catch (e) {
-      error = `对话已同步，图片没有同步完。${describe(e)}`
+      failure = e
     }
     if (stale()) return
     const now = Date.now()
-    this.imageError = error
-    this.imagesPausedUntil = error ? now + this.options.errorPause : 0
-    this.missing = new Map(missing.map(id => [id, this.missing.get(id) ?? now]))
+    const error = failure ?? tooLarge
+    this.imageError = error ? `对话已同步，图片没有同步完。${describe(error)}` : null
+    this.imagesPausedUntil = failure ? now + this.options.errorPause : 0
+    // The clock may have been set back since.
+    if (missing) this.missing = new Map(missing.map(id => [id, Math.min(now, this.missing.get(id) ?? now)]))
+  }
+
+  /** In how many ms an automatic run should turn to the images again, undefined when there is no need. */
+  private imagesDue(): number | undefined {
+    const now = Date.now()
+    const paused = Math.max(0, this.imagesPausedUntil - now)
+    if (this.imagesLeftOut) return paused
+    const waited = now - Math.max(...this.missing.values())
+    return waited < this.options.imageWait ? Math.max(this.options.imageDelay, waited * 2, paused) : undefined
   }
 
   /** Runs a sync now. Manual calls ignore the error pause. */
@@ -779,9 +796,9 @@ export class SyncController {
           } else if (this.waitIdle === 'none') {
             this.waitIdle = 'auto'
           }
-        } else if (this.missing.size) {
-          const waited = Date.now() - Math.max(...this.missing.values())
-          if (waited < this.options.imageWait) this.schedule(Math.max(this.options.imageDelay, waited * 2))
+        } else {
+          const due = this.imagesDue()
+          if (due !== undefined) this.schedule(due)
         }
       }
     }
