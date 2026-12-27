@@ -667,11 +667,11 @@
 :root[data-fit] .is-models .sp-confirm-body { padding-bottom: 12px; }
 :root[data-fit] .is-models .sp-confirm-body > p { display: none; }
 :root[data-fit] .is-models h2 { margin-bottom: 12px; }
-/* 横屏的手机很矮，按钮已和搜索框排在同一行（见 PickModels.tsx），搜索时标题和说明也收起。 */
+/* 横屏的手机很矮，按钮已和搜索框排在同一行（见 PickModels.tsx），标题和说明一直收起。如果只在搜索时收起，按下时搜索框失去焦点，内容随即下移，松开时已不在原来的按钮上，这次点按无效。 */
 @media (max-height: 480px) and (min-width: 480px) {
   .sp-confirm.is-models { max-height: calc(var(--room) - 16px); }
   .is-models .sp-confirm-body { padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
-  .is-models .sp-confirm-body:has(.sp-pick-search :focus) > :is(h2, p) { display: none; }
+  .is-models .sp-confirm-body > :is(h2, p) { display: none; }
   .sp-pick-search input { font-size: 16px; }
   .sp-pick-list { margin-bottom: 0; }
 }

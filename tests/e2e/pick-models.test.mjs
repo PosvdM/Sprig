@@ -253,6 +253,11 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
     await fits(390, 3)
     await report(232)
     await fits(390 - 232, 1.5)
+    // 搜索后点一次就勾选。按下时搜索框失去焦点，窗口里的内容不能移位，否则松开时手指下已是别的
+    await picker.getByLabel('搜索模型').fill('sonnet')
+    await row(picker, 'claude/sonnet').tap()
+    assert.equal(await row(picker, 'claude/sonnet').isChecked(), true)
+    await picker.getByLabel('搜索模型').fill('')
     await report(0)
     // 旧版 Android WebView 的页面跟着变矮
     await page.setViewportSize({ width: 844, height: 126 })
@@ -261,9 +266,10 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
     await page.setViewportSize({ width: 667, height: 320 })
     await picker.locator('.sp-pick-list').evaluate((el) => el.focus())
     await fits(320, 3)
-    await page.setViewportSize({ width: 390, height: 844 })
+    await picker.getByLabel('搜索模型').focus()
     await apply.tap()
     await picker.waitFor({ state: 'hidden' })
+    await page.setViewportSize({ width: 390, height: 844 })
 
     // 列表在顶部时，从列表往下拖也能关闭
     await page.waitForTimeout(500)
