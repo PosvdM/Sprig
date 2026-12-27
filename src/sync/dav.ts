@@ -410,7 +410,7 @@ export async function davListImages(
       if (isImageId(id)) sizes.set(id, size ? Number(size) : undefined)
     }
     pages.add(page)
-    page = /<[^>?]*(\?[^>]*)>\s*;[^,]*\brel="?next\b/i.exec(res.headers.get('link') ?? '')?.[1]
+    page = /<[^>?]*(\?[^>]*)>\s*;[^,]*\brel="?next(?![\w-])/i.exec(res.headers.get('link') ?? '')?.[1]
   }
   return sizes
 }

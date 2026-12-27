@@ -9,7 +9,7 @@ export type ImageSyncOptions = {
   current: IsCurrent
   /** 每下载好一张图调用一次。 */
   onArrived: () => void
-  /** 手动同步：上次因太大被拒绝的图片再传一次。 */
+  /** 手动同步：因太大被拒绝的图片再传一次，内容不对的再下载一次。 */
   manual?: boolean
 }
 
@@ -84,7 +84,7 @@ export async function syncImages(platform: Platform, config: Dav, messages: read
   }, (status) => status !== 413)
 
   const absent = used.filter((id) => !local.has(id))
-  const missing = absent.filter((id) => !remote.has(id) || isUnchanged(id, damaged))
+  const missing = absent.filter((id) => !remote.has(id) || (!manual && isUnchanged(id, damaged)))
   await each(absent.filter((id) => !missing.includes(id)), async (id) => {
     const { status, saved } = await davGetImage(platform, imagesUrl + id, authHeader, id)
     if (saved) return onArrived()

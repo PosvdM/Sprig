@@ -1282,6 +1282,35 @@ describe('images', () => {
     t.ctl.dispose()
   })
 
+  it('do not hold up a requested sync when they fail', async () => {
+    let fail!: () => void
+    const t = await setup({ auto: false, images: () => new Promise((_, reject) => { fail = () => reject(new Error('空间不足')) }) })
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    void t.ctl.sync()
+    fail(); await first
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.images).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+
+  it('follow what was uploaded, not what changed here since', async () => {
+    const live = message('m')
+    const gone = message('m', 2, { deleted: true })
+    const t = await setup({ auto: false })
+    t.set({ messages: [live] })
+    // Deleted here while the sync was running, so merging its result keeps the deletion.
+    vi.mocked(t.engine.applyLibrary).mockImplementationOnce(async () => t.set({ messages: [gone] }))
+    await t.ctl.start()
+    await t.ctl.sync()
+    expect(t.images.mock.calls[0][2]).toEqual([live])
+    await t.ctl.sync()
+    expect(t.images.mock.calls[1][2]).toEqual([gone])
+    t.ctl.dispose()
+  })
+
   it('that are on neither side are looked for a few more times', async () => {
     const at: number[] = []
     const t = await setup({ images: async () => { at.push(Date.now() - began); return ['x'] } })

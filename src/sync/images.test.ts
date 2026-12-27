@@ -204,6 +204,20 @@ describe('syncImages', () => {
     expect(await b.sync(messages)).toEqual([])
   })
 
+  it('downloads a damaged file again in a manual run', async () => {
+    const dav = server()
+    const [a, b] = [device(dav), device(dav)]
+    const id = await a.add('photo')
+    const messages = [message([id])]
+    dav.files.set(id, (await a.bytes(id)).map((byte) => byte ^ 1))
+    expect(await b.sync(messages)).toEqual([id])
+    // Replaced by the right content of the same size.
+    dav.files.set(id, await a.bytes(id))
+    expect(await b.sync(messages)).toEqual([id])
+    expect(await b.sync(messages, { manual: true })).toEqual([])
+    expect(await b.bytes(id)).toEqual(await a.bytes(id))
+  })
+
   it('returns images that neither side has', async () => {
     const dav = server()
     const [a, b] = [device(dav), device(dav)]

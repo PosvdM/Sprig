@@ -637,13 +637,16 @@ export class SyncController {
     }, delay)
   }
 
-  /** Transfers the images of the applied library. */
-  private async syncImages(config: Dav, manual: boolean, stale: () => boolean): Promise<void> {
+  /**
+   * Transfers the images of `messages`, the library that is now on the server. A message deleted here
+   * meanwhile is still on the server, so its images stay until the next sync has uploaded the deletion.
+   */
+  private async syncImages(config: Dav, messages: Message[], manual: boolean, stale: () => boolean): Promise<void> {
     if (!manual && Date.now() < this.imagesPausedUntil) return
     let missing: string[] = []
     let error: string | null = null
     try {
-      missing = await this.options.images(this.platform, config, this.engine.getSnapshot().messages, {
+      missing = await this.options.images(this.platform, config, messages, {
         current: () => !stale() && this.pending === 'none',
         onArrived: () => this.engine.imagesArrived(),
         manual,
@@ -741,7 +744,7 @@ export class SyncController {
       if (stale()) return
       this.key = key && key.state !== 'idle' ? key : null
       this.pausedUntil = 0
-      await this.syncImages(config, manual, stale)
+      await this.syncImages(config, merged.messages, manual, stale)
       if (stale()) return
       this.publish({ ...(this.imageError ? { state: 'error', error: this.imageError } : { state: 'ok' }), at: Date.now() })
     } catch (error) {
@@ -764,9 +767,11 @@ export class SyncController {
       if (!this.disposed) {
         const next = this.pending
         this.pending = 'none'
-        if (next === 'manual' && this.status.state !== 'error') {
+        // Images that failed do not hold up the next sync.
+        const failed = this.status.state === 'error' && this.status.error !== this.imageError
+        if (next === 'manual' && !failed) {
           this.later(0, true)
-        } else if (this.status.state === 'error') {
+        } else if (failed) {
           if (this.dirty) this.schedule(0, true)
         } else if (next === 'auto' || this.dirty) {
           if (!this.engine.getSnapshot().busy) {
