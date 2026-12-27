@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::async_runtime::{spawn, spawn_blocking, JoinHandle};
 use tauri::http::{header, Response, StatusCode};
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -59,12 +60,20 @@ impl Images {
         content_type(id).map(|_| self.dir.join(id)).ok_or_else(|| ErrorKind::InvalidInput.into())
     }
 
-    pub fn list(&self) -> io::Result<Vec<String>> {
-        let mut ids = Vec::new();
+    /// 每张图片的 id 和字节数。
+    pub fn list(&self) -> io::Result<Vec<(String, u64)>> {
+        let mut images = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
-            ids.extend(entry?.file_name().into_string().ok().filter(|id| content_type(id).is_some()));
+            let entry = entry?;
+            if let Some(id) = entry.file_name().to_str().filter(|id| content_type(id).is_some()) {
+                images.push((id.to_owned(), entry.metadata()?.len()));
+            }
         }
-        Ok(ids)
+        Ok(images)
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.path(id).is_ok_and(|path| path.is_file())
     }
 
     /// 写完临时文件再改名，中途退出时不会留下残缺的图片。
@@ -76,6 +85,16 @@ impl Images {
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(temp, path)
+    }
+
+    /// 保存下载的图片。内容与 id 不符时不保存，返回 `false`。
+    fn put_checked(&self, id: &str, bytes: &[u8]) -> io::Result<bool> {
+        let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let matches = id.split_once('.').is_some_and(|(name, _)| name == hash);
+        if matches {
+            self.put(id, bytes)?;
+        }
+        Ok(matches)
     }
 
     pub fn remove(&self, id: &str) -> io::Result<()> {
@@ -149,8 +168,9 @@ enum Event {
 }
 
 type Events = Channel<InvokeResponseBody>;
+type Fallible<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
-fn emit(events: &Events, event: Event) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn emit(events: &Events, event: Event) -> Fallible<()> {
     Ok(events.send(InvokeResponseBody::Json(serde_json::to_string(&event)?))?)
 }
 
@@ -178,23 +198,42 @@ impl Requests {
 }
 
 /// 地址限制与 `capabilities/default.json` 中 `tauri-plugin-http` 的相同，重定向由网页拒绝。
-async fn send(app: &AppHandle, request: Request, events: &Events) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let url = reqwest::Url::parse(&request.url)?;
+fn request(method: &str, url: &str, headers: &HashMap<String, String>) -> Fallible<reqwest::RequestBuilder> {
+    let url = reqwest::Url::parse(url)?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
         return Err("地址不在允许范围内".into());
     }
-    let images = app.clone();
-    let body = spawn_blocking(move || images.state::<Images>().body(request.body)).await??;
-    let mut response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("Sprig/", env!("CARGO_PKG_VERSION")))
-        .build()?
-        .request(request.method.parse()?, url)
-        .headers((&request.headers).try_into()?)
-        .body(body)
-        .send()
-        .await?;
+        .build()?;
+    Ok(client.request(method.parse()?, url).headers(headers.try_into()?))
+}
+
+/// 下载的结果，与 `src/contracts.ts` 的 `ImageStore.receive` 对应。
+#[derive(Serialize)]
+pub struct Received {
+    status: u16,
+    saved: bool,
+}
+
+/// 下载一张图片存到本机。
+pub async fn receive(app: AppHandle, id: String, url: String, headers: HashMap<String, String>) -> Fallible<Received> {
+    let response = request("GET", &url, &headers)?.send().await?;
+    let status = response.status().as_u16();
+    let saved = status == 200 && {
+        let bytes = response.bytes().await?;
+        spawn_blocking(move || app.state::<Images>().put_checked(&id, &bytes)).await??
+    };
+    Ok(Received { status, saved })
+}
+
+async fn send(app: &AppHandle, Request { method, url, headers, body }: Request, events: &Events) -> Fallible<()> {
+    let builder = request(&method, &url, &headers)?;
+    let images = app.clone();
+    let body = spawn_blocking(move || images.state::<Images>().body(body)).await??;
+    let mut response = builder.body(body).send().await?;
     let status = response.status().as_u16();
     // 网页的 `Response` 只接受这个范围内的状态。
     if !(200..=599).contains(&status) {
@@ -232,9 +271,10 @@ mod tests {
 
         let images = Images::open(dir.clone()).unwrap();
         assert!(!dir.join("half.tmp").exists());
-        let mut ids = images.list().unwrap();
-        ids.sort();
-        assert_eq!(ids, [a.clone(), b.clone()]);
+        let mut all = images.list().unwrap();
+        all.sort();
+        assert_eq!(all, [(a.clone(), 3), (b.clone(), 4)]);
+        assert!(images.has(&a) && !images.has(&id('c', "png")));
 
         let found = images.serve(&a);
         assert_eq!(found.headers()[header::CONTENT_TYPE], "image/jpeg");
@@ -249,7 +289,14 @@ mod tests {
 
         images.remove(&a).unwrap();
         images.remove(&a).unwrap();
-        assert_eq!(images.list().unwrap(), [b]);
+        assert_eq!(images.list().unwrap(), [(b.clone(), 4)]);
+
+        // "abc" 的 SHA-256。
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.gif";
+        assert!(!images.put_checked(abc, b"abd").unwrap());
+        assert!(images.put_checked(abc, b"abc").unwrap());
+        assert_eq!(images.serve(abc).body(), b"abc");
+        assert_eq!(images.list().unwrap().len(), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -261,6 +308,7 @@ mod tests {
         for id in bad {
             assert!(images.path(&id).is_err(), "{id}");
             assert!(images.remove(&id).is_err(), "{id}");
+            assert!(!images.has(&id), "{id}");
             assert_eq!(images.serve(&id).status(), StatusCode::NOT_FOUND);
         }
     }
@@ -276,5 +324,6 @@ mod tests {
         assert_eq!(parts, [("t", false), (".gif", true), (".gif", false)]);
         assert_eq!(serde_json::to_string(&Event::Head { status: 201, headers: vec![("etag".into(), "1".into())] }).unwrap(), r#"{"status":201,"headers":[["etag","1"]]}"#);
         assert_eq!(serde_json::to_string(&Event::End { ok: true }).unwrap(), r#"{"ok":true}"#);
+        assert_eq!(serde_json::to_string(&Received { status: 200, saved: true }).unwrap(), r#"{"status":200,"saved":true}"#);
     }
 }

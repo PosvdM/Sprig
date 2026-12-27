@@ -6,6 +6,8 @@ mod keyboard;
 mod secret;
 mod store;
 
+use std::collections::HashMap;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::Manager;
@@ -33,9 +35,15 @@ fn secret_set(name: String, value: Option<String>) -> CmdResult<()> {
     secret::set(&name, value.as_deref()).map_err(|_| "系统凭据写入失败".to_string())
 }
 
+/// 每张图片的 id 和字节数。
 #[tauri::command(async)]
-fn image_list(images: tauri::State<'_, images::Images>) -> CmdResult<Vec<String>> {
+fn image_list(images: tauri::State<'_, images::Images>) -> CmdResult<Vec<(String, u64)>> {
     images.list().map_err(|_| "图片读取失败".to_string())
+}
+
+#[tauri::command(async)]
+fn image_has(images: tauri::State<'_, images::Images>, id: String) -> bool {
+    images.has(&id)
 }
 
 /// `data` 是 Base64。
@@ -60,6 +68,12 @@ fn image_send(
     events: Channel<InvokeResponseBody>,
 ) {
     requests.start(app, id, request, events);
+}
+
+/// 下载图片存到本机。内容与 `id` 不符时不保存。
+#[tauri::command]
+async fn image_receive(app: tauri::AppHandle, id: String, url: String, headers: HashMap<String, String>) -> CmdResult<images::Received> {
+    images::receive(app, id, url, headers).await.map_err(|_| "图片下载失败".to_string())
 }
 
 #[tauri::command(async)]
@@ -119,10 +133,12 @@ pub fn run() {
             secret_get,
             secret_set,
             image_list,
+            image_has,
             image_put,
             image_remove,
             image_send,
-            image_cancel
+            image_cancel,
+            image_receive
         ])
         .run(tauri::generate_context!())
         .expect("Sprig 启动失败");

@@ -243,10 +243,10 @@ describe('stored images', () => {
     ctx.engine.newTopic()
     await ctx.engine.send('删掉', [deleted, shared])
     ctx.engine.deleteTopic(ctx.engine.getSnapshot().topicId)
-    expect((await ctx.platform.images.list()).sort()).toEqual([kept, unsent, deleted, shared].sort())
+    expect([...(await ctx.platform.images.list()).keys()].sort()).toEqual([kept, unsent, deleted, shared].sort())
     await new Promise((resolve) => setTimeout(resolve, 0))
     await restart(ctx)
-    expect((await ctx.platform.images.list()).sort()).toEqual([kept, shared].sort())
+    expect([...(await ctx.platform.images.list()).keys()].sort()).toEqual([kept, shared].sort())
   })
 
   it('a start succeeds when they cannot be listed', async () => {

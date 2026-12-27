@@ -403,7 +403,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
   // Images that only deleted messages use, or that were added but never sent, are removed here, where no draft can hold one.
   try {
     const used = new Set(live(lib.messages).flatMap((m) => m.images ?? []))
-    await Promise.all((await platform.images.list()).filter((image) => !used.has(image)).map((image) => platform.images.remove(image)))
+    await Promise.all([...(await platform.images.list()).keys()].filter((image) => !used.has(image)).map((image) => platform.images.remove(image)))
   } catch {
     // Left for the next start.
   }
@@ -1038,7 +1038,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     try {
       const images = [...context.images, ...turn.images]
       if (images.length) {
-        const have = new Set(await platform.images.list())
+        const have = await platform.images.list()
         if (!images.every((image) => have.has(image))) throw new SafeError(MISSING_IMAGE)
       }
       ok = await (mode === 'gemini' ? runGemini : runChat)(turn, signal)

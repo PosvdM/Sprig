@@ -24,6 +24,7 @@ export {
   type KeySyncStatus,
 } from './secrets'
 export { DavError } from './dav'
+export { syncImages, type ImageSyncOptions } from './images'
 export { LibraryFormatError } from './schema'
 export { SecretsFormatError, WrongPassphraseError } from './crypto'
 

@@ -56,11 +56,12 @@ export function createTauriPlatform(): Platform {
       return nativeFetch(input, { ...rest, maxRedirections: 0 })
     }),
     images: {
-      list: () => invoke<string[]>('image_list'),
+      list: async () => new Map(await invoke<[string, number][]>('image_list')),
       put: (id, bytes) => invoke<void>('image_put', { id, data: encodeBase64Bytes(bytes) }),
       remove: (id) => invoke<void>('image_remove', { id }),
-      url: async (id) => convertFileSrc(id, 'sprig-image'),
+      url: async (id) => ((await invoke<boolean>('image_has', { id })) ? convertFileSrc(id, 'sprig-image') : null),
       send,
+      receive: (id, url, headers) => invoke('image_receive', { id, url, headers }),
     },
     get: (name) => invoke<string | null>('kv_get', { name }),
     set: (name, value) => invoke<void>('kv_set', { name, value }),

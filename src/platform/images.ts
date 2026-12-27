@@ -1,7 +1,7 @@
 // 在网页里存取和发送图片：浏览器开发版存进 Cache Storage，演示和单元测试存在内存。原生版见 tauri.ts。
 import type { ImageStore, Platform } from '../contracts'
 import { encodeBase64Bytes } from '../base64'
-import { imageType } from '../images'
+import { imageType, matchesImageId } from '../images'
 
 /** 按 id 存取图片文件。 */
 interface ImageFiles {
@@ -38,11 +38,14 @@ export function webImages(files: ImageFiles, fetch: Platform['fetch']): ImageSto
     if (!file) throw new Error('图片不在本机')
     return file
   }
+  const put = async (id: string, bytes: Uint8Array<ArrayBuffer>) => void (await files.set(id, new Blob([bytes], { type: imageType(id) })))
   return {
-    list: files.keys,
-    async put(id, bytes) {
-      await files.set(id, new Blob([bytes], { type: imageType(id) }))
+    async list() {
+      const sizes = new Map<string, number>()
+      for (const id of await files.keys()) sizes.set(id, (await read(id)).size)
+      return sizes
     },
+    put,
     async remove(id) {
       await files.delete(id)
       URL.revokeObjectURL(urls.get(id) ?? '')
@@ -63,6 +66,13 @@ export function webImages(files: ImageFiles, fetch: Platform['fetch']): ImageSto
         }),
       )
       return fetch(url, { ...init, body: parts.every((part) => typeof part === 'string') ? parts.join('') : new Blob(parts) })
+    },
+    async receive(id, url, headers) {
+      const res = await fetch(url, { headers })
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      const saved = res.status === 200 && (await matchesImageId(id, bytes))
+      if (saved) await put(id, bytes)
+      return { status: res.status, saved }
     },
   }
 }

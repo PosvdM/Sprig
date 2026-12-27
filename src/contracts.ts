@@ -78,7 +78,7 @@ export interface Engine {
    * that can be shown when the file cannot be added. An image no message uses is removed at the next start.
    */
   addImage(file: Blob): Promise<string>
-  /** An address for `<img>`. Null, or an address that fails to load, when this device does not have the image. */
+  /** An address for `<img>`. Null when this device does not have the image. */
   imageUrl(id: string): Promise<string | null>
   /** Tells the views that images missing before have arrived. */
   imagesArrived(): void
@@ -132,7 +132,8 @@ export interface Engine {
 export type BodyPart = string | { image: string; base64?: boolean }
 /** The images on this device, by id. An id always stands for the same content. */
 export interface ImageStore {
-  list(): Promise<string[]>
+  /** The size in bytes of every image, by id. */
+  list(): Promise<Map<string, number>>
   put(id: string, bytes: Uint8Array<ArrayBuffer>): Promise<void>
   /** Succeeds when the image is already gone. */
   remove(id: string): Promise<void>
@@ -140,6 +141,8 @@ export interface ImageStore {
   url(id: string): Promise<string | null>
   /** Like `Platform.fetch`, with a body joined from `body`. The native app reads the images outside the web view. */
   send(url: string, init: { method: string; headers: Record<string, string>; body: BodyPart[]; signal?: AbortSignal }): Promise<Response>
+  /** Downloads an image. `saved` is false when the status is not 200 or the content does not match the id. */
+  receive(id: string, url: string, headers: Record<string, string>): Promise<{ status: number; saved: boolean }>
 }
 export interface Platform {
   fetch: typeof fetch

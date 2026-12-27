@@ -2,10 +2,11 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import path from 'node:path'
-import zlib from 'node:zlib'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
+import { startMockDav } from './mock-dav.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { openSettings, waitIdle } from './ui.mjs'
+import { png } from './png.mjs'
+import { acceptConfirm, askDeleteMessage, chooseAssistant, closeSettings, openSettings, waitIdle } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const KEY = 'sk-sprig-images'
@@ -17,29 +18,6 @@ async function freePort() {
   const { port } = server.address()
   await new Promise((resolve) => server.close(resolve))
   return port
-}
-
-/** 从上到下由一种颜色渐变到另一种颜色的 PNG。 */
-function png(width, height, from, to = from) {
-  const chunk = (type, data) => {
-    const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
-    const out = Buffer.alloc(body.length + 8)
-    out.writeUInt32BE(data.length, 0)
-    body.copy(out, 4)
-    out.writeUInt32BE(zlib.crc32(body), body.length + 4)
-    return out
-  }
-  const head = Buffer.alloc(13)
-  head.writeUInt32BE(width, 0)
-  head.writeUInt32BE(height, 4)
-  head.set([8, 2], 8)
-  const rows = Buffer.alloc(height * (width * 3 + 1))
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      for (let c = 0; c < 3; c++) rows[y * (width * 3 + 1) + 1 + x * 3 + c] = from[c] + ((to[c] - from[c]) * y) / height
-    }
-  }
-  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
 }
 
 const file = (name, buffer, mimeType = 'image/png') => ({ name, mimeType, buffer })
@@ -374,6 +352,65 @@ describe('图片', () => {
     await page.mouse.click(frame.x + 20, frame.y + frame.height / 2)
     await layer.waitFor({ state: 'detached' })
     finish()
+  })
+
+  it('经 WebDAV 同步到另一台设备，云端缺图时先显示占位，删除提问后云端的图片也删除', async () => {
+    const dav = await startMockDav({ user: 'u', password: 'p' })
+    dav.useDirs(['/dav/'])
+    const until = async (check, what) => {
+      for (const deadline = Date.now() + 15_000; !check(); await page.waitForTimeout(50)) assert.ok(Date.now() < deadline, what)
+    }
+    const connect = async () => {
+      const dialog = await openSettings(page)
+      await dialog.getByRole('tab', { name: '同步' }).click()
+      const field = (name) => dialog.getByRole('group', { name, exact: true }).locator('input')
+      await field('WebDAV 地址').fill(`${dav.base}/dav/`)
+      await field('用户名').fill('u')
+      await field('密码').fill('p')
+      await dialog.getByRole('button', { name: '保存并立即同步' }).click()
+      const done = dialog.locator('.sp-status.is-ok, .sp-status.is-error')
+      await done.waitFor()
+      assert.match(await done.getAttribute('class'), /is-ok/, await done.innerText())
+      await closeSettings(page)
+    }
+    try {
+      await setup()
+      await attach([wide, small])
+      await widths(composer, 2)
+      await type('看图')
+      mock.enqueueStreamText(['黄昏和红色。'])
+      await send()
+      await connect()
+      const stored = () => [...dav.files].filter(([name]) => name.startsWith('/dav/sprig/images/'))
+      const images = stored()
+      assert.deepEqual(images.map(([, { body }]) => body.length).sort(), [wide, small].map(({ buffer }) => buffer.length).sort())
+      const [name, content] = images.find(([, { body }]) => body.equals(wide.buffer))
+      assert.match(name, /\/[0-9a-f]{64}\.png$/)
+
+      // 另一台设备先同步到对话，这时第一张图还没传到云端。
+      dav.files.delete(name)
+      await open()
+      await page.goto(vite.url)
+      await connect()
+      await chooseAssistant(page, '核验助手')
+      await page.locator('.ch-topic-main', { hasText: '看图' }).click()
+      const missing = page.locator(`${question} .ch-thumb[title="图片不在这台设备上"]`)
+      await missing.waitFor()
+      assert.deepEqual(await widths(question, 1), [60])
+      await shot('missing')
+      dav.files.set(name, content)
+      await page.locator('.ch-sync').click()
+      assert.deepEqual(await widths(question, 2), [2400, 60])
+      assert.equal(await missing.count(), 0)
+
+      await askDeleteMessage(page, page.locator(question))
+      await acceptConfirm(page, '删除')
+      await page.locator('.ch-sync:enabled').click()
+      await until(() => !stored().length, '删除云端的图片')
+      finish()
+    } finally {
+      await dav.close()
+    }
   })
 
   it('手机上：缩略图横向滚动，滑动换大图，点按放大', async () => {
