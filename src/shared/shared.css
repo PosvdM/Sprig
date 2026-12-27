@@ -640,7 +640,8 @@
 /* 选择模型：只有列表滚动，搜索框和按钮一直看得见。键盘弹出时留在键盘上方，变量和 data-fit 由 useKeyboardFit 设置。 */
 .sp-confirm.is-models { --room: calc(100% - var(--view-top, 0px) - var(--keyboard, 0px)); inset-block: var(--view-top, 0px) var(--keyboard, 0px); width: min(520px, 92vw); max-height: min(680px, calc(var(--room) - 32px)); }
 .sp-confirm.is-models[open] { display: flex; flex-direction: column; }
-.is-models .sp-confirm-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 不写 `flex: 1`：窗口的高度由内容决定，iOS 18 的 WebKit 会把其中的 0% 算成 0，窗口就只剩内边距那么高。 */
+.is-models .sp-confirm-body { min-height: 0; display: flex; flex-direction: column; }
 .is-models .sp-confirm-body > :not(.sp-pick-list) { flex: none; }
 .is-models .sp-confirm-body > p { margin-bottom: 14px; font-size: 13px; }
 .sp-pick-bar { display: flex; gap: 8px; margin-bottom: 8px; }
