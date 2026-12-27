@@ -50,7 +50,8 @@ impl Images {
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "tmp") {
-                fs::remove_file(path)?;
+                // 删不掉的留到下次启动，不影响使用。
+                let _ = fs::remove_file(path);
             }
         }
         Ok(Self { dir, writing: Mutex::new(()) })
@@ -267,6 +268,8 @@ mod tests {
         images.put(&b, b"2222").unwrap();
         fs::write(dir.join("other.txt"), b"x").unwrap();
         fs::write(dir.join("half.tmp"), b"x").unwrap();
+        // 目录不能当文件删除，代替被占用的临时文件。
+        fs::create_dir(dir.join("stuck.tmp")).unwrap();
         drop(images);
 
         let images = Images::open(dir.clone()).unwrap();

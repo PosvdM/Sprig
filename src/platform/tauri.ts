@@ -11,11 +11,11 @@ import { abortError, guarded, guardedFetch } from './net'
 type SendEvent = { status: number; headers: [string, string][] } | ArrayBuffer | number[] | { ok: boolean }
 /** `Response` 不允许这些状态带正文。 */
 const NO_BODY = new Set([204, 205, 304])
-let sent = 0
 
 const send: ImageStore['send'] = (url, { signal, ...request }) =>
   guarded(url, signal, () => new Promise<Response>((resolve, reject) => {
-    const id = ++sent
+    // 用随机数，不从 1 数起：安卓重建网页后，上一个网页的请求可能还在进行。
+    const [id] = crypto.getRandomValues(new Uint32Array(1))
     let open = true
     let body!: ReadableStreamDefaultController<Uint8Array>
     const end = () => {
@@ -29,7 +29,8 @@ const send: ImageStore['send'] = (url, { signal, ...request }) =>
     }
     const cancel = () => {
       end()
-      void invoke('image_cancel', { id })
+      // 两个命令不保证先后，等请求登记好再取消。
+      started.then(() => invoke('image_cancel', { id })).catch(() => undefined)
     }
     const abort = () => {
       cancel()
@@ -45,7 +46,8 @@ const send: ImageStore['send'] = (url, { signal, ...request }) =>
       body.close()
     })
     signal?.addEventListener('abort', abort)
-    invoke('image_send', { id, request: { url, ...request }, events }).catch(fail)
+    const started = invoke('image_send', { id, request: { url, ...request }, events })
+    started.catch(fail)
   }))
 
 export function createTauriPlatform(): Platform {
