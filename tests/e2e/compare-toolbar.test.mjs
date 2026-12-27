@@ -1573,7 +1573,7 @@ describe('Sprig 对比区版本切换器与窄屏细节 E2E', { concurrency: 1 }
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
       const seed = buildCompareSeed(mockA.baseUrl)
-      const said = Array.from({ length: 60 }, (_, i) => `第 ${i + 1} 条：这一段不适合继续写，换一个方向也许更好。`).join('\n')
+      const said = Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 条：这一段不适合继续写，换一个方向也许更好。`).join('\n')
       Object.assign(seed.library.messages.find((m) => m.id === 'a4'), {
         mode: 'gemini', error: '模型没有写入正文，直接回复了内容', trace: [{ role: 'assistant', content: said }],
       })

@@ -525,8 +525,15 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
     }
   })
 
-  it('同步设置没保存就离开时先确认，保存后直接离开', async () => {
-    const d = await openDevice(browser, vite.url)
+  it('同步设置没保存或正在保存时，离开前先确认，保存后直接离开', async () => {
+    // 应用里写盘要等原生部分，浏览器里立即完成。让写盘等 `held`，才能停在正在保存的时候
+    const d = await openDevice(browser, vite.url, (page) => page.route('**/src/platform/browser.ts*', async (route) => {
+      const response = await route.fetch()
+      const source = await response.text()
+      const start = 'async set(name, value) {'
+      assert.ok(source.includes(start))
+      await route.fulfill({ response, body: source.replace(start, `${start} await window.held;`) })
+    }))
     try {
       const confirm = d.page.locator('dialog.sp-confirm[open]')
       const elsewhere = () => d.dialog.getByRole('tab', { name: '外观' }).click()
@@ -563,7 +570,12 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
       await confirm.getByRole('button', { name: '继续编辑' }).click()
       await confirm.waitFor({ state: 'hidden' })
       assert.equal(await addressInput(d.dialog).inputValue(), url)
+      await d.page.evaluate(() => { window.held = new Promise((resolve) => { window.release = resolve }) })
       await d.dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await elsewhere()
+      await confirm.getByRole('button', { name: '继续编辑' }).click()
+      await confirm.waitFor({ state: 'hidden' })
+      await d.page.evaluate(() => window.release())
       await d.dialog.locator('.sp-note.is-ok', { hasText: '已保存' }).waitFor()
       await elsewhere()
       assert.equal(await confirm.count(), 0)

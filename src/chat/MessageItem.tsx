@@ -78,7 +78,7 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
         </div>
       )}
 
-      {m.status === 'error' && <p className="ch-msg-err">{redactText(replyError(m))}</p>}
+      {m.status === 'error' && <p className="ch-msg-err">{redactText(replyError(m), Infinity)}</p>}
       {m.status === 'cancelled' && <p className="ch-stopped">已停止</p>}
 
       {!editing && (!pending || switcher) && (
