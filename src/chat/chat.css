@@ -124,7 +124,7 @@
 .ch-imgalt, .ch-deadlink { color: var(--c-muted); }
 .ch-caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -.15em; border-radius: 2px; background: var(--c-accent); animation: ch-blink 1s ease-in-out infinite; }
 @keyframes ch-blink { 50% { opacity: .15; } }
-.chat .ch-msg-err { margin-top: 6px; font-size: 13.5px; color: var(--c-danger); overflow-wrap: anywhere; }
+.chat .ch-msg-err { margin-top: 6px; font-size: 13.5px; color: var(--c-danger); overflow-wrap: anywhere; white-space: pre-line; }
 .chat .ch-stopped { margin-top: 4px; font-size: 12.5px; color: var(--c-muted); }
 
 .ch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; min-height: 28px; margin: 6px 0 0 -7px; }

@@ -286,9 +286,9 @@ async function run1() {
     await send('跳过写入的请求')
     const a = lastAssistant()
     const err = (await a.locator('.ch-msg-err').innerText()).trim()
-    check(err === '回复未完成，请重试。', err)
+    check(err === '模型没有写正文，它的回复是：OK', err)
     const all = await a.innerText()
-    for (const leak of ['写入正文', '直接回复了内容', 'write_document', 'read_document', '工具', 'OK']) check(!all.includes(leak), `internal error shown (${leak}): ${all.slice(0, 200)}`)
+    for (const leak of ['写入正文', '直接回复了内容', 'write_document', 'read_document', '工具']) check(!all.includes(leak), `internal error shown (${leak}): ${all.slice(0, 200)}`)
     return err
   })
 

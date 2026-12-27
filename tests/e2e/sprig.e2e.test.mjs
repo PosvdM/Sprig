@@ -418,7 +418,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       const fakeReply1 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err1 = (await fakeReply1.locator('.ch-msg-err').innerText()).trim()
-      assert.equal(err1, '回复未完成，请重试。', `读后假 OK 应给出统一错误提示且隐藏工具细节，实际：${err1}`)
+      assert.equal(err1, '模型没有写正文，它的回复是：OK', `读后假 OK 应显示模型的回复且隐藏工具细节，实际：${err1}`)
       assert.ok(!(await fakeReply1.locator('.ch-md').innerText()).includes('OK'), '假 OK 文本不得被渲染为正文')
 
       // 3d. 假 OK 场景二：跳过 read_document 和 write_document，直接回 OK -> 必须报错且不泄露工具细节。
@@ -428,7 +428,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       const fakeReply2 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err2 = (await fakeReply2.locator('.ch-msg-err').innerText()).trim()
-      assert.equal(err2, '回复未完成，请重试。', `跳过读取直接假 OK 应给出统一错误提示，实际：${err2}`)
+      assert.equal(err2, '模型没有写正文，它的回复是：OK', `跳过读取直接假 OK 应显示模型的回复，实际：${err2}`)
 
       // 3e. 假写入场景三：write_document 传入空白 text -> 必须报错且不泄露工具细节
       mock.enqueueGeminiEmptyWrite('call_empty_r1', 'call_empty_w1')
