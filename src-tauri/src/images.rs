@@ -116,9 +116,20 @@ impl Images {
         .expect("响应头都是固定的")
     }
 
-    /// 把各段依次连成请求正文。
+    /// 一段在请求正文里占的字节数。
+    fn size(&self, part: &Part) -> io::Result<usize> {
+        Ok(match part {
+            Part::Text(text) => text.len(),
+            Part::Image { image, base64 } => {
+                let size = fs::metadata(self.path(image)?)?.len() as usize;
+                if *base64 { size.div_ceil(3) * 4 } else { size }
+            }
+        })
+    }
+
+    /// 把各段依次连成请求正文。先算好总长度，边写边扩容要多占一倍内存。
     fn body(&self, parts: Vec<Part>) -> io::Result<Vec<u8>> {
-        let mut body = Vec::new();
+        let mut body = Vec::with_capacity(parts.iter().map(|part| self.size(part)).sum::<io::Result<_>>()?);
         for part in parts {
             match part {
                 Part::Text(text) => body.extend_from_slice(text.as_bytes()),
@@ -126,7 +137,6 @@ impl Images {
                     let bytes = fs::read(self.path(&image)?)?;
                     let start = body.len();
                     let size = if base64 { bytes.len().div_ceil(3) * 4 } else { bytes.len() };
-                    body.reserve_exact(size);
                     body.resize(start + size, 0);
                     if base64 {
                         STANDARD.encode_slice(&bytes, &mut body[start..]).map_err(io::Error::other)?;
@@ -286,7 +296,9 @@ mod tests {
 
         let image = |image: &str, base64| Part::Image { image: image.into(), base64 };
         let parts = vec![Part::Text("{\"url\":\"".into()), image(&a, true), image(&b, true), Part::Text("图\"}".into())];
-        assert_eq!(images.body(parts).unwrap(), "{\"url\":\"/9j/MjIyMg==图\"}".as_bytes());
+        let body = images.body(parts).unwrap();
+        assert_eq!(body, "{\"url\":\"/9j/MjIyMg==图\"}".as_bytes());
+        assert_eq!(body.capacity(), body.len());
         assert_eq!(images.body(vec![image(&a, false), image(&b, false)]).unwrap(), b"\xff\xd8\xff2222");
         assert!(images.body(vec![image(&id('c', "png"), true)]).is_err());
 

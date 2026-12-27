@@ -68,19 +68,24 @@ class MainActivity : TauriActivity() {
   }
 
   /** 把 `uri` 的内容按原来的文件名复制到 `folder`，返回副本的地址。复制不了时返回 `uri`，由网页读取和报错。 */
-  private fun copy(uri: Uri, folder: File): Uri =
+  private fun copy(uri: Uri, folder: File): Uri {
     try {
-      val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0) else null
+      var name: String? = null
+      contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+        if (!it.moveToFirst()) return@use
+        name = it.getString(0)
+        // 网页不收更大的，见 src/images.ts 的 MAX_IMAGE_BYTES。
+        if (it.getLong(1) > 20 * 1024 * 1024) return uri
       }
       folder.mkdirs()
       val file = File(folder, File(name ?: "image").name)
       contentResolver.openInputStream(uri)!!.use { from -> file.outputStream().use { from.copyTo(it) } }
-      FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+      return FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
     } catch (e: Exception) {
       folder.deleteRecursively()
-      uri
+      return uri
     }
+  }
 
   /**
    * 内容铺满全屏后，状态栏、导航栏和软键盘都会盖在网页上。139 起的 WebView 会告诉网页要避开多少。更早的不处理键盘，
