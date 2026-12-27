@@ -339,6 +339,8 @@ jobs:
           [[ "$platform" == iphoneos ]] || { echo "::error::Expected an iphoneos build, found $platform"; exit 1; }
           families=$(plutil -extract UIDeviceFamily json -o - "$app/Info.plist" | tr -d '[:space:]')
           [[ "$families" == "[1,2]" ]] || { echo "::error::Expected UIDeviceFamily [1,2], found $families"; exit 1; }
+          # 来自 src-tauri/Info.ios.plist，缺少时一拍照应用就会退出。
+          plutil -extract NSCameraUsageDescription raw -o - "$app/Info.plist" || { echo "::error::NSCameraUsageDescription is missing"; exit 1; }
           executable=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
           archs=$(lipo -archs "$app/$executable")
           [[ "$archs" == arm64 ]] || { echo "::error::Expected arm64 only, found $archs"; exit 1; }

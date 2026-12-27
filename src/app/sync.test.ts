@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Engine, Library, Message, Platform, Snapshot, Topic } from '../contracts'
 import { withKeyAccess } from '../keyAccess'
-import { getKeySyncStatus, KEY_SYNC_STATUS_KEY } from '../sync'
+import { DavError, getKeySyncStatus, KEY_SYNC_STATUS_KEY, type ImageSyncResult } from '../sync'
 import { checkAddress, pickLibrary, providerNames } from './library'
-import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, syncDirectory, syncTarget, type KeyFns, type SyncFn } from './sync'
+import { SYNC_PASSPHRASE, SYNC_PASSWORD, SYNC_SETTINGS, SyncController, syncDirectory, syncTarget, type ImagesFn, type KeyFns, type SyncFn } from './sync'
+import { memoryImages } from '../platform/images'
 
 function memory(): Platform & { values: Map<string, string>; secrets: Map<string, string> } {
   const values = new Map<string, string>()
   const secrets = new Map<string, string>()
   return {
     values, secrets,
+    images: memoryImages(),
     fetch: (async () => { throw new Error('offline') }) as typeof fetch,
     get: async n => values.get(n) ?? null,
     set: async (n, v) => { values.set(n, v) },
@@ -43,7 +45,7 @@ const bound = (value: string, settings = { url: 'https://dav.test/sprig/', usern
 
 const provider = (id: string, updated = 1) => ({ id, updated, name: id, baseUrl: 'https://x.test/v1', models: [] })
 
-async function setup(opts: { auto?: boolean; run?: SyncFn } = {}) {
+async function setup(opts: { auto?: boolean; run?: SyncFn; images?: ImagesFn } = {}) {
   const platform = memory()
   platform.values.set(SYNC_SETTINGS, JSON.stringify({ url: 'https://dav.test/sprig/', username: 'u', auto: opts.auto ?? true }))
   platform.secrets.set(SYNC_PASSWORD, bound('pw'))
@@ -55,8 +57,9 @@ async function setup(opts: { auto?: boolean; run?: SyncFn } = {}) {
     status: vi.fn<KeyFns['status']>(p => getKeySyncStatus(p)),
     suspend: vi.fn<KeyFns['suspend']>(async () => { suspendedWith.push(platform.secrets.get(SYNC_PASSPHRASE) ?? null) }),
   }
-  const ctl = new SyncController(platform, e.engine, run, { configDelay: 100, idleDelay: 50, errorPause: 1000, keys })
-  return { platform, ...e, run, ctl, keys, suspendedWith }
+  const images = vi.fn<ImagesFn>(opts.images ?? (async () => ({ missing: [] })))
+  const ctl = new SyncController(platform, e.engine, run, { configDelay: 100, idleDelay: 50, errorPause: 1000, imageDelay: 300, imageWait: 1800, keys, images })
+  return { platform, ...e, run, ctl, keys, images, suspendedWith }
 }
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -1211,6 +1214,201 @@ describe('moving folders on the same origin and account', () => {
     expect(await failing.keyStatus()).toBeNull()
     t.platform.get = baseGet
     failing.dispose()
+  })
+})
+
+describe('images', () => {
+  it('follow once the library is applied', async () => {
+    const t = await setup({ auto: false, run: async (_p, _c, l) => ({ ...l, messages: [message('m')] }) })
+    await t.ctl.start()
+    await t.ctl.sync()
+    expect(t.images).toHaveBeenCalledTimes(1)
+    const [, config, messages] = t.images.mock.calls[0]
+    expect(config).toEqual({ url: A.url, username: 'u', password: 'pw' })
+    expect(messages.map(m => m.id)).toEqual(['m'])
+    expect(t.ctl.getStatus().state).toBe('ok')
+
+    t.run.mockRejectedValueOnce(new Error('401 未授权'))
+    await t.ctl.sync()
+    expect(t.images).toHaveBeenCalledTimes(1)
+    t.ctl.dispose()
+  })
+
+  it('show a failure without holding up the library', async () => {
+    const t = await setup({ images: async () => { throw new Error('空间不足') } })
+    const failed = { state: 'error', error: '对话已同步，图片没有同步完。空间不足' }
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.applied).toHaveLength(1)
+    expect(t.ctl.getStatus()).toMatchObject(failed)
+
+    t.set({ providers: [provider('p')] })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.images).toHaveBeenCalledTimes(1)
+    expect(t.ctl.getStatus()).toMatchObject(failed)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    t.set({ providers: [provider('p', 5)] })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.images).toHaveBeenCalledTimes(2)
+
+    t.images.mockResolvedValue({ missing: [] })
+    await t.ctl.sync()
+    expect(t.images).toHaveBeenCalledTimes(3)
+    expect(t.ctl.getStatus().state).toBe('ok')
+    t.ctl.dispose()
+  })
+
+  it('give way to a requested sync, which goes on with them', async () => {
+    const current: boolean[] = []
+    let next!: () => void
+    const t = await setup({ auto: false, images: async (_p, _c, _m, options) => {
+      await new Promise<void>(r => { next = r })
+      current.push(options.current())
+      return { missing: [] }
+    } })
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    void t.ctl.sync()
+    next(); await first
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    next()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(current).toEqual([false, true])
+    expect(t.ctl.getStatus().state).toBe('ok')
+    t.ctl.dispose()
+  })
+
+  it('do not hold up a requested sync when they fail', async () => {
+    let fail!: () => void
+    const t = await setup({ auto: false, images: () => new Promise((_, reject) => { fail = () => reject(new Error('空间不足')) }) })
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    void t.ctl.sync()
+    fail(); await first
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    expect(t.images).toHaveBeenCalledTimes(2)
+    t.ctl.dispose()
+  })
+
+  it('follow what was uploaded, not what changed here since', async () => {
+    const live = message('m')
+    const gone = message('m', 2, { deleted: true })
+    const t = await setup({ auto: false })
+    t.set({ messages: [live] })
+    // Deleted here while the sync was running, so merging its result keeps the deletion.
+    vi.mocked(t.engine.applyLibrary).mockImplementationOnce(async () => t.set({ messages: [gone] }))
+    await t.ctl.start()
+    await t.ctl.sync()
+    expect(t.images.mock.calls[0][2]).toEqual([live])
+    await t.ctl.sync()
+    expect(t.images.mock.calls[1][2]).toEqual([gone])
+    t.ctl.dispose()
+  })
+
+  it('that are on neither side are looked for a few more times', async () => {
+    const at: number[] = []
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return { missing: ['x'] } } })
+    const began = Date.now()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(at).toEqual([0, 300, 900, 2700])
+
+    // Another one that is missing starts over; one that arrived is forgotten.
+    t.images.mockResolvedValue({ missing: ['x', 'y'] })
+    await t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(299)
+    expect(t.run).toHaveBeenCalledTimes(5)
+    t.images.mockResolvedValue({ missing: [] })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(t.run).toHaveBeenCalledTimes(6)
+    t.ctl.dispose()
+  })
+
+  it('are still looked for later when a change made another sync run first', async () => {
+    let finish!: (result: ImageSyncResult) => void
+    const t = await setup({ images: () => new Promise(r => { finish = r }) })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.set({ providers: [provider('p')] })
+    finish({ missing: ['x'] })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.run).toHaveBeenCalledTimes(2)
+    finish({ missing: ['x'] })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(t.run).toHaveBeenCalledTimes(3)
+    t.ctl.dispose()
+  })
+
+  it('too large for the server are shown and hold up nothing', async () => {
+    const at: number[] = []
+    const tooLarge = new DavError('HTTP_ERROR', '太大', 413)
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return { missing: ['x'], tooLarge } } })
+    const began = Date.now()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.ctl.getStatus()).toMatchObject({ state: 'error', error: '对话已同步，图片没有同步完。太大' })
+    t.set({ providers: [provider('p')] })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(at).toEqual([0, 100, 400, 1200, 3600])
+    t.ctl.dispose()
+  })
+
+  it('left out during the pause follow once it ends', async () => {
+    const at: number[] = []
+    const failure = new DavError('HTTP_ERROR', '空间不足', 507)
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return { missing: [], failure } } })
+    const began = Date.now()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.set({ providers: [provider('p')] })
+    await vi.advanceTimersByTimeAsync(60000)
+    // The sync at 100 left them out, the one at 1000 did not: it needs no other after it failed.
+    expect(at).toEqual([0, 1000])
+    expect(t.run).toHaveBeenCalledTimes(3)
+    t.ctl.dispose()
+  })
+
+  it('that are missing are still looked for after a failure', async () => {
+    const at: number[] = []
+    const failure = new DavError('HTTP_ERROR', '空间不足', 507)
+    const answers = [() => ({ missing: ['x'] }), () => { throw failure }, () => ({ missing: ['x'], failure })]
+    const t = await setup({ images: async () => { at.push(Date.now() - began); return (answers.shift() ?? (() => ({ missing: [] })))() } })
+    const began = Date.now()
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(at).toEqual([0, 300, 1300, 3900])
+    t.ctl.dispose()
+  })
+
+  it('that are missing are not looked for forever when the clock is set back', async () => {
+    const t = await setup({ images: async () => ({ missing: ['x'] }) })
+    await t.ctl.start()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(Date.now() - 3600_000)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(t.images).toHaveBeenCalledTimes(5)
+    t.ctl.dispose()
+  })
+
+  it('stop when the target changes, and their failure is not shown for the new one', async () => {
+    let fail!: () => void
+    const t = await setup({ auto: false, images: () => new Promise((_, reject) => { fail = () => reject(new Error('连接中断')) }) })
+    await t.ctl.start()
+    const first = t.ctl.sync()
+    await vi.advanceTimersByTimeAsync(0)
+    const { current } = t.images.mock.calls[0][3]
+    expect(current()).toBe(true)
+    await t.ctl.save({ ...A, url: 'https://b.test/', auto: false }, 'pb')
+    expect(current()).toBe(false)
+    fail(); await first
+    expect(t.ctl.getStatus()).toEqual({ state: 'ok' })
+    t.ctl.dispose()
   })
 })
 

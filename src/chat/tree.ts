@@ -1,4 +1,5 @@
 import type { Message, Snapshot, Topic } from '../contracts'
+import { messageText } from '../shared/messageText'
 import {
   hasTraceIssue,
   labelTraceEntry,
@@ -191,8 +192,8 @@ export function parseTrace(trace: Record<string, unknown>[] | undefined): TraceI
   })
 }
 
-export function preview(text: string, n = 22): string {
-  const s = text.replace(/\s+/g, ' ').trim()
+export function preview(message: Message, n: number): string {
+  const s = messageText(message)
   return s ? (s.length > n ? s.slice(0, n) + '…' : s) : '（空）'
 }
 

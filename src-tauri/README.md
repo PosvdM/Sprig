@@ -6,16 +6,31 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/lib.rs` | 最先注册桌面端单实例插件 `tauri-plugin-single-instance`（`#[cfg(desktop)]`），再注册 `tauri-plugin-http` 和命令 `kv_get`、`kv_set`、`secret_get`、`secret_set` |
+| `src/lib.rs` | 最先注册桌面端单实例插件 `tauri-plugin-single-instance`（`#[cfg(desktop)]`），再注册 `tauri-plugin-http`、显示图片的 `sprig-image` 协议和各个命令：`kv_get`、`kv_set`、`secret_get`、`secret_set`，以及 `image_` 开头的图片命令 |
 | `src/store.rs` | 普通数据：应用数据目录下的 `sprig.db`，表 `kv(name TEXT PRIMARY KEY, value TEXT)` |
+| `src/images.rs` | 提问里的图片：应用数据目录下的 `images/`，每张一个文件。拼接并发送带图片的请求，下载 WebDAV 上的图片。用途见 [`docs/app.md`](../docs/app.md#图片) |
 | `src/secret.rs`、`src/secret/sealed_files.rs` | 秘密：Windows 凭据管理器（DPAPI 按当前用户加密）、macOS 和 iOS 钥匙串，服务名取 `tauri.conf.json` 的 `identifier`（`com.posvdm.sprig`），由 `secret::init` 在启动时设置；Android 用 Keystore 中的 AES 密钥加密，见 [`docs/mobile.md`](../docs/mobile.md#秘密存储) |
-| `android/MainActivity.kt` | 安卓的主 Activity，在旧版 WebView 上让网页避开系统栏和软键盘，并处理按返回离开应用和 Activity 重建。由 `scripts/android-activity.mjs` 装进生成的工程，见 [`docs/mobile.md`](../docs/mobile.md#其他平台差异) |
+| `Info.ios.plist` | 出包时由 Tauri CLI 合并进 iOS 应用的 `Info.plist`。写明相机的用途，缺少时在选图菜单里点「拍照」，系统会结束应用。声明界面只有中文，缺少时选图菜单、键盘上方的按钮等系统界面显示英文 |
+| `android/MainActivity.kt` | 安卓的主 Activity，在旧版 WebView 上让网页避开系统栏和软键盘，处理按返回离开应用和 Activity 重建，并在选图后把图片的副本交给网页。由 `scripts/android-activity.mjs` 装进生成的工程，见 [`docs/mobile.md`](../docs/mobile.md#其他平台差异) |
 | `capabilities/android.json` | 只对安卓生效，开放监听系统返回键的两个命令 |
 | `capabilities/default.json` | 主窗口权限，只开放 `http:default`，地址限定为 HTTPS 和回环 HTTP |
 | `src/platform/index.ts` | `createPlatform()`：Tauri 中用 `tauri.ts`，浏览器中用 `browser.ts` |
 | `src/platform/net.ts` | 所有请求共用的检查：只允许 HTTPS 或 `127.0.0.1`、`localhost` 的 HTTP，拒绝内嵌用户名或密码的 URL，`redirect: 'error'`，拒绝 `3xx`；对 `204`、`205` 空响应取消空流并构造 `body` 为 `null` 的 `Response`，保留状态码和响应头；请求和读取响应体出错时，取消抛 `AbortError`，其他错误换成不含地址和请求内容的 `TypeError`。返回的 `Response` 经过包装，`url` 为空 |
 
 命令出错时只返回笼统描述，不带键名、值或路径。
+
+### 图片命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `image_list`、`image_has` | 列出本机图片的 id 和字节数，检查有没有某一张 |
+| `image_put`、`image_remove` | 保存（内容是 Base64）和删除 |
+| `image_send`、`image_cancel` | 发送正文里有图片的请求，或取消它。正文由网页给出文字和图片 id，响应的状态、响应头和正文经 `Channel` 逐段返回 |
+| `image_receive` | 下载一张图片，核对 SHA-256 后保存 |
+
+- 图片 id 只能是 64 位小写十六进制加 `.jpg`、`.png`、`.webp` 或 `.gif`，规则与 `src/images.ts` 的 `isImageId` 相同，因此文件路径不会超出图片目录。
+- 写入时先写临时文件再改名，中途退出不会留下残缺的图片。启动时删除剩下的临时文件。
+- `sprig-image` 协议的地址由 `convertFileSrc` 生成，在 Windows 和安卓上是 `http://sprig-image.localhost/<id>`，其他平台是 `sprig-image://localhost/<id>`。CSP 的 `img-src` 要同时放行两种写法。
 
 ## 桌面端单实例
 
@@ -25,14 +40,14 @@
 
 ## 平台差异
 
-- Tauri：普通数据存 SQLite，秘密存系统安全存储（凭据管理器、钥匙串或 Android Keystore）。请求走原生 HTTP，不受 CORS 限制；`maxRedirections: 0`，响应体流式读取，`AbortSignal` 可取消请求和读取。
-- 浏览器（`npm run dev` 直接打开）：普通数据存 `localStorage`（键前缀 `sprig:`），秘密只存内存，刷新后需重新填写。请求受 CORS 限制。
+- Tauri：普通数据存 SQLite，秘密存系统安全存储（凭据管理器、钥匙串或 Android Keystore）。请求走原生 HTTP，不受 CORS 限制；`maxRedirections: 0`，响应体流式读取，`AbortSignal` 可取消请求和读取。正文里有图片的请求由 `image_send` 发出，行为相同。
+- 浏览器（`npm run dev` 直接打开）：普通数据存 `localStorage`（键前缀 `sprig:`），图片存 Cache Storage，秘密只存内存，刷新后需重新填写。请求受 CORS 限制。
 
 ## 安全设置
 
 - CSP 在 `tauri.conf.json` 的 `app.security.csp` 中设置：脚本只允许本应用，`connect-src` 只允许 IPC，外部请求必须经原生 HTTP。
 - 原生 HTTP 的地址范围在 `capabilities/default.json` 中设置。scope 中任何一条规则解析失败都会让全部原生请求失败；`http://[::1]:*` 不是合法的 URL pattern，因此不支持 IPv6 回环地址。
-- 回环 HTTP 只允许 `127.0.0.1` 和 `localhost`。这条规则在 `capabilities/default.json`、`src/platform/net.ts`、`src/engine/net.ts`（`checkUrl`）、`src/app/library.ts`（`isLoopback`）和 `src/sync/dav.ts`（`isLoopbackHost`）中各写了一次，修改时需同步更新五处。前端四处校验同时拒绝内嵌用户名或密码的 URL。
+- 回环 HTTP 只允许 `127.0.0.1` 和 `localhost`。这条规则在 `capabilities/default.json`、`src-tauri/src/images.rs`（`request`）、`src/platform/net.ts`、`src/engine/net.ts`（`checkUrl`）、`src/app/library.ts`（`isLoopback`）和 `src/sync/dav.ts`（`isLoopbackHost`）中各写了一次，修改时需同步更新六处。`images.rs` 直接使用 `reqwest`，不受 `capabilities/default.json` 限制。前端四处校验同时拒绝内嵌用户名或密码的 URL。
 
 ## 构建
 
@@ -40,7 +55,7 @@
 
 ```bash
 source scripts/native-env.sh
-cargo test --manifest-path src-tauri/Cargo.toml   # SQLite 存储和 Android 秘密文件读写的测试
+cargo test --manifest-path src-tauri/Cargo.toml   # SQLite 存储、图片和 Android 秘密文件读写的测试
 npm run tauri dev                                  # 开发窗口
 npm run tauri build -- --no-bundle                 # 只构建发布版 EXE
 npm run tauri build                                # 发布版 EXE 和 NSIS 安装包
@@ -55,14 +70,14 @@ npm run tauri build                                # 发布版 EXE 和 NSIS 安�
 `tests/native/` 用隔离的测试版驱动真实的 WebView2 窗口，不读写正式版的数据和凭据：
 
 - 测试版只改应用标识：`npm run tauri build -- --no-bundle --config '{"identifier":"com.posvdm.sprig.e2etest"}'`。数据目录、WebView2 数据、凭据的服务名以及单实例互斥标识都随标识变为 `com.posvdm.sprig.e2etest`。构建后把 `sprig.exe` 复制出来再测，之后重新构建正式版，因为两者共用 `$CARGO_TARGET_DIR`。
-- `tests/native/fake.mjs` 在 `127.0.0.1:18431` 提供 OpenAI 兼容的假接口（Key 为 `sk-loopback-e2e-0000`），在 `127.0.0.1:18432` 提供只支持 GET 和 PUT 的 WebDAV（用户 `e2e`、密码 `dav-pass`）。
-- `tests/native/native.mjs` 用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9339` 启动测试版，通过 `playwright-core` 的 `connectOverCDP` 操作窗口。运行前需先手动启动 `fake.mjs`。它从空数据开始配置服务商和助手，覆盖流式对话、编辑、重试、并排显示和「设为上下文」、出错重试、取消、涩涩模式（回复只显示正文，不显示工具明细和内部错误）、深色主题、WebDAV 同步和同步密码，并三次启动应用，检查重启后的数据、凭据和生成中关闭的恢复。结果写入 `<日志目录>/native-results.json`，截图写入 `<截图目录>`；`tests/native/shot-window.ps1` 截取含标题栏的原生窗口。
-- `tests/native/single-instance.mjs` 验证桌面端单实例行为，自身负责启动和停止 `fake.mjs`（同样占用端口 `9339`、`18431`、`18432`）。覆盖首次配置与对话、再次启动退出并保持窗口可见、最小化后再次启动还原窗口、连续启动 3 个进程全部退出、后续对话与重启持久化，以及两个进程同时冷启动只保留一个实例。结果写入 `<日志目录>/single-instance-results.json`。
+- `tests/native/fake.mjs` 在 `127.0.0.1:18431` 提供 OpenAI 兼容的假接口（Key 为 `sk-loopback-e2e-0000`）。提问带图片时，回复里写出收到的图片内容 SHA-256 的前 12 位。
+- `tests/native/native.mjs` 用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9339` 启动测试版，通过 `playwright-core` 的 `connectOverCDP` 操作窗口。运行前需先手动启动 `fake.mjs`。它从空数据开始配置服务商和助手，覆盖流式对话、编辑、重试、并排显示和「设为上下文」、出错重试、取消、涩涩模式（回复只显示正文，不显示工具明细和内部错误）、深色主题、图片的显示和发送、WebDAV 同步和同步密码、图片的上传、清理和重新下载，并三次启动应用，检查重启后的数据、凭据和生成中关闭的恢复。WebDAV 由脚本用 `tests/e2e/mock-dav.mjs` 启动。结果写入 `<日志目录>/native-results.json`，截图写入 `<截图目录>`；`tests/native/shot-window.ps1` 截取含标题栏的原生窗口。
+- `tests/native/single-instance.mjs` 验证桌面端单实例行为，自身负责启动和停止 `fake.mjs`（同样占用端口 `9339` 和 `18431`）。覆盖首次配置与对话、再次启动退出并保持窗口可见、最小化后再次启动还原窗口、连续启动 3 个进程全部退出、后续对话与重启持久化，以及两个进程同时冷启动只保留一个实例。结果写入 `<日志目录>/single-instance-results.json`。
 - `tests/native/window-state.ps1` 供 `single-instance.mjs` 查询或最小化主窗口状态（`powershell -NoProfile -ExecutionPolicy Bypass -File tests/native/window-state.ps1 -ProcessId <PID> -Action state|minimize`），输出包含 `title`、`visible`、`minimized`、`foreground`、`foregroundOwner` 的单行 JSON。工作站锁屏时 Windows 会保持锁屏界面在前台（`foregroundOwner` 为 `LockApp`），此时 `single-instance.mjs` 只校验窗口可见且已取消最小化，不校验窗口回到前台。
 - `tests/native/secrets.mjs` 用无头 Chromium 模拟另一台设备，检查 WebView2 中来源不符的 Key、密钥冲突、旧版密码的提示和清除，以及聊天记录损坏时的启动保护。脚本自行在临时回环端口启动 Vite、WebDAV 和模型服务，结果写入 `<日志目录>/secrets-results.json`。
 - `tests/native/clean-test-data.sh` 删除测试版的数据目录和凭据，只匹配 `com.posvdm.sprig.e2etest`。
 
-三组测试共用测试版标识 `com.posvdm.sprig.e2etest` 和调试端口 `9339`，必须串行运行。功能测试和单实例测试还共用 `18431`、`18432`。每次切换脚本前，先确认上一次的测试进程与 `fake.mjs` 均已退出，再清理测试数据。只传入以测试标识构建的 EXE。
+三组测试共用测试版标识 `com.posvdm.sprig.e2etest` 和调试端口 `9339`，必须串行运行。功能测试和单实例测试还共用 `18431`。每次切换脚本前，先确认上一次的测试进程与 `fake.mjs` 均已退出，再清理测试数据。只传入以测试标识构建的 EXE。
 
 ```bash
 # 功能与重启测试（需手动启停 fake.mjs）

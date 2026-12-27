@@ -60,4 +60,10 @@
   --c-scrim: rgba(0, 0, 0, .56);
   color-scheme: dark;
 }
+/* 读取设置前跟随系统，深色模式下启动时不闪白。 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { --c-paper: #201b1e; --c-ink: #eee6e8; --c-muted: #a09297; color-scheme: dark; }
+}
+/* iOS 转屏后会放大文字。 */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 html, body { background: var(--c-paper); }

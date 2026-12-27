@@ -173,10 +173,17 @@ export function originOf(baseUrl: string): string {
   return checkUrl(baseUrl).origin
 }
 
-/** Error text built from the HTTP status only, so server messages that echo keys never reach the UI. */
-export function httpError(status: number): SafeError {
-  const hint: Record<number, string> = { 401: 'API Key 无效', 403: '没有访问权限', 404: '接口或模型不存在', 429: '请求过多或额度不足' }
-  return new SafeError(`请求失败（HTTP ${status}${hint[status] ? `，${hint[status]}` : status >= 500 ? '，服务端错误' : ''}）`)
+const STATUS_HINT: Record<number, string> = { 401: 'API Key 无效', 403: '没有访问权限', 404: '接口或模型不存在', 413: '内容太长', 429: '请求过多或额度不足' }
+/** A model without image input is reported with any of 400, 404, 415 and 422, depending on the service. */
+const IMAGE_HINT: Record<number, string> = { 400: '模型可能不支持图片', 404: '接口或模型不存在，或模型不支持图片', 413: '图片太大或太多', 415: '模型可能不支持图片', 422: '模型可能不支持图片' }
+
+/**
+ * Error text built from the HTTP status only, so server messages that echo keys never reach the UI.
+ * `images`: the request had images.
+ */
+export function httpError(status: number, images = false): SafeError {
+  const hint = (images && IMAGE_HINT[status]) || STATUS_HINT[status] || (status >= 500 ? '服务端错误' : '')
+  return new SafeError(`请求失败（HTTP ${status}${hint && `，${hint}`}）`)
 }
 
 /**

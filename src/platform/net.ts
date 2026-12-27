@@ -29,30 +29,32 @@ export function signalOf(input: RequestInfo | URL, init?: RequestInit): AbortSig
   return typeof input === 'object' && !(input instanceof URL) ? input.signal : undefined
 }
 
-/**
- * 包装底层 fetch：校验地址、禁止重定向，把底层错误换成不含敏感信息的笼统错误。
- * 取消请求时抛出 `AbortError`，调用方据此区分取消和失败。
- */
+/** 包装底层 fetch，约束见 `guarded`。 */
 export function guardedFetch(
   inner: (input: RequestInfo | URL, init: RequestInit) => Promise<Response>,
 ): typeof fetch {
-  return async (input, init) => {
-    const signal = signalOf(input, init)
-    if (!allowedUrl(urlOf(input))) throw new TypeError('只允许 HTTPS 或本机 HTTP 地址')
-    if (signal?.aborted) throw abortError()
-    let res: Response
-    try {
-      res = await inner(input, { ...init, redirect: 'error' })
-    } catch (e) {
-      if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) throw abortError()
-      throw new TypeError('网络请求失败')
-    }
-    if (res.status >= 300 && res.status < 400) {
-      void res.body?.cancel().catch(() => {})
-      throw new TypeError('服务器返回了重定向，已拒绝')
-    }
-    return guardBody(res, signal)
+  return (input, init) => guarded(urlOf(input), signalOf(input, init), () => inner(input, { ...init, redirect: 'error' }))
+}
+
+/**
+ * 校验地址后用 `send` 发送请求，拒绝重定向，把底层错误换成不含敏感信息的笼统错误。
+ * 取消请求时抛出 `AbortError`，调用方据此区分取消和失败。
+ */
+export async function guarded(url: string, signal: AbortSignal | undefined, send: () => Promise<Response>): Promise<Response> {
+  if (!allowedUrl(url)) throw new TypeError('只允许 HTTPS 或本机 HTTP 地址')
+  if (signal?.aborted) throw abortError()
+  let res: Response
+  try {
+    res = await send()
+  } catch (e) {
+    if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) throw abortError()
+    throw new TypeError('网络请求失败')
   }
+  if (res.status >= 300 && res.status < 400) {
+    void res.body?.cancel().catch(() => {})
+    throw new TypeError('服务器返回了重定向，已拒绝')
+  }
+  return guardBody(res, signal)
 }
 
 /**

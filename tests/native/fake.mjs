@@ -1,5 +1,6 @@
-// Loopback fake OpenAI-compatible API (127.0.0.1:18431) and minimal WebDAV (127.0.0.1:18432) for the
-// native window test. Usage: node tests/native/fake.mjs <logFile>
+// Loopback fake OpenAI-compatible API (127.0.0.1:18431) for the native window tests.
+// GET /__closed returns how many streams the client closed early. Usage: node tests/native/fake.mjs <logFile>
+import { createHash } from 'node:crypto'
 import http from 'node:http'
 import fs from 'node:fs'
 
@@ -7,6 +8,7 @@ const KEY = 'sk-loopback-e2e-0000'
 const LOG = process.argv[2]
 const log = (o) => fs.appendFileSync(LOG, JSON.stringify({ t: Date.now(), ...o }) + '\n')
 const failOnce = new Set()
+let closedStreams = 0
 
 function sse(res) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
@@ -20,7 +22,7 @@ async function streamText(req, res, text, pieces, gap) {
   res.on('close', () => { closed = true })
   const size = Math.ceil(text.length / pieces)
   for (let i = 0; i < text.length; i += size) {
-    if (closed) return log({ api: 'client-closed' })
+    if (closed) return log({ api: 'client-closed', count: ++closedStreams })
     ev(res, { choices: [{ index: 0, delta: { content: text.slice(i, i + size) } }] })
     await sleep(gap)
   }
@@ -42,7 +44,14 @@ function toolCall(res, name, args) {
   res.end()
 }
 
+/** The text of a message. An image reads as the start of the SHA-256 of its bytes. */
+function read(content) {
+  if (!Array.isArray(content)) return String(content)
+  return content.map((p) => (p.type === 'text' ? p.text : createHash('sha256').update(Buffer.from(p.image_url.url.split('base64,')[1], 'base64')).digest('hex').slice(0, 12))).join(' ')
+}
+
 const api = http.createServer(async (req, res) => {
+  if (req.url === '/__closed') return res.end(String(closedStreams))
   const auth = req.headers.authorization === `Bearer ${KEY}`
   let body = ''
   for await (const c of req) body += c
@@ -70,7 +79,7 @@ const api = http.createServer(async (req, res) => {
     if (content.saved === true) return streamText(req, res, 'OK', 1, 10)
     return streamText(req, res, '无法处理', 1, 10)
   }
-  const input = String(last.content)
+  const input = read(last.content)
   log({ chat: true, model: b.model, n: msgs.length })
   if (input.includes('失败一次') && !failOnce.has(input)) {
     failOnce.add(input)
@@ -82,33 +91,5 @@ const api = http.createServer(async (req, res) => {
   return streamText(req, res, `回声：${input}\n\n（上下文 ${history} 条，模型 ${b.model}）`, 4, 60)
 })
 
-// WebDAV: GET / PUT with ETag preconditions, Basic auth e2e:dav-pass. GET /__dump lists files.
-const files = new Map()
-let tag = 0
-const dav = http.createServer(async (req, res) => {
-  let body = ''
-  for await (const c of req) body += c
-  if (req.url === '/__dump') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(Object.fromEntries(files))) }
-  const ok = req.headers.authorization === 'Basic ' + Buffer.from('e2e:dav-pass').toString('base64')
-  log({ dav: req.method + ' ' + req.url, auth: ok, ifMatch: req.headers['if-match'], ifNone: req.headers['if-none-match'] })
-  if (!ok) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="e2e"' }); return res.end() }
-  const f = files.get(req.url)
-  if (req.method === 'GET') {
-    if (!f) { res.writeHead(404); return res.end() }
-    res.writeHead(200, { ETag: f.etag, 'Content-Type': 'application/json' })
-    return res.end(f.body)
-  }
-  if (req.method === 'PUT') {
-    if (req.headers['if-none-match'] === '*' && f) { res.writeHead(412); return res.end() }
-    if (req.headers['if-match'] && (!f || f.etag !== req.headers['if-match'])) { res.writeHead(412); return res.end() }
-    const etag = `"e${++tag}"`
-    files.set(req.url, { body, etag })
-    res.writeHead(f ? 204 : 201, { ETag: etag })
-    return res.end()
-  }
-  res.writeHead(405); res.end()
-})
-
 api.listen(18431, '127.0.0.1')
-dav.listen(18432, '127.0.0.1')
 log({ started: true })

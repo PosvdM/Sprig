@@ -4,6 +4,7 @@ import type { Library, Message, Platform, Snapshot } from '../contracts'
 import { mergeLibraries } from '../sync/merge'
 import { messageFinishedAt, parseRemoteLibraryDocument, serializeLibraryDocument } from '../sync/schema'
 import { MAX_WRITES, RECONNECT_MS, createEngine, traceComplete, writtenTrace } from './index'
+import { memoryImages } from '../platform/images'
 
 type Call = { url: string; init: RequestInit; body: any }
 type Responder = (call: Call) => Response | Promise<Response>
@@ -19,6 +20,7 @@ function mock(store = new Map<string, string>(), secrets = new Map<string, strin
   const calls: Call[] = []
   const replies: Responder[] = []
   const platform: Platform = {
+    images: memoryImages(),
     fetch: (async (input: any, init: RequestInit = {}) => {
       const call = { url: String(input), init, body: init.body ? JSON.parse(String(init.body)) : undefined }
       calls.push(call)

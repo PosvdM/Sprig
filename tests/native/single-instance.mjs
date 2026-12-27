@@ -15,7 +15,7 @@ const [EXE_ARG, LOGS] = process.argv.slice(2)
 const EXE = path.resolve(EXE_ARG)
 const KEY = 'sk-loopback-e2e-0000'
 const CDP_PORT = 9339
-const PORTS = [CDP_PORT, 18431, 18432]
+const PORTS = [CDP_PORT, 18431]
 const results = []
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const check = (cond, msg) => { if (!cond) throw new Error(msg) }

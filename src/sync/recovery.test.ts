@@ -6,6 +6,7 @@ import { conversation, topicsOf } from '../chat/tree'
 import { mergeLibraries } from './merge'
 import { CONFLICT_LABEL, RECOVERED_LABEL, pickRowWinner } from './recovery'
 import { parseRemoteLibraryDocument, serializeLibraryDocument } from './schema'
+import { memoryImages } from '../platform/images'
 
 const provider = (o: Partial<Provider> = {}): Provider => ({ id: 'p1', updated: 10, name: '服务商', baseUrl: 'https://api.example.com/v1', models: ['m1'], ...o })
 const assistant = (o: Partial<Assistant> = {}): Assistant => ({ id: 'a1', updated: 10, name: '助手', system: '', providerId: 'p1', model: 'm1', mode: 'chat', presetId: 'preset-gemini', ...o })
@@ -239,6 +240,7 @@ describe('continuing a conversation whose earlier turns were moved to a recovery
     const store = new Map<string, string>([['library', JSON.stringify({ ...b2, presets: [defaultPreset()] })], ['ui', JSON.stringify({ assistantId: 'a1', topicId: 't1' })]])
     const secrets = new Map<string, string>()
     const platform: Platform = {
+      images: memoryImages(),
       fetch: (async (_url: unknown, init: RequestInit = {}) => {
         requests.push(JSON.parse(String(init.body)))
         return new Response(reply, { headers: { 'Content-Type': 'text/event-stream' } })
@@ -594,6 +596,7 @@ describe('engine applyLibrary', () => {
   function memory(initial: Library): Platform {
     const store = new Map<string, string>([['library', JSON.stringify(initial)], ['ui', JSON.stringify({ assistantId: 'a1', topicId: 't1' })]])
     return {
+      images: memoryImages(),
       fetch: (async () => {
         throw new Error('no network in this test')
       }) as typeof fetch,

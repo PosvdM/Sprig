@@ -89,7 +89,7 @@ GitHub 只为默认分支上存在的工作流文件提供手动触发入口，�
 - `npx tauri ios init --ci` 之后运行 `node scripts/native-icon.mjs --install ios`，把模板自带的 Tauri 默认图标换成 `src-tauri/icons/ios/` 中的图标。
 - Rust 只安装 `aarch64-apple-ios` 目标，出包命令为 `npx tauri ios build --ci --no-sign --target aarch64`。`--no-sign` 时 Tauri CLI 跳过 Xcode 的签名和导出，把 xcarchive 中的 `.app` 打包为 `src-tauri/gen/apple/build/arm64/Sprig.ipa`，不需要 Team ID 或证书。
 - Tauri CLI 用 XcodeGen 生成 Xcode 工程，XcodeGen 的 iOS 预设把 `TARGETED_DEVICE_FAMILY` 设为 `1,2`，应用同时支持 iPhone 和 iPad。
-- 核对条件：该目录下只有这一个 IPA；`Payload/Sprig.app/Info.plist` 的 `DTPlatformName` 为 `iphoneos`，`UIDeviceFamily` 为 `[1,2]`；可执行文件只含 `arm64`；`.app` 中没有 `_CodeSignature` 和 `embedded.mobileprovision`。
+- 核对条件：该目录下只有这一个 IPA；`Payload/Sprig.app/Info.plist` 的 `DTPlatformName` 为 `iphoneos`，`UIDeviceFamily` 为 `[1,2]`；有 `NSCameraUsageDescription`，它来自 `src-tauri/Info.ios.plist`；可执行文件只含 `arm64`；`.app` 中没有 `_CodeSignature` 和 `embedded.mobileprovision`。
 
 IPA 下载后在 Windows 上用 Sideloadly、AltStore 等工具以自己的 Apple ID 签名安装。钥匙串条目随签名的 Team ID 变化，见 [`mobile.md` 的“秘密存储”](mobile.md#秘密存储)。
 

@@ -1,8 +1,11 @@
 import type { Dav, Platform } from '../contracts'
+import { encodeBase64Bytes } from '../base64'
+import { imageType, isImageId } from '../images'
 import { SYNC_FOLDER_NAME, isSyncFolderUrl } from './folder'
 
 export const LIBRARY_FILE_NAME = 'library.v1.json'
 export const SECRETS_FILE_NAME = 'secrets.v1.json'
+export const IMAGE_FOLDER_NAME = 'images'
 
 export class DavError extends Error {
   readonly code:
@@ -69,33 +72,10 @@ export interface ResolvedDavConfig {
   creatable: boolean
   libraryUrl: string
   secretsUrl: string
+  /** The folder of the images, with a trailing slash. */
+  imagesUrl: string
   authHeader: string
   passphrase: string | null
-}
-
-export function encodeBase64Bytes(bytes: Uint8Array): string {
-  let binary = ''
-  const chunkSize = 0x8000
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize)
-    binary += String.fromCharCode(...chunk)
-  }
-  return btoa(binary)
-}
-
-export function decodeBase64Bytes(base64: string): Uint8Array {
-  if (typeof base64 !== 'string' || base64.length === 0 || base64.length % 4 !== 0) {
-    throw new Error('Invalid base64 input')
-  }
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
-    throw new Error('Invalid base64 characters')
-  }
-  const binary = atob(base64)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i)
-  }
-  return out
 }
 
 function buildBasicAuthHeader(username: string, password: string): string {
@@ -147,6 +127,7 @@ export function resolveDavConfig(config: Dav): ResolvedDavConfig {
     creatable: isSyncFolderUrl(normalized.href),
     libraryUrl: new URL(LIBRARY_FILE_NAME, normalized).href,
     secretsUrl: new URL(SECRETS_FILE_NAME, normalized).href,
+    imagesUrl: new URL(`${IMAGE_FOLDER_NAME}/`, normalized).href,
     authHeader: buildBasicAuthHeader(config.username, config.password),
     passphrase,
   }
@@ -158,7 +139,8 @@ export type DavGetResult =
 
 const REDIRECT_HINT = '为避免把密码发往其他地址已拒绝。请改填服务器实际使用的地址（常见原因：缺少 WebDAV 路径前缀、应使用 HTTPS 或另一个域名）'
 
-function mapHttpError(status: number, operation: 'GET' | 'PUT' | 'MKCOL'): DavError {
+/** `folder` is the name of the folder a MKCOL was to create. */
+function mapHttpError(status: number, operation: 'GET' | 'PUT' | 'MKCOL' | 'PROPFIND' | 'DELETE', folder = SYNC_FOLDER_NAME): DavError {
   if (status >= 300 && status < 400) {
     return new DavError(
       'REDIRECT_BLOCKED',
@@ -177,7 +159,7 @@ function mapHttpError(status: number, operation: 'GET' | 'PUT' | 'MKCOL'): DavEr
     return new DavError(
       'AUTH_FAILED',
       operation === 'MKCOL'
-        ? `没有权限在所填目录中创建 ${SYNC_FOLDER_NAME} 文件夹（HTTP 403），请检查账号权限，或在服务器上手动创建该文件夹`
+        ? `没有权限在${folder === SYNC_FOLDER_NAME ? '所填' : '同步'}目录中创建 ${folder} 文件夹（HTTP 403），请检查账号权限，或在服务器上手动创建该文件夹`
         : '没有访问同步目录的权限（HTTP 403），请检查账号权限和地址中的目录',
       status,
     )
@@ -189,10 +171,17 @@ function mapHttpError(status: number, operation: 'GET' | 'PUT' | 'MKCOL'): DavEr
       status,
     )
   }
-  if (operation === 'MKCOL' && status === 507) {
+  if (status === 507) {
     return new DavError(
       'HTTP_ERROR',
-      `WebDAV 存储空间不足，无法创建 ${SYNC_FOLDER_NAME} 文件夹（HTTP 507）`,
+      `WebDAV 存储空间不足${operation === 'MKCOL' ? `，无法创建 ${folder} 文件夹` : ''}（HTTP 507）`,
+      status,
+    )
+  }
+  if (status === 413) {
+    return new DavError(
+      'HTTP_ERROR',
+      '文件超过服务器允许的大小（HTTP 413），请调大 WebDAV 服务器或反向代理的上传上限',
       status,
     )
   }
@@ -214,10 +203,10 @@ function mapHttpError(status: number, operation: 'GET' | 'PUT' | 'MKCOL'): DavEr
   if (status === 409) {
     return new DavError('CONFLICT', `WebDAV ${operation} 请求冲突（HTTP 409）`, status)
   }
-  if (status === 405) {
+  if (status === 405 || status === 501) {
     return new DavError(
       'HTTP_ERROR',
-      '远端服务不支持所需的 WebDAV 方法（HTTP 405）',
+      `远端服务不支持所需的 WebDAV 方法（HTTP ${status}）`,
       status,
     )
   }
@@ -250,28 +239,25 @@ async function cancelBody(res: Response): Promise<void> {
   }
 }
 
-async function safeFetch(
-  platform: Platform,
-  url: string,
-  init: RequestInit,
-): Promise<Response> {
+/** Runs one request and replaces what it throws. `failure` is the message for anything but a redirect. */
+async function safely<T>(
+  request: () => Promise<T>,
+  failure = 'WebDAV 网络请求失败（网络断开、服务不可达或触发禁止的重定向）',
+): Promise<T> {
   try {
-    return await platform.fetch(url, {
-      ...init,
-      redirect: 'error',
-    })
+    return await request()
   } catch (err) {
     // Map explicit redirect rejections from platform fetch wrappers without forwarding raw details.
     if (err instanceof Error && err.message.includes('重定向')) {
       throw new DavError('REDIRECT_BLOCKED', `WebDAV 返回了重定向，${REDIRECT_HINT}`)
     }
     // Do not forward raw fetch errors, which may contain URLs or credentials.
-    throw new DavError(
-      'NETWORK_ERROR',
-      'WebDAV 网络请求失败（网络断开、服务不可达或触发禁止的重定向）',
-    )
+    throw new DavError('NETWORK_ERROR', failure)
   }
 }
+
+const safeFetch = (platform: Platform, url: string, init: RequestInit): Promise<Response> =>
+  safely(() => platform.fetch(url, { ...init, redirect: 'error' }))
 
 export async function davGet(
   platform: Platform,
@@ -356,9 +342,10 @@ export async function davPut(
 }
 
 /**
- * Creates the sync folder itself with one MKCOL request. Only a directory whose last path segment
- * is `sprig` is accepted, so sync never creates the parent directory the user entered or any level
- * above it; a missing parent fails with `MISSING_FOLDER` (HTTP 409).
+ * Creates the sync folder itself, or the image folder in it, with one MKCOL request. Only a
+ * directory whose last path segment is `sprig` or `images` is accepted, so sync never creates the
+ * parent directory the user entered or any level above it; a missing parent fails with
+ * `MISSING_FOLDER` (HTTP 409).
  *
  * MKCOL never overwrites: on an existing resource the server answers 405 (RFC 4918), which is
  * reported as `'exists'`, so another device creating the folder at the same time is not an error.
@@ -370,8 +357,9 @@ export async function davMkcol(
   url: string,
   authHeader: string,
 ): Promise<'created' | 'exists'> {
-  if (!isSyncFolderUrl(url) || !url.endsWith('/')) {
-    throw new DavError('INVALID_CONFIG', `只能自动创建 ${SYNC_FOLDER_NAME} 文件夹`)
+  const folder = isSyncFolderUrl(url) ? SYNC_FOLDER_NAME : IMAGE_FOLDER_NAME
+  if (!url.endsWith(`/${folder}/`)) {
+    throw new DavError('INVALID_CONFIG', `只能自动创建 ${SYNC_FOLDER_NAME} 和 ${IMAGE_FOLDER_NAME} 文件夹`)
   }
   const res = await safeFetch(platform, url, {
     method: 'MKCOL',
@@ -380,5 +368,74 @@ export async function davMkcol(
   await cancelBody(res)
   if (res.status === 201 || res.status === 200 || res.status === 204) return 'created'
   if (res.status === 405) return 'exists'
-  throw mapHttpError(res.status, 'MKCOL')
+  throw mapHttpError(res.status, 'MKCOL', folder)
+}
+
+const LIST_BODY = '<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:getcontentlength/></D:prop></D:propfind>'
+
+/**
+ * The images in a folder with the size in bytes the server reports, undefined when it reports none.
+ * Null when the folder does not exist. Other files are left out.
+ *
+ * A listing can come in pages: 坚果云 returns at most 750 entries and gives the address of the next
+ * page in a `Link` header. Only the query of that address is used, so the credentials go nowhere but
+ * to `url`. A page that fails fails the listing, because an image missing from it is uploaded again.
+ */
+export async function davListImages(
+  platform: Platform,
+  url: string,
+  authHeader: string,
+): Promise<Map<string, number | undefined> | null> {
+  const sizes = new Map<string, number | undefined>()
+  const pages = new Set<string>()
+  let page: string | undefined = ''
+  while (page !== undefined && !pages.has(page)) {
+    const address = new URL(url)
+    address.search = page
+    const res = await safeFetch(platform, address.href, {
+      method: 'PROPFIND',
+      headers: { Authorization: authHeader, Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
+      body: LIST_BODY,
+    })
+    if (res.status !== 207) {
+      await cancelBody(res)
+      if (res.status === 404 && !pages.size) return null
+      throw mapHttpError(res.status, 'PROPFIND')
+    }
+    const xml = await safely(() => res.text())
+    // An id has no character that XML or a URL would escape, so the names can be read as they are.
+    for (const entry of xml.split(/<\/(?:[\w.-]+:)?response\s*>/)) {
+      const id = /\/([0-9a-f]{64}\.\w+)\s*</.exec(entry)?.[1]
+      const size = /getcontentlength[^>]*>\s*(\d+)/.exec(entry)?.[1]
+      if (isImageId(id)) sizes.set(id, size ? Number(size) : undefined)
+    }
+    pages.add(page)
+    page = /<[^>?]*(\?[^>]*)>\s*;[^,]*\brel="?next(?![\w-])/i.exec(res.headers.get('link') ?? '')?.[1]
+  }
+  return sizes
+}
+
+/** Uploads the stored image `id`. A file with that name can only have the same content, so it may be replaced. */
+export async function davPutImage(platform: Platform, url: string, authHeader: string, id: string): Promise<void> {
+  const headers = { Authorization: authHeader, 'Content-Type': imageType(id) }
+  const res = await safely(() => platform.images.send(url, { method: 'PUT', headers, body: [{ image: id }] }))
+  await cancelBody(res)
+  if (res.status !== 200 && res.status !== 201 && res.status !== 204) throw mapHttpError(res.status, 'PUT')
+}
+
+/** Downloads the image `id`. It is not saved when the server does not have it (404) or its content does not match the id (200). */
+export async function davGetImage(platform: Platform, url: string, authHeader: string, id: string): Promise<{ status: number; saved: boolean }> {
+  const { status, saved } = await safely(
+    () => platform.images.receive(id, url, { Authorization: authHeader }),
+    '图片下载或保存失败，请检查网络和本机的存储空间',
+  )
+  if (status !== 200 && status !== 404) throw mapHttpError(status, 'GET')
+  return { status, saved }
+}
+
+/** Succeeds when the file is already gone. */
+export async function davDelete(platform: Platform, url: string, authHeader: string): Promise<void> {
+  const res = await safeFetch(platform, url, { method: 'DELETE', headers: { Authorization: authHeader } })
+  await cancelBody(res)
+  if (!res.ok && res.status !== 404) throw mapHttpError(res.status, 'DELETE')
 }

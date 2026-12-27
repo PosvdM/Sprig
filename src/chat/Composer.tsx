@@ -1,9 +1,11 @@
-import { useRef, type MouseEvent } from 'react'
+import { useRef, type MouseEvent, type RefObject } from 'react'
 import { ArrowDown, ArrowUp, Square } from 'lucide-react'
 import type { Assistant, Engine, Mode, Provider, Topic, ViewProps } from '../contracts'
 import type { EffectiveModel } from '../shared/modelChoice'
 import { ModelPickerPopover } from '../shared/ModelPickerPopover'
 import { ReasoningPicker } from '../shared/ReasoningPicker'
+import { isReady, type Draft, type DraftUpdate } from './draft'
+import { AddImages, Thumbs, useImageInput, type Gallery } from './Images'
 import { AutoText, Icon, isImeEnter } from './parts'
 
 const modes: { id: Mode; label: string }[] = [{ id: 'chat', label: '普通' }, { id: 'gemini', label: '涩涩' }]
@@ -16,15 +18,19 @@ function focusText(e: MouseEvent<HTMLElement>) {
 }
 
 /** 输入框，以及下方决定下一条回复怎样生成的选项：模型、思考等级和对话模式。 */
-export function Composer({ engine, assistant, topic, providers, model, busy, draft, onDraft, onSend, pickerOpen, onPicker, onChanged, away, onBottom, touch, settings }: Pick<ViewProps, 'settings'> & {
+export function Composer({ engine, assistant, topic, providers, model, busy, draft, onDraft, gallery, area, onError, onSend, pickerOpen, onPicker, onChanged, away, onBottom, touch, settings }: Pick<ViewProps, 'settings'> & {
   engine: Engine
   assistant: Assistant | undefined
   topic: Topic | undefined
   providers: Provider[]
   model: EffectiveModel
   busy: boolean
-  draft: string
-  onDraft: (text: string) => void
+  draft: Draft
+  onDraft: DraftUpdate
+  gallery: Gallery
+  /** 图片拖到这个范围内就放进输入框。 */
+  area: RefObject<HTMLElement | null>
+  onError: (reason: string) => void
   onSend: () => void
   pickerOpen: boolean
   onPicker: (open: boolean) => void
@@ -36,6 +42,8 @@ export function Composer({ engine, assistant, topic, providers, model, busy, dra
   touch: boolean
 }) {
   const modelRef = useRef<HTMLButtonElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const images = useImageInput({ gallery, area, draft, onDraft, onError })
   const name = model.choice?.model
   const provider = model.provider ? `（${model.provider.name}）` : ''
   const modelTitle = busy ? '正在生成回复，暂不可切换模型'
@@ -46,15 +54,21 @@ export function Composer({ engine, assistant, topic, providers, model, busy, dra
 
   return (
     <form className="ch-compose" onSubmit={e => { e.preventDefault(); onSend() }}>
-      <div className="ch-compose-box" onMouseDown={focusText}>
-        <AutoText value={draft} onChange={onDraft} disabled={!assistant} placeholder={placeholder}
+      <div ref={boxRef} className={'ch-compose-box' + (images.dropping ? ' is-drop' : '')} onMouseDown={focusText}>
+        <Thumbs gallery={gallery} images={draft.images} adding={draft.adding} onRemove={images.remove} />
+        <AutoText value={draft.text} onChange={text => onDraft(d => ({ ...d, text }))} disabled={!assistant} placeholder={placeholder} onPaste={images.onPaste}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !isImeEnter(e) && !touch) { e.preventDefault(); onSend() } }} />
         <div className="ch-compose-foot">
+          <AddImages disabled={!assistant} onFiles={files => {
+            images.add(files)
+            // 触屏上获得焦点会弹出键盘。
+            if (!touch) boxRef.current?.querySelector('textarea')?.focus()
+          }} />
           {away && <Icon className="ch-tobottom" label="回到最新消息" onClick={onBottom}><ArrowDown size={16} /></Icon>}
           {busy ? (
             <button key="stop" type="button" className="ch-send is-stop" aria-label="停止生成" title="停止生成" onClick={() => engine.cancel()}><Square size={13} fill="currentColor" /></button>
           ) : (
-            <button key="send" type="submit" className="ch-send" aria-label="发送" title="发送" disabled={!draft.trim() || !assistant}><ArrowUp size={17} strokeWidth={2.2} /></button>
+            <button key="send" type="submit" className="ch-send" aria-label="发送" title="发送" disabled={!isReady(draft) || !assistant}><ArrowUp size={17} strokeWidth={2.2} /></button>
           )}
         </div>
       </div>

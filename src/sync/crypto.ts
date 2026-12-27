@@ -1,4 +1,4 @@
-import { decodeBase64Bytes, encodeBase64Bytes } from './dav'
+import { decodeBase64Bytes, encodeBase64Bytes } from '../base64'
 
 export const SECRETS_DOCUMENT_VERSION = 1
 export const PBKDF2_ITERATIONS = 600_000

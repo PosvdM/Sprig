@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { Library, Platform, Provider } from '../contracts'
 import { createEngine } from './index'
 import { SafeError, apiRoot, checkUrl, originOf } from './net'
+import { memoryImages } from '../platform/images'
 
 const STORED_TEXT = '只在本机的旧聊天正文'
 const RAW_ERROR = 'EIO raw-disk-detail private-store-detail'
@@ -15,6 +16,7 @@ function mock(opts: { library?: string | null; getError?: (name: string) => bool
   const writes: string[] = []
   const fetched: string[] = []
   const platform: Platform = {
+    images: memoryImages(),
     fetch: (async (input: unknown) => {
       fetched.push(String(input))
       throw new Error('unexpected fetch')

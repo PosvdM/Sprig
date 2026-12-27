@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import sprigIcon from '../assets/sprig-app.svg'
 import sprigSmallIcon from '../assets/sprig-app-small.svg'
 
@@ -29,10 +29,11 @@ export function isImeEnter(e: KeyboardEvent) {
 }
 
 /** 随内容增高的文本框，超过上限后在框内滚动。 */
-export function AutoText({ value, onChange, onKeyDown, placeholder, disabled, autoFocus, label = '消息' }: {
+export function AutoText({ value, onChange, onKeyDown, onPaste, placeholder, disabled, autoFocus, label = '消息' }: {
   value: string
   onChange: (value: string) => void
   onKeyDown?: (e: KeyboardEvent<HTMLTextAreaElement>) => void
+  onPaste?: (e: ClipboardEvent) => void
   placeholder?: string
   disabled?: boolean
   autoFocus?: boolean
@@ -46,7 +47,7 @@ export function AutoText({ value, onChange, onKeyDown, placeholder, disabled, au
     el.style.height = Math.min(el.scrollHeight, 260) + 'px'
   }, [value])
   return (
-    <textarea ref={ref} rows={1} value={value} onChange={e => onChange(e.target.value)} onKeyDown={onKeyDown}
+    <textarea ref={ref} rows={1} value={value} onChange={e => onChange(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste}
       placeholder={placeholder} disabled={disabled} autoFocus={autoFocus} aria-label={label} enterKeyHint="enter" />
   )
 }

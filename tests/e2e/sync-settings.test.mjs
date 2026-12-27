@@ -3,11 +3,11 @@
 // 浏览器开发版的 WebDAV 密码、同步密码和 API Key 只存内存，重载页面后消失；普通数据（含上次 Key 同步结果）
 // 存 localStorage，重载后保留。系统安全存储里的持久秘密由 tests/native/ 的原生测试在隔离测试版中验证。
 // Vite、WebDAV 和模型服务都使用操作系统分配的回环空闲端口。账号、密码和 Key 都是假数据。
-import http from 'node:http'
 import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
+import { cors, listen, startMockDav } from './mock-dav.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const USER = 'e2e-sync-user'
@@ -31,87 +31,6 @@ async function freePort() {
   const { port } = server.address()
   await new Promise((resolve) => server.close(resolve))
   return port
-}
-
-async function listen(handler) {
-  const server = http.createServer(handler)
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return {
-    base: `http://127.0.0.1:${server.address().port}`,
-    close: () => new Promise((resolve) => server.close(resolve)),
-  }
-}
-
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, PUT, MKCOL, OPTIONS',
-  'Access-Control-Allow-Headers': 'authorization, cache-control, content-type, accept, if-match, if-none-match, if-unmodified-since',
-  'Access-Control-Expose-Headers': 'ETag, Last-Modified',
-}
-
-/**
- * 内存 WebDAV：只实现同步用到的 GET、带前置条件的 PUT 和 MKCOL，记录每个请求的路径、口令、请求体和状态码。
- * `dirs` 为 null 时不检查目录，任何路径都能写入；设为目录集合后按 RFC 4918 检查：
- * 写入不存在的目录回复 409，MKCOL 只建一级，目标已存在回复 405、上级不存在回复 409。
- */
-async function startDav() {
-  const files = new Map()
-  const requests = []
-  const state = { dirs: null }
-  const parentOf = (path) => path.replace(/[^/]*\/?$/, '')
-  let seq = 0
-  const server = await listen((req, res) => {
-    const chunks = []
-    req.on('data', (c) => chunks.push(c))
-    req.on('end', () => {
-      if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return }
-      const body = Buffer.concat(chunks).toString('utf8')
-      const [scheme, encoded] = (req.headers.authorization ?? '').split(' ')
-      const [user, pass] = scheme === 'Basic' ? Buffer.from(encoded ?? '', 'base64').toString('utf8').split(':') : []
-      const path = (req.url ?? '/').split('?')[0]
-      const request = { method: req.method, path, user, pass, body, status: 0 }
-      requests.push(request)
-      const writeHead = res.writeHead.bind(res)
-      res.writeHead = (status, headers) => { request.status = status; return writeHead(status, headers) }
-      if (user !== USER || pass !== DAV_PASSWORD) { res.writeHead(401, cors); res.end(); return }
-      const existing = files.get(path)
-      if (req.method === 'MKCOL') {
-        if (!state.dirs || state.dirs.has(path) || files.has(path)) { res.writeHead(405, cors); res.end(); return }
-        if (!state.dirs.has(parentOf(path))) { res.writeHead(409, cors); res.end(); return }
-        state.dirs.add(path)
-        res.writeHead(201, cors); res.end(); return
-      }
-      if (req.method === 'PUT' && state.dirs && !state.dirs.has(parentOf(path))) { res.writeHead(409, cors); res.end(); return }
-      if (req.method === 'GET') {
-        if (!existing) { res.writeHead(404, cors); res.end(); return }
-        res.writeHead(200, { ...cors, 'Content-Type': 'application/json', ETag: existing.etag })
-        res.end(existing.body)
-        return
-      }
-      if (req.method === 'PUT') {
-        const ifMatch = req.headers['if-match']
-        if ((req.headers['if-none-match'] === '*' && existing) || (typeof ifMatch === 'string' && existing?.etag !== ifMatch)) {
-          res.writeHead(412, cors); res.end(); return
-        }
-        const etag = `"e${++seq}"`
-        files.set(path, { body, etag })
-        // 覆盖时按常见 WebDAV 服务回复 204 No Content，新建时回复 201。
-        res.writeHead(existing ? 204 : 201, { ...cors, ETag: etag })
-        res.end()
-        return
-      }
-      res.writeHead(405, cors)
-      res.end()
-    })
-  })
-  return {
-    ...server,
-    files,
-    requests,
-    /** 开始按目录检查，`paths` 是已存在的目录；传 null 恢复为不检查。 */
-    useDirs(paths) { state.dirs = paths && new Set(['/', ...paths]) },
-    hasDir: (path) => !!state.dirs?.has(path),
-  }
 }
 
 /** OpenAI 兼容的模型列表，记录每个请求携带的 Key。 */
@@ -235,7 +154,7 @@ describe('同步设置页的状态与本机密码', { concurrency: 1 }, () => {
   let api
 
   before(async () => {
-    ;[dav, api] = await Promise.all([startDav(), startModels()])
+    ;[dav, api] = await Promise.all([startMockDav({ user: USER, password: DAV_PASSWORD }), startModels()])
     vite = await startViteServer({ port: await freePort() })
     browser = (await launchIsolatedBrowser()).browser
   })

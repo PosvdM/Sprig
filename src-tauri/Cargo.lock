@@ -3325,6 +3325,7 @@ dependencies = [
 name = "sprig"
 version = "0.5.1"
 dependencies = [
+ "base64 0.22.1",
  "block2",
  "jni",
  "keyring",
@@ -3334,6 +3335,9 @@ dependencies = [
  "objc2-foundation",
  "objc2-ui-kit",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-http",

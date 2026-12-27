@@ -76,15 +76,15 @@ export function BranchPanel({ conv, leaves, open, overlay, anchorEl, busy, onPic
     const m = r.message
     const head = i === 0 && b.total > 1
     const status = statusText(m)
-    const label = [m.role === 'user' ? '我' : '助手', head && `第 ${b.index + 1} 个版本，共 ${b.total} 个`, r.forks && `此处分出 ${r.forks} 个版本`, r.leaf && '当前位置', status, preview(m.text, 60)].filter(Boolean).join('，')
+    const label = [m.role === 'user' ? '我' : '助手', head && `第 ${b.index + 1} 个版本，共 ${b.total} 个`, r.forks && `此处分出 ${r.forks} 个版本`, r.leaf && '当前位置', status, preview(m, 60)].filter(Boolean).join('，')
     return (
       <div key={m.id} className={'ch-row' + (r.onPath ? ' is-path' : '') + (r.leaf ? ' is-leaf' : '')}>
         {spine}
         <button type="button" id={'ch-t-' + m.id} className="ch-row-btn" disabled={busy && !r.onPath} aria-label={label} aria-current={r.leaf ? 'location' : undefined}
-          title={busy && !r.onPath ? '正在生成回复，暂不可切换分支' : preview(m.text, 120)} onClick={() => onPick(m.id, r.onPath)}>
+          title={busy && !r.onPath ? '正在生成回复，暂不可切换分支' : preview(m, 120)} onClick={() => onPick(m.id, r.onPath)}>
           <span className={'ch-dot is-' + m.role} aria-hidden="true" />
           {head && <span className="ch-row-ver">{b.index + 1}/{b.total}</span>}
-          <span className="ch-row-text">{preview(m.text, 48)}</span>
+          <span className="ch-row-text">{preview(m, 48)}</span>
           {status && <span className={'ch-row-flag is-' + m.status}>{status}</span>}
           {r.leaf && <span className="ch-row-here">当前</span>}
         </button>
