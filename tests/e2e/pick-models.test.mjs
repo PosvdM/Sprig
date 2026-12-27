@@ -150,8 +150,9 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
     await picker.waitFor({ state: 'hidden' })
   }))
 
-  it('3. 拉取期间不能增减模型，换到别的服务商后不再弹出，有确认框时等它关闭再弹出；服务商没有列出模型时提示手动填写', () => withProvider({}, ['claude/opus'], async (page, dialog) => {
+  it('3. 拉取期间不能增减模型，换到别的服务商或改动地址后作废，有确认框时等它关闭再弹出；服务商没有列出模型时提示手动填写', () => withProvider({}, ['claude/opus'], async (page, dialog) => {
     const picker = page.getByRole('dialog', { name: '选择模型' })
+    const button = dialog.getByRole('button', { name: '拉取模型' })
     /** 点「拉取模型」，返回让服务商回答的函数。 */
     const pull = async () => {
       const gate = Promise.withResolvers()
@@ -161,7 +162,7 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
         await route.continue()
         done.resolve()
       }, { times: 1 })
-      await dialog.getByRole('button', { name: '拉取模型' }).click()
+      await button.click()
       return async () => {
         gate.resolve()
         await done.promise
@@ -169,18 +170,31 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
       }
     }
     let answer = await pull()
-    assert.equal(await dialog.getByRole('button', { name: '移除 claude/opus' }).isDisabled(), true)
+    const remove = dialog.getByRole('button', { name: '移除 claude/opus' })
+    assert.equal(await remove.isDisabled(), true)
     const input = dialog.getByPlaceholder(/手动填写模型名/)
     await input.fill('claude/sonnet')
     assert.equal(await dialog.getByRole('button', { name: '添加', exact: true }).isDisabled(), true)
     await input.fill('')
     await dialog.locator('.sp-list button', { hasText: 'OpenAI 兼容服务' }).click()
+    // 不用等前一个服务商回答
+    assert.equal(await button.isEnabled(), true)
     await answer()
-    assert.equal(await dialog.getByRole('button', { name: '拉取模型' }).isEnabled(), true)
+    assert.equal(await button.isEnabled(), true)
     assert.equal(await picker.count(), 0)
     assert.equal(await dialog.locator('.sp-note').count(), 0)
 
     await dialog.locator('.sp-list button', { hasText: '回环服务' }).click()
+    const address = dialog.getByRole('group', { name: '接口地址' }).locator('input')
+    answer = await pull()
+    await address.fill(`${mock.baseUrl}/other`)
+    assert.equal(await remove.isEnabled(), true)
+    await answer()
+    assert.equal(await picker.count(), 0)
+    await address.fill(mock.baseUrl)
+    assert.equal(await picker.count(), 0)
+    assert.equal(await button.isEnabled(), true)
+
     const confirm = page.locator('dialog.sp-confirm[open]:not(.is-models)')
     for (const [ask, keep] of [
       [() => dialog.getByRole('button', { name: '删除', exact: true }).click(), '取消'],
@@ -198,12 +212,12 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
     await input.fill('')
 
     mock.setModels([])
-    await dialog.getByRole('button', { name: '拉取模型' }).click()
+    await button.click()
     await dialog.locator('.sp-note.is-error', { hasText: '服务商没有列出模型' }).waitFor()
     assert.deepEqual(await chips(dialog), ['claude/opus'])
   }))
 
-  it('4. 手机：是底部面板，不自动弹键盘，向下拖动关闭；弹出键盘后搜索框、列表和按钮都在键盘上方', () => withProvider({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, [], async (page, _dialog, context) => {
+  it('4. 手机：是底部面板，不自动弹键盘，向下拖动关闭；弹出键盘后搜索框、列表和按钮都在键盘上方，横屏也一样', () => withProvider({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, [], async (page, _dialog, context) => {
     const report = async (height) => {
       await page.evaluate((detail) => { window.dispatchEvent(new CustomEvent('sprig:keyboard', { detail })) }, height)
       await page.waitForTimeout(150)
@@ -225,14 +239,28 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
     await row(picker, 'codex/luna').tap()
     await report(0)
 
-    // 横屏的手机弹出键盘后只剩一小条，整个窗口一起滚动
+    /** 从 0 到 `bottom` 这一段里，看得见搜索框、按钮和至少 `count` 行模型。 */
+    const fits = async (bottom, count) => {
+      await page.waitForTimeout(150)
+      const parts = { 搜索框: await span(picker.locator('.sp-pick-search')), 列表: await span(picker.locator('.sp-pick-list')), 确定: await span(apply) }
+      const line = await picker.locator('.sp-pick-list label').first().evaluate((el) => el.offsetHeight)
+      const seen = Object.values(parts).every(([from, to]) => from >= 0 && to <= bottom)
+      assert.ok(seen && parts.列表[1] - parts.列表[0] >= line * count, `${bottom}px 高的地方应看得见，实际 ${JSON.stringify(parts)}`)
+    }
+    // 横屏的手机：iPhone 由原生部分报告键盘的高度
+    await picker.getByLabel('搜索模型').fill('')
     await page.setViewportSize({ width: 844, height: 390 })
+    await fits(390, 3)
     await report(232)
-    const [top, bottom] = await span(picker)
-    assert.ok(top >= 0 && bottom <= 390 - 232, `窗口应在键盘上方，实际 ${top} 到 ${bottom}`)
-    await apply.scrollIntoViewIfNeeded()
-    assert.ok((await span(apply))[1] <= 390 - 232)
+    await fits(390 - 232, 1.5)
     await report(0)
+    // 旧版 Android WebView 的页面跟着变矮
+    await page.setViewportSize({ width: 844, height: 126 })
+    await fits(126, 1)
+    // 没有键盘也很矮的手机
+    await page.setViewportSize({ width: 667, height: 320 })
+    await picker.locator('.sp-pick-list').evaluate((el) => el.focus())
+    await fits(320, 3)
     await page.setViewportSize({ width: 390, height: 844 })
     await apply.tap()
     await picker.waitFor({ state: 'hidden' })
@@ -252,5 +280,31 @@ describe('选择要添加的模型', { concurrency: 1 }, () => {
     }
     await touch('touchEnd')
     await picker.waitFor({ state: 'hidden' })
+  }))
+
+  it('5. 安卓横屏：键盘只缩小可视区域时，窗口也留在键盘上方', () => withProvider({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true }, [], async (page) => {
+    const picker = await openPicker(page)
+    await picker.getByLabel('搜索模型').tap()
+    await page.evaluate(() => {
+      for (const [name, value] of [['height', 158], ['offsetTop', 20]]) Object.defineProperty(visualViewport, name, { configurable: true, value })
+      visualViewport.dispatchEvent(new Event('resize'))
+    })
+    await page.waitForTimeout(150)
+    const box = await picker.boundingBox()
+    assert.ok(box.y >= 20 && box.y + box.height <= 178, `窗口应在 20 到 178 之间，实际 ${box.y} 到 ${box.y + box.height}`)
+    assert.ok(await picker.locator('.sp-pick-list').evaluate((el) => el.clientHeight) > 50)
+  }))
+
+  it('6. 新建服务商时填了还没点「添加」的模型名，保存后仍在输入框里', () => withProvider({}, [], async (page, dialog) => {
+    await dialog.getByRole('button', { name: /添加服务商/ }).click()
+    await dialog.getByRole('group', { name: '接口地址' }).locator('input').fill(mock.baseUrl)
+    const input = dialog.getByPlaceholder(/手动填写模型名/)
+    await input.fill('claude/opus')
+    await save(dialog).click()
+    await dialog.locator('.sp-note.is-ok').waitFor()
+    assert.equal(await input.inputValue(), 'claude/opus')
+    await dialog.getByRole('button', { name: '添加', exact: true }).click()
+    assert.deepEqual(await chips(dialog), ['claude/opus'])
+    assert.equal(await input.inputValue(), '')
   }))
 })

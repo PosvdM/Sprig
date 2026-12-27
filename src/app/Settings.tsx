@@ -294,9 +294,11 @@ function Providers({ state, engine, guard, syncAt }: { state: Snapshot; engine: 
   const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [modelInput, setModelInput] = useState('')
   const [listing, setListing] = useState<ModelListing | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [fetching, setFetching] = useState(false)
+  const busy = saving || fetching
   const listId = useId()
-  const listingSeq = useRef(0)
+  const fetchSeq = useRef(0)
   const keyReadSeq = useRef(0)
   const mountedRef = useRef(true)
 
@@ -327,13 +329,14 @@ function Providers({ state, engine, guard, syncAt }: { state: Snapshot; engine: 
 
   // Reset transient inputs only when switching providers or creating a new one;
   // same-origin background updates keep unsaved Key, model input and draft edits intact.
+  // A model name typed but not added also survives the first save of a new provider.
+  useEffect(() => setModelInput(''), [d.selected])
   useEffect(() => {
     setKeyDraft(null)
-    setModelInput('')
     setKeyState(null)
     setListing(null)
-    return () => { listingSeq.current++ }
-  }, [d.selected, d.isNew])
+    return dropFetch
+  }, [d.selected, d.isNew]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Refresh key status when selection, saved baseUrl, local keyRevision or sync completion changes.
   // Stale out-of-order reads are ignored via keyReadSeq.
@@ -370,8 +373,15 @@ function Providers({ state, engine, guard, syncAt }: { state: Snapshot; engine: 
   const originChanged = !!draft && !!d.source && !d.isNew && originOf(draft.baseUrl) !== originOf(d.source.baseUrl)
   const users = draft ? live(state.assistants).filter(a => a.providerId === draft.id) : []
 
+  /** 换了服务商、改了地址或关闭设置窗口后，正在拉取的列表已经用不上，不再等它，也不打开选择窗口。 */
+  function dropFetch() {
+    fetchSeq.current++
+    setFetching(false)
+  }
+
   function update(patch: Partial<Provider>) {
     if (!draft) return
+    if (patch.baseUrl !== undefined) dropFetch()
     const next = { ...draft, ...patch }
     if (patch.models || patch.baseUrl !== undefined) {
       next.reasoningLevels = next.baseUrl.trim() === d.source?.baseUrl
@@ -427,7 +437,7 @@ function Providers({ state, engine, guard, syncAt }: { state: Snapshot; engine: 
     }
     const trimmedKey = resolvedKey.value.trim()
     if (!d.isNew && !dirty && !trimmedKey) return
-    setBusy(true)
+    setSaving(true)
     try {
       if (d.isNew || dirty) {
         const next = { ...draft, name: draft.name.trim(), baseUrl: nextBaseUrl }
@@ -440,18 +450,18 @@ function Providers({ state, engine, guard, syncAt }: { state: Snapshot; engine: 
       d.setNote({ kind: 'ok', text: info.usable ? '已保存' : '已保存。还没有可用的 API Key，请填写后再使用。' })
     } catch (e) {
       d.setNote({ kind: 'error', text: message(e) })
-    } finally { setBusy(false) }
+    } finally { setSaving(false) }
   }
 
   async function clearKey() {
     if (!draft || !await ask({ title: '清除本机的 API Key？', body: '云端加密保存的 Key 不会删除。填写了同步密码时，下次同步会从云端取回。', action: '清除' })) return
-    setBusy(true)
+    setSaving(true)
     try {
       await engine.setKey(draft.id, '')
       setKeyDraft(null)
       await refreshKeyInfo(draft.id, currentProviderOrigin(draft.id))
       d.setNote({ kind: 'ok', text: '已清除本机的 API Key' })
-    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setSaving(false) }
   }
 
   async function saveKey() {
@@ -471,37 +481,37 @@ function Providers({ state, engine, guard, syncAt }: { state: Snapshot; engine: 
     }
     const trimmed = resolvedKey.value.trim()
     if (!trimmed || !liveOrigin || dirty) return
-    setBusy(true)
+    setSaving(true)
     try {
       await engine.setKey(draft.id, trimmed)
       setKeyDraft(null)
       await refreshKeyInfo(draft.id, liveOrigin)
       d.setNote({ kind: 'ok', text: 'API Key 已保存在本机' })
-    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setSaving(false) }
   }
 
   async function fetchModels() {
     if (!draft) return
-    const seq = ++listingSeq.current
-    setBusy(true)
+    const seq = ++fetchSeq.current
+    const dropped = () => seq !== fetchSeq.current
+    setFetching(true)
     try {
       const next = await engine.fetchModels(draft.id)
-      // 等待期间切换了服务商或关闭了设置窗口，就不再打开选择窗口。
-      if (seq !== listingSeq.current) return
+      if (dropped()) return
       if (next.models.length) { d.setNote(null); setListing(next) }
       else d.setNote({ kind: 'error', text: '服务商没有列出模型，请手动填写模型名' })
     } catch (e) {
-      if (seq === listingSeq.current) d.setNote({ kind: 'error', text: message(e) })
-    } finally { setBusy(false) }
+      if (!dropped()) d.setNote({ kind: 'error', text: message(e) })
+    } finally { if (!dropped()) setFetching(false) }
   }
 
   async function pickModels(from: ModelListing, change: ModelChange) {
     if (!d.selected) return
-    setBusy(true)
+    setSaving(true)
     try {
       await engine.pickModels(d.selected, from, change)
       d.setNote({ kind: 'ok', text: pickedNote(change) })
-    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setBusy(false) }
+    } catch (e) { d.setNote({ kind: 'error', text: message(e) }) } finally { setSaving(false) }
   }
 
   async function remove() {

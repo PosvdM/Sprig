@@ -141,14 +141,12 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       const trigger = page.getByRole('button', { name: /^思考等级，当前/ })
       await trigger.click()
       await page.getByRole('menuitemradio', { name: /^高/ }).click()
-      const address = dialog.getByRole('group', { name: '接口地址' }).locator('input')
-      async function refresh(levels, edit) {
+      async function refresh(levels, renamed) {
         await openSettings(page)
         await dialog.getByRole('tab', { name: '模型服务' }).click()
         await dialog.locator('.sp-list button', { hasText: '云芽' }).click()
-        const extra = edit === 'address' ? 'alpha-3' : 'alpha-2'
-        mockA.setModels([{ id: model, reasoning_levels: levels }, { id: extra, reasoning: false }])
-        if (edit) {
+        mockA.setModels([{ id: model, reasoning_levels: levels }, { id: 'alpha-2', reasoning: false }])
+        if (renamed) {
           const gate = Promise.withResolvers()
           await page.route(mockA.baseUrl + '/models', async route => {
             await gate.promise
@@ -157,11 +155,10 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
           const opened = openPicker(page)
           try {
             await dialog.getByRole('button', { name: '拉取模型' }).and(page.locator(':disabled')).waitFor()
-            if (edit === 'address') await address.fill(mockA.baseUrl + '/other')
-            else await name.fill('云芽新版')
+            await name.fill(renamed)
           } finally { gate.resolve() }
           const picker = await opened
-          await picker.getByRole('checkbox', { name: extra }).check()
+          await picker.getByRole('checkbox', { name: 'alpha-2' }).check()
           await picker.getByRole('button', { name: '确定' }).click()
           await picker.waitFor({ state: 'hidden' })
         } else await pullModels(page)
@@ -181,7 +178,7 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       await dialog.getByText('已保存', { exact: true }).waitFor()
       const savedCleanly = await save.isDisabled()
       await close()
-      await refresh(['low'], 'name')
+      await refresh(['low'], '云芽新版')
       await save.click()
       await dialog.locator('.sp-list button', { hasText: '云芽新版' }).waitFor()
       await close()
@@ -191,13 +188,8 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
         restored: '思考等级，当前低', savedCleanly: true, options: ['默认', '低'],
       })
       await page.keyboard.press('Escape')
-      await refresh(['low'], 'address')
-      await address.fill(mockA.baseUrl)
-      await dialog.locator('.sp-chip', { hasText: 'alpha-3' }).waitFor()
-      assert.ok(await save.isDisabled())
-      await close()
       await page.getByRole('button', { name: /^切换模型，当前/ }).click()
-      await page.getByRole('option', { name: /alpha-3/ }).click()
+      await page.getByRole('option', { name: /alpha-2/ }).click()
       assert.equal(await trigger.count(), 0)
       guards.assertClean(getBlockedExternalUrls)
     } finally {

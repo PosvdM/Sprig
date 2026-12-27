@@ -637,8 +637,8 @@
   .sp-confirm-actions .sp-btn { flex: 1; min-height: 46px; justify-content: center; }
 }
 
-/* 选择模型：只有列表滚动，搜索框和按钮一直看得见。 */
-.sp-confirm.is-models { width: min(520px, 92vw); max-height: min(680px, calc(100dvh - 32px)); }
+/* 选择模型：只有列表滚动，搜索框和按钮一直看得见。键盘弹出时留在键盘上方，变量和 data-fit 由 useKeyboardFit 设置。 */
+.sp-confirm.is-models { --room: calc(100% - var(--view-top, 0px) - var(--keyboard, 0px)); inset-block: var(--view-top, 0px) var(--keyboard, 0px); width: min(520px, 92vw); max-height: min(680px, calc(var(--room) - 32px)); }
 .sp-confirm.is-models[open] { display: flex; flex-direction: column; }
 .is-models .sp-confirm-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .is-models .sp-confirm-body > :not(.sp-pick-list) { flex: none; }
@@ -655,20 +655,29 @@
 .sp-pick-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sp-pick-list small { flex: none; font-size: 12px; color: var(--c-muted); }
 .sp-pick-list p { margin: 18px 10px; }
-.sp-pick-count { flex: 1; align-self: center; font-variant-numeric: tabular-nums; color: var(--c-muted); }
+.sp-pick-count { align-self: center; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--c-muted); }
+.sp-confirm-actions .sp-pick-count { flex: 1; }
 @media (max-width: 760px) {
-  .sp-confirm.is-models { width: 100%; max-height: 86dvh; }
+  .sp-confirm.is-models { width: 100%; max-height: min(86%, calc(var(--room) - env(safe-area-inset-top, 0px) - 16px)); }
   .sp-pick-search input { height: 42px; font-size: 16px; }
   .sp-pick-list label { min-height: 46px; }
   .is-models .sp-confirm-actions .sp-btn { flex: 0 1 auto; min-width: 88px; }
 }
-/* 键盘弹出时留在键盘上方，收起说明，多露出几个模型。变量、data-fit 和 data-tight 由 useKeyboardFit 设置。 */
-:root[data-fit] .is-models { inset-block: var(--view-top) var(--keyboard); max-height: min(680px, calc(100dvh - var(--view-top) - var(--keyboard) - env(safe-area-inset-top, 0px) - 16px)); }
+/* 键盘弹出时收起说明，多露出几个模型。 */
 :root[data-fit] .is-models .sp-confirm-body { padding-bottom: 12px; }
 :root[data-fit] .is-models .sp-confirm-body > p { display: none; }
-:root[data-fit] .sp-pick-bar { margin-top: 12px; }
-/* 横屏的手机只剩一小条，整个窗口一起滚动。 */
-:root[data-tight] .is-models, :root[data-tight] .is-models .sp-confirm-body { display: block; }
+:root[data-fit] .is-models h2 { margin-bottom: 12px; }
+/* 横屏的手机很矮，按钮已和搜索框排在同一行（见 PickModels.tsx），搜索时标题和说明也收起。 */
+@media (max-height: 480px) and (min-width: 480px) {
+  .sp-confirm.is-models { max-height: calc(var(--room) - 16px); }
+  .is-models .sp-confirm-body { padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
+  .is-models .sp-confirm-body:has(.sp-pick-search :focus) > :is(h2, p) { display: none; }
+  .sp-pick-search input { font-size: 16px; }
+  .sp-pick-list { margin-bottom: 0; }
+}
+@media (max-height: 480px) and (min-width: 761px) {
+  .is-models .sp-confirm-body { padding-top: 14px; }
+}
 
 /* Shared Pending Output Indicator */
 .sp-pending {
