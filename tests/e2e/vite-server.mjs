@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -26,12 +27,21 @@ async function waitForReady(url, child, getLogs, timeoutMs = 30_000) {
   throw new Error(`等待 Vite 就绪超时（${url}）：\n${getLogs()}`)
 }
 
+async function freePort(host) {
+  const server = net.createServer()
+  await new Promise((resolve) => server.listen(0, host, resolve))
+  const { port } = server.address()
+  await new Promise((resolve) => server.close(resolve))
+  return port
+}
+
 /**
  * 在回环地址启动项目的 Vite 开发服务器，供端到端测试访问真实应用首页。
+ * 默认使用空闲端口，几个测试文件可以同时运行。
  */
 export async function startViteServer(options = {}) {
   const host = '127.0.0.1'
-  const port = Number(options.port ?? process.env.SPRIG_E2E_PORT ?? 1532)
+  const port = options.port ?? await freePort(host)
   const url = `http://${host}:${port}/`
   const logs = []
 

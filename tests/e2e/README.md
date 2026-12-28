@@ -23,16 +23,14 @@
 | `tests/e2e/mock-openai.mjs` | 本地回环 OpenAI 兼容服务（`GET /v1/models`、流式 SSE 与非流式 JSON `POST /v1/chat/completions`、可选的 `usage` 尾帧和拒绝 `stream_options` 的 400 响应、请求记录与中止检测） |
 | `tests/e2e/mock-dav.mjs` | 内存 WebDAV 服务：`GET`、`PUT`、`DELETE`、`MKCOL` 和 `PROPFIND`，可按目录检查写入，记录每个请求 |
 | `tests/e2e/png.mjs` | 生成测试用的 PNG |
-| `tests/e2e/vite-server.mjs` | 在回环地址 `127.0.0.1` 启动与关闭项目 Vite 开发服务器（默认端口 `1532`，支持传入临时端口或 `SPRIG_E2E_PORT`） |
+| `tests/e2e/vite-server.mjs` | 在回环地址 `127.0.0.1` 启动与关闭项目 Vite 开发服务器（默认使用空闲端口，也可以传入端口） |
 | `tests/e2e/browser.mjs` | 解析 Chromium 可执行文件，创建临时隔离上下文并拦截所有非回环外部请求 |
 
 ## 运行前提
 
 - Node.js 24 及以上版本（仓库根目录已安装依赖，包含 `vite` 与 `playwright-core`）。
 - 本机存在可用的 Chromium、Chrome 或 Edge 可执行文件。
-- 端口占用：
-  - `sprig.e2e.test.mjs` 默认占用 `127.0.0.1:1532`（Vite，可通过 `SPRIG_E2E_PORT` 修改）与一个系统分配的空闲回环端口（模拟模型服务）。
-  - `provider-keys.test.mjs` 为 Vite、内存 WebDAV 服务和两个模拟模型服务全部申请操作系统分配的临时空闲回环端口，不占用 `1532`。
+- 端口占用：Vite、模拟模型服务和内存 WebDAV 服务都使用系统分配的空闲回环端口，几个测试文件可以同时运行。
 - Vite 预热：`sprig.e2e.test.mjs` 在 `before` 钩子中用一次性的隔离上下文打开首页，将等待超时放宽至 120 秒以完成冷启动依赖预构建和模块转换，同时校验无外部请求和页面异常；各正式用例中的 `networkidle` 等待与断言保持不变。
 
 ## 运行命令
@@ -45,10 +43,10 @@ node --test --test-concurrency=1 tests/e2e/provider-keys.test.mjs
 node --test --test-concurrency=1 tests/e2e/sync-settings.test.mjs
 ```
 
-也可以用一条命令串行运行全部测试。
+也可以用一条命令运行全部测试，4 个文件同时运行。机器较慢或正忙时调小 `--test-concurrency`，避免用例等待超时。
 
 ```sh
-node --test --test-concurrency=1 tests/e2e/*.test.mjs
+node --test --test-concurrency=4 tests/e2e/*.test.mjs
 ```
 
 如需单独运行某一条用例，可附加 `--test-name-pattern`：
@@ -63,7 +61,6 @@ node --test --test-concurrency=1 --test-name-pattern="涩涩" tests/e2e/sprig.e2
 | --- | --- | --- |
 | `SPRIG_E2E_BROWSER` | 指定 Chromium/Chrome 可执行文件路径（优先级最高） | 未设置时依次检查 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`、`CHROME_PATH`、`playwright-core` 默认路径、Playwright 本地缓存目录与系统浏览器 |
 | `SPRIG_SHOT_DIR` | `chat-ux.test.mjs`、`chat-views.test.mjs`、`cache-views.test.mjs`、`compare-toolbar.test.mjs` 和 `images.test.mjs` 保存验收截图的目录，建议使用被忽略的 `artifacts/` 下的目录 | 未设置时不截图 |
-| `SPRIG_E2E_PORT` | 使用 `startViteServer()` 默认参数时的 Vite 监听端口（`provider-keys.test.mjs` 和 `sync-settings.test.mjs` 始终使用临时空闲端口） | `1532` |
 
 ## 覆盖范围
 
