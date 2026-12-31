@@ -2,7 +2,7 @@
 import type { Assistant, Library, Message, ModelChoice, Preset, Provider, Row, Topic } from '../contracts'
 import { cleanLevels, cleanOverrides, isEffort } from '../reasoning'
 import { mergeRowMaps, orderedLibrary } from '../sync/recovery'
-import { branchChoices, isMessageTime, messageCacheUsage, messageFinishedAt, messageImages } from '../sync/schema'
+import { branchChoices, cleanTopicSystem, isMessageTime, messageCacheUsage, messageFinishedAt, messageImages } from '../sync/schema'
 
 export const DEFAULT_PROVIDER_ID = 'provider-default'
 export const DEFAULT_ASSISTANT_ID = 'assistant-default'
@@ -159,10 +159,11 @@ export function normalize(value: unknown): Library {
     }
     if (key === 'topics') {
       kept = kept.map((r) => {
-        const { branchChoices: raw, reasoningOverrides, ...row } = r as Topic
+        const { branchChoices: raw, reasoningOverrides, systemOverride, ...row } = r as Topic
+        const prompt = cleanTopicSystem(systemOverride, true)
         const choices = branchChoices(raw)
         const overrides = cleanOverrides(reasoningOverrides)
-        return { ...row, ...(choices ? { branchChoices: choices } : {}), ...(overrides ? { reasoningOverrides: overrides } : {}) }
+        return { ...row, ...(prompt && { systemOverride: prompt }), ...(choices ? { branchChoices: choices } : {}), ...(overrides ? { reasoningOverrides: overrides } : {}) }
       })
     }
     ;(out as any)[key] = kept

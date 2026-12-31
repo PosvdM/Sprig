@@ -19,6 +19,7 @@ import { ImageViewer, type Gallery } from './Images'
 import { MessageItem, type MessageActions } from './MessageItem'
 import { Icon, Sprig } from './parts'
 import { Sidebar } from './Sidebar'
+import { TopicPrompt } from './TopicPrompt'
 import { conversation, leafCount, redactText, topicsOf } from './tree'
 import { useDrawerSwipe } from './useDrawerSwipe'
 import { VersionSwitch } from './VersionSwitch'
@@ -370,6 +371,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
         <header className="ch-bar">
           <Icon label={sideLabel} onClick={() => (mobile ? setDrawer(true) : setSideOpen(o => !o))}>{mobile ? <Menu size={19} /> : <PanelLeft size={17} />}</Icon>
           <h1 className="ch-title" title={topic?.title || undefined}>{topic ? topic.title || '未命名话题' : assistant ? '新话题' : 'Sprig'}</h1>
+          {topic && assistant && <TopicPrompt key={topic.id} topic={topic} assistant={assistant} engine={engine} />}
           <button ref={branchRef} type="button" className={'ch-branch-btn' + (treeOpen ? ' is-on' : '')} onClick={() => setTreeOpen(o => !o)} aria-expanded={treeOpen}
             aria-label={(treeOpen ? '收起分支树' : '展开分支树') + (leaves > 1 ? `，共 ${leaves} 条分支` : '')}>
             <GitBranch size={16} aria-hidden="true" /><span className="ch-branch-label">分支</span>{leaves > 1 && <span className="ch-branch-count">{leaves}</span>}

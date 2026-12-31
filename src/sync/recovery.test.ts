@@ -55,6 +55,42 @@ function expectLaws(a: Library, b: Library): Library {
 }
 const emptyLib = (): Library => ({ providers: [], assistants: [], presets: [], topics: [], messages: [] })
 
+describe('话题系统提示词', () => {
+  it.each(['locked', 'custom'] as const)('%s 随话题同步，旧端同时间去字段不覆盖，主动清除则生效', mode => {
+    const a = shared()
+    const systemOverride = { mode, text: mode === 'locked' ? '本话题\n第二行' : '' }
+    a.topics[0].systemOverride = systemOverride
+    const parsed = parseRemoteLibraryDocument(serializeLibraryDocument(a))
+    expect(parsed).toEqual(a)
+    expect(expectLaws(parsed, shared()).topics[0].systemOverride).toEqual(systemOverride)
+    const cleared = shared()
+    cleared.topics[0].updated++
+    expect(expectLaws(parsed, cleared).topics[0]).not.toHaveProperty('systemOverride')
+  })
+
+  it('忽略多余字段，拒绝畸形的远端覆盖，本机损坏不丢话题也不改发助手的提示词', () => {
+    const a = shared()
+    const prompt = { mode: 'locked', text: '原文' }
+    Object.assign(a.topics[0], { systemOverride: { ...prompt, extra: '不保留' } })
+    expect(parseRemoteLibraryDocument(serializeLibraryDocument(a)).topics[0].systemOverride).toEqual(prompt)
+    for (const bad of [null, '旧值', { mode: 'other', text: 'x' }, { mode: 'locked', text: 23 }]) {
+      Object.assign(a.topics[0], { systemOverride: bad })
+      expect(() => parseRemoteLibraryDocument(serializeLibraryDocument(a))).toThrow(/topics/)
+      for (const result of [normalize(a), mergeLibraries(a, emptyLib())]) {
+        expect(result.topics[0].systemOverride).toEqual({ mode: 'custom', text: '' })
+      }
+    }
+  })
+
+  it('恢复话题保留离线续写端的独立提示词', () => {
+    const a = deleteTopicOn(shared(), 't1', 200)
+    const b = chatOn(shared(), 100)
+    b.topics[0].systemOverride = { mode: 'custom', text: '离线版' }
+    const recovered = byId(expectLaws(a, b).topics, 't1~r')!
+    expect(recovered.systemOverride).toEqual(b.topics[0].systemOverride)
+  })
+})
+
 describe('deleting a topic while another device keeps chatting', () => {
   it('moves messages the deletion never saw into a labeled recovery topic when the deletion is later', () => {
     const a = deleteTopicOn(shared(), 't1', 200)

@@ -451,11 +451,113 @@ describe('retry with a model', () => {
   })
 })
 
+describe('话题系统提示词', () => {
+  it('锁定的是保存时的助手文本，重启和重答沿用；切回跟随后使用最新版本', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    ctx.replies.push(...Array.from({ length: 6 }, () => () => text('回答')))
+    e.saveAssistant({ ...assistantOf(ctx), system: '初版' })
+    await e.send('第一问')
+    e.saveAssistant({ ...assistantOf(ctx), system: '  第二版  ' })
+    e.setTopicSystem({ mode: 'locked' })
+    const saved = topicOf(ctx)
+    expect(saved.systemOverride).toEqual({ mode: 'locked', text: '  第二版  ' })
+    e.setTopicSystem({ mode: 'locked' })
+    expect(topicOf(ctx).updated).toBe(saved.updated)
+    e.saveAssistant({ ...assistantOf(ctx), system: '最新版' })
+    await settle()
+    ctx.engine = await createEngine(ctx.platform)
+    const restored = ctx.engine
+    await restored.send('续聊')
+    await restored.retry(path(ctx)[1].id, { providerId: B, model: 'mb' })
+    restored.setTopicSystem({ mode: 'custom', text: '本话题' })
+    await restored.edit(path(ctx)[0].id, '改写提问')
+    restored.setTopicSystem(null)
+    expect(topicOf(ctx)).not.toHaveProperty('systemOverride')
+    await restored.send('恢复跟随')
+    restored.saveAssistant({ ...assistantOf(ctx), system: '再更新' })
+    await restored.send('跟随更新')
+    expect(ctx.calls.map(c => c.body.messages[0].content)).toEqual(['初版', '第二版', '第二版', '本话题', '最新版', '再更新'])
+    expect(assistantOf(ctx).system).toBe('再更新')
+  })
+
+  it('复制为新话题会继承设置，之后互不影响；空白覆盖不回退到助手', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    ctx.replies.push(...Array.from({ length: 4 }, () => () => text('回答')))
+    const source = topicOf(ctx).id
+    e.saveAssistant({ ...assistantOf(ctx), system: '助手原文' })
+    e.setTopicSystem({ mode: 'custom', text: '只用于分支' })
+    await e.send('开头')
+    e.forkTopic(path(ctx)[1].id)
+    expect(topicOf(ctx).systemOverride).toEqual({ mode: 'custom', text: '只用于分支' })
+    e.setTopicSystem({ mode: 'custom', text: '' })
+    await e.send('不带提示词')
+    expect(ctx.calls[1].body.messages[0].role).toBe('user')
+    e.newTopic()
+    expect(topicOf(ctx)).not.toHaveProperty('systemOverride')
+    await e.send('新话题')
+    expect(ctx.calls[2].body.messages[0].content).toBe('助手原文')
+    e.chooseTopic(source)
+    await e.send('回到原话题')
+    expect(ctx.calls[3].body.messages[0].content).toBe('只用于分支')
+  })
+
+  it('没有消息但已设置提示词的话题也会保留，新话题跟随助手', async () => {
+    const ctx = await setup()
+    ctx.engine.setTopicSystem({ mode: 'locked' })
+    const saved = topicOf(ctx)
+    ctx.engine.newTopic()
+    expect(topicOf(ctx).id).not.toBe(saved.id)
+    expect(topicOf(ctx).systemOverride).toBeUndefined()
+    expect(topicOf(ctx, saved.id)).toEqual(saved)
+  })
+
+  it('生成中切换不会修改正在发出的请求，下一次才生效', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    e.saveAssistant({ ...assistantOf(ctx), system: '' })
+    e.setTopicSystem({ mode: 'locked' })
+    e.saveAssistant({ ...assistantOf(ctx), system: '新版' })
+    ctx.replies.push(() => text('回答'), () => text('回答'))
+    const running = e.send('锁定空串')
+    e.setTopicSystem(null)
+    await running
+    await e.send('下一轮')
+    expect(ctx.calls[0].body.messages[0].role).toBe('user')
+    expect(ctx.calls[1].body.messages[0].content).toBe('新版')
+  })
+})
+
 describe('Gemini mode assistant setting', () => {
   const SETTING = '你扮演一位温和的图书管理员，语气平静。'
   const toGemini = (ctx: Ctx, system: string) => ctx.engine.saveAssistant({ ...assistantOf(ctx), mode: 'gemini', system })
   /** The tool result of the turn's read_document in a step 2 or step 3 request. */
   const currentRead = (call: Call, readId: string) => call.body.messages.filter((m: any) => m.role === 'tool' && m.tool_call_id === readId).at(-1)
+
+  it('话题提示词只替代助手设定，回放沿用锁定版本，自定义留空时仍有预设前缀', async () => {
+    const ctx = await setup()
+    const e = ctx.engine
+    toGemini(ctx, '锁定文本')
+    e.setTopicSystem({ mode: 'locked' })
+    toGemini(ctx, '助手新文本')
+    e.savePreset({ ...defaultPreset(), documentPrefix: '文档前置' })
+    for (const n of [1, 2, 3, 4]) {
+      if (n === 3) e.setTopicSystem({ mode: 'custom', text: '单独设置' })
+      if (n === 4) e.setTopicSystem({ mode: 'custom', text: '' })
+      okTurn(ctx, '正文', n)
+      await e.send('问题' + n)
+      for (const call of ctx.calls.slice(n === 1 ? -2 : -3)) {
+        expect(call.body.messages[0].content).toBe(defaultPreset().system)
+        const prompt = n < 3 ? '锁定文本' : n === 3 ? '单独设置' : ''
+        expect(JSON.parse(currentRead(call, 'r1').content)).toEqual({
+          document_prefix: '文档前置', ...(prompt && { assistant_setting: prompt }), request: '问题1',
+        })
+        expect(JSON.stringify(call.body).match(/assistant_setting/g)?.length ?? 0).toBe(prompt ? 1 : 0)
+      }
+    }
+    expect(JSON.stringify(e.getSnapshot().messages)).not.toContain('assistant_setting')
+  })
 
   it('sends the setting only inside the read_document result of steps 2 and 3, and stores the document alone', async () => {
     const ctx = await setup()

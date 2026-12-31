@@ -77,8 +77,46 @@
 .ch-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--c-paper); }
 .ch-bar { flex: none; display: flex; align-items: center; gap: 8px; box-sizing: content-box !important; height: 46px; padding: env(safe-area-inset-top) 12px 0 8px; border-bottom: 1px solid var(--c-line); }
 .ch-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ch-branch-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 10px; border-radius: var(--r-s); font-size: 13px; color: var(--c-ink-2); transition: background .12s, color .12s; }
-.ch-branch-btn:hover { background: var(--c-hover); color: var(--c-ink); }
+.ch-branch-btn, .ch-prompt-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 10px; border-radius: var(--r-s); font-size: 13px; color: var(--c-ink-2); transition: background .12s, color .12s; }
+.ch-branch-btn:hover, .ch-prompt-btn:hover { background: var(--c-hover); color: var(--c-ink); }
+.ch-prompt-btn.is-on { color: var(--c-accent-ink); background: var(--c-accent-soft); }
+.sp-confirm.ch-prompt {
+  --top: calc(var(--view-top, 0px) + env(safe-area-inset-top, 0px));
+  inset-block: var(--top) var(--keyboard, 0px);
+  width: min(640px, 92vw);
+  height: min(620px, calc(100% - var(--top) - var(--keyboard, 0px) - 16px));
+  container: prompt / size;
+}
+.ch-prompt .sp-confirm-body { display: flex; flex-direction: column; height: 100%; }
+.ch-prompt .sp-confirm-body > :not(textarea) { flex: none; }
+.ch-prompt .sp-confirm-body > p { margin: 6px 0 16px; font-size: 13px; }
+.ch-prompt-modes { display: flex; gap: 3px; padding: 3px; border-radius: var(--r-m); background: var(--c-sunken); }
+.ch-prompt-modes label { flex: 1; position: relative; text-align: center; cursor: pointer; }
+.ch-prompt-modes input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.ch-prompt-modes span { display: block; padding: 7px 0; color: var(--c-ink-2); border-radius: var(--r-s); }
+.ch-prompt-modes input:checked + span { color: var(--c-accent-ink); font-weight: 600; background: var(--c-raised); }
+.ch-prompt-modes input:focus-visible + span { outline: 2px solid var(--c-ring); }
+.ch-prompt-hint { margin: 10px 0; color: var(--c-ink-2); font-size: 13px; }
+.ch-prompt-hint button { margin-left: 6px; color: var(--c-accent-ink); }
+.ch-prompt textarea { flex: 1; min-height: 56px; padding: 12px; resize: none; border: 1px solid var(--c-line-2); border-radius: var(--r-m); background: var(--c-raised); line-height: 1.7; }
+.ch-prompt textarea:read-only { background: var(--c-paper); color: var(--c-ink-2); }
+.ch-prompt [role="alert"] { color: var(--c-danger); }
+.ch-prompt .sp-confirm-actions { margin-top: 16px; }
+:root[data-fit] .ch-prompt .sp-confirm-body > p { display: none; }
+:root[data-fit] .ch-prompt .sp-confirm-body { padding-bottom: 12px; }
+/* 安卓键盘可能缩小页面，也可能只缩小可视区域。按弹窗实际高度排版。 */
+@container prompt (max-height: 320px) {
+  .ch-prompt .sp-confirm-body > :is(h2, p, .sp-sheet-handle) { display: none; }
+  .ch-prompt .sp-confirm-body { padding-block: 8px; }
+  .ch-prompt .sp-confirm-actions { margin-top: 6px; }
+}
+@container prompt (max-height: 240px) and (min-width: 440px) {
+  .ch-prompt .sp-confirm-body { display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto 1fr; gap: 6px 12px; }
+  .ch-prompt .sp-confirm-actions { grid-area: 1 / 2; margin: 0; }
+  .ch-prompt .ch-prompt-hint:not(:has(button)) { display: none; }
+  .ch-prompt .sp-confirm-body > :is(textarea, .ch-prompt-hint, [role="alert"], [role="status"]) { grid-column: 1 / -1; }
+  .ch-prompt textarea { min-height: 42px; padding-block: 6px; }
+}
 .ch-branch-btn.is-on { background: var(--c-leaf-soft); color: var(--c-leaf-ink); }
 .ch-branch-count { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-leaf-ink); }
 
@@ -293,8 +331,10 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-bar { gap: 2px; height: 50px; padding-inline: 5px; }
   .ch-bar > .ch-icon { width: 42px; height: 42px; }
   .ch-title { font-size: 15px; }
-  .ch-branch-btn { height: 40px; min-width: 42px; justify-content: center; }
-  .ch-branch-label { display: none; }
+  .ch-branch-btn, .ch-prompt-btn { height: 40px; min-width: 42px; justify-content: center; }
+  .ch-branch-label, .ch-prompt-btn span { display: none; }
+  .sp-confirm.ch-prompt { width: 100%; }
+  .ch-prompt textarea { font-size: 16px; }
   .ch-scroll { padding: 0 16px; }
   .ch-thread { max-width: 100%; padding: 16px 0 20px; }
   .ch-error { width: calc(100% - 20px); max-width: none; }
@@ -335,7 +375,7 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-topic.is-on > .ch-topic-main { padding-right: 4px; }
   .ch-topic.is-on .ch-topic-end { visibility: visible !important; }
   /* 它就在看大图的关闭按钮下面。关闭后 iOS 把悬停转给它，像是被点过。 */
-  .ch-branch-btn:not(.is-on):hover { background: none; color: var(--c-ink-2); }
+  .ch-branch-btn:not(.is-on):hover, .ch-prompt-btn:not(.is-on):hover { background: none; color: var(--c-ink-2); }
 }
 /* 手机弹出键盘时收起输入框下的选项，把高度留给正文。键盘已盖住屏幕底部，不再需要安全区。 */
 @media (hover: none) and (max-width: 760px), (hover: none) and (max-height: 480px) {

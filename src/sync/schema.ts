@@ -9,6 +9,7 @@ import type {
   Provider,
   Row,
   Topic,
+  TopicSystem,
 } from '../contracts'
 
 import { isImageId } from '../images'
@@ -302,7 +303,16 @@ export function branchChoices(raw: unknown): Record<string, string> | undefined 
   return count ? out : undefined
 }
 
-export function sanitizeTopic(raw: unknown): Topic | null {
+/** 本机保留话题，损坏的覆盖值按自定义留空处理，避免误发助手的提示词。远端格式错误则拒绝合并。 */
+export function cleanTopicSystem(raw: unknown, local = false): TopicSystem | undefined {
+  if (raw === undefined) return undefined
+  if (isPlainRecord(raw) && (raw.mode === 'locked' || raw.mode === 'custom') && typeof raw.text === 'string') {
+    return { mode: raw.mode, text: raw.text }
+  }
+  return local ? { mode: 'custom', text: '' } : undefined
+}
+
+export function sanitizeTopic(raw: unknown, local = false): Topic | null {
   if (!isPlainRecord(raw)) return null
   const base = parseRowBase(raw)
   if (!base) return null
@@ -321,8 +331,14 @@ export function sanitizeTopic(raw: unknown): Topic | null {
   }
   if (raw.modelOverride !== undefined) {
     const choice = sanitizeModelChoice(raw.modelOverride)
-    if (!choice) return null
-    out.modelOverride = choice
+    if (!choice && !local) return null
+    // 本机保留历史，但必须重选模型才能发送。
+    out.modelOverride = choice ?? { providerId: '', model: '' }
+  }
+  if (raw.systemOverride !== undefined) {
+    const prompt = cleanTopicSystem(raw.systemOverride, local)
+    if (!prompt) return null
+    out.systemOverride = prompt
   }
   const overrides = cleanOverrides(raw.reasoningOverrides)
   if (overrides) out.reasoningOverrides = overrides
@@ -433,13 +449,7 @@ export function sanitizeLibraryLenient(input: unknown): Library {
     providers: sanitizeArrayLenient(input.providers, sanitizeProvider),
     assistants: sanitizeArrayLenient(input.assistants, sanitizeAssistant),
     presets: sanitizeArrayLenient(input.presets, sanitizePreset),
-    topics: sanitizeArrayLenient(input.topics, raw => {
-      const topic = sanitizeTopic(raw)
-      if (topic || !isPlainRecord(raw) || raw.modelOverride === undefined) return topic
-      // Keep local history reachable but block sending until the user selects a valid model.
-      // Remote documents still fail strict validation before any merge or write.
-      return sanitizeTopic({ ...raw, modelOverride: { providerId: '', model: '' } })
-    }),
+    topics: sanitizeArrayLenient(input.topics, raw => sanitizeTopic(raw, true)),
     messages: sanitizeArrayLenient(input.messages, sanitizeMessage),
   }
 }

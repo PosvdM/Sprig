@@ -36,7 +36,7 @@ type Wire = Record<string, unknown>
 // The document prefix and the assistant setting that requests add to one read_document result.
 type DocumentParts = { prefix: string; setting: string }
 // `preset` is only set, and only used, in Gemini mode. `providerId` and `model` are the model the
-// request is sent to; the assistant supplies the system prompt and sampling settings. `inject` is
+// request is sent to; `assistant.system` is the effective topic prompt for this turn. `inject` is
 // set when this turn's own read_document result carries the document parts in requests, because
 // no earlier turn on the path can carry them. `usage` sums the cache use reported by the turn's
 // requests so far, and is null once a request reported none. `partial` is the response being read,
@@ -215,7 +215,7 @@ export function writtenTrace(trace: unknown, text: string, closing: string): Wir
 const closingOf = (p?: Preset) => p?.expected?.trim() || 'OK'
 
 /**
- * A read_document result: the preset's document prefix, the assistant's system prompt and the
+ * A read_document result: the preset's document prefix, the topic's effective prompt and the
  * input with the preset template applied, in this order. Blank parts are left out; the first two
  * are sent as written, without template substitution.
  */
@@ -810,7 +810,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
 
   /** Runs a chat turn and stores the reply. Resolves to false when the reply could not be stored. */
   const runChat = async (turn: Turn, signal: AbortSignal): Promise<boolean> => {
-    const sys = turn.assistant.system.trim()
+    const sys = turn.assistant.system
     const messages: Wire[] = [...(sys ? [{ role: 'system', content: sys }] : []), ...turn.context, { role: 'user', content: withImages(turn.input, turn.images) }]
     const publish = streamText(turn)
     const reply = await complete(turn, messages, false, signal, (r) => publish(r.content))
@@ -999,13 +999,14 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     // as long as the parts are unchanged, which lets a provider reuse its prompt cache; whether it
     // does depends on the provider. Saved and synced traces never contain the parts.
     const prefix = preset && typeof preset.documentPrefix === 'string' ? preset.documentPrefix.trim() : ''
-    const setting = assistant.system.trim()
+    // 两种模式共用本轮的提示词。自定义空串表示不发助手设定。
+    const setting = (t.systemOverride?.text ?? assistant.system).trim()
     const parts = mode === 'gemini' && (prefix || setting) ? { prefix, setting } : undefined
     const context = contextFor(pathTo(ix, userMessage.parentId), mode, closingOf(preset), parts)
     const turn: Turn = {
       messageId: reply.id,
       topicId: topic.id,
-      assistant: { ...assistant },
+      assistant: { ...assistant, system: setting },
       providerId: target.providerId,
       model: target.model,
       reasoningEffort: effort,
@@ -1088,7 +1089,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     },
     newTopic() {
       const current = find('topics', topicId)
-      if (current && current.assistantId === assistantId && !hasMessages(current.id)) return
+      if (current && current.assistantId === assistantId && !current.systemOverride && !hasMessages(current.id)) return
       const topic = newTopicRow(id(), assistantId, now())
       upsert('topics', topic)
       topicId = topic.id
@@ -1273,6 +1274,17 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       emit()
       save()
     },
+    setTopicSystem(choice) {
+      const t = find('topics', topicId)
+      const assistant = t && find('assistants', t.assistantId)
+      if (!t || !assistant) return
+      const { systemOverride, ...rest } = t
+      const next = choice && { mode: choice.mode, text: choice.mode === 'locked' ? assistant.system : choice.text }
+      if (systemOverride?.mode === next?.mode && systemOverride?.text === next?.text) return
+      upsert('topics', { ...rest, ...(next && { systemOverride: next }), updated: now() })
+      emit()
+      save()
+    },
     setReasoningEffort(effort) {
       fixSelection()
       const t = find('topics', topicId)
@@ -1313,6 +1325,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         title: forkTitle(source.title),
         leafId: parentId,
         ...(source.modelOverride !== undefined ? { modelOverride: structuredClone(source.modelOverride) } : {}),
+        ...(source.systemOverride ? { systemOverride: { ...source.systemOverride } } : {}),
         ...(source.reasoningOverrides ? { reasoningOverrides: structuredClone(source.reasoningOverrides) } : {}),
       }
       lib.messages = [...lib.messages, ...copies]

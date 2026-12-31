@@ -49,6 +49,8 @@ test('文档前置提示词可独立保存、复制和恢复默认', async t => 
   assert.equal(await prefix.inputValue(), '')
   await save()
   await dialog.locator('.sp-list button').filter({ hasText: /^涩涩模式$/ }).click()
+  // 列表先切换选中项，编辑器随后才载入对应的草稿。
+  await dialog.getByRole('group', { name: '名称', exact: true }).locator('input[value="涩涩模式"]').waitFor()
   assert.equal(await prefix.inputValue(), input)
   assert.deepEqual(getBlockedExternalUrls(), [])
   assert.deepEqual(errors, [])

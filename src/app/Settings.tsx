@@ -671,8 +671,8 @@ function Assistants({ state, engine, guard, initialId }: { state: Snapshot; engi
           <Field
             label="系统提示词"
             hint={draft.mode === 'gemini'
-              ? '涩涩模式下，助手系统提示词会随本轮文档一并交给模型，涩涩预设负责工具流程。'
-              : '作为系统提示词随每轮对话发送给模型，可留空。'}
+              ? '跟随助手的话题会把这段系统提示词放进本轮文档，涩涩预设负责工具流程。'
+              : '跟随助手的话题每轮都使用这段系统提示词，可留空。'}
           >
             <textarea rows={5} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" />
           </Field>
