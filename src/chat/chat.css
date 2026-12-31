@@ -80,7 +80,13 @@
 .ch-branch-btn, .ch-prompt-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 10px; border-radius: var(--r-s); font-size: 13px; color: var(--c-ink-2); transition: background .12s, color .12s; }
 .ch-branch-btn:hover, .ch-prompt-btn:hover { background: var(--c-hover); color: var(--c-ink); }
 .ch-prompt-btn.is-on { color: var(--c-accent-ink); background: var(--c-accent-soft); }
-.sp-confirm.ch-prompt { inset-block: var(--view-top, 0px) var(--keyboard, 0px); width: min(640px, 92vw); height: min(620px, calc(100% - var(--view-top, 0px) - var(--keyboard, 0px) - 24px)); }
+.sp-confirm.ch-prompt {
+  --top: calc(var(--view-top, 0px) + env(safe-area-inset-top, 0px));
+  inset-block: var(--top) var(--keyboard, 0px);
+  width: min(640px, 92vw);
+  height: min(620px, calc(100% - var(--top) - var(--keyboard, 0px) - 16px));
+  container: prompt / size;
+}
 .ch-prompt .sp-confirm-body { display: flex; flex-direction: column; height: 100%; }
 .ch-prompt .sp-confirm-body > :not(textarea) { flex: none; }
 .ch-prompt .sp-confirm-body > p { margin: 6px 0 16px; font-size: 13px; }
@@ -97,9 +103,20 @@
 .ch-prompt [role="alert"] { color: var(--c-danger); }
 .ch-prompt .sp-confirm-actions { margin-top: 16px; }
 :root[data-fit] .ch-prompt .sp-confirm-body > p { display: none; }
-:root[data-fit][data-tight] .ch-prompt .sp-confirm-body > :is(h2, p, .ch-prompt-modes, .ch-prompt-hint, .sp-sheet-handle) { display: none; }
-:root[data-tight] .ch-prompt .sp-confirm-body { padding-block: 8px; }
-:root[data-tight] .ch-prompt .sp-confirm-actions { margin-top: 6px; }
+:root[data-fit] .ch-prompt .sp-confirm-body { padding-bottom: 12px; }
+/* 安卓键盘可能缩小页面，也可能只缩小可视区域。按弹窗实际高度排版。 */
+@container prompt (max-height: 320px) {
+  .ch-prompt .sp-confirm-body > :is(h2, p, .sp-sheet-handle) { display: none; }
+  .ch-prompt .sp-confirm-body { padding-block: 8px; }
+  .ch-prompt .sp-confirm-actions { margin-top: 6px; }
+}
+@container prompt (max-height: 240px) and (min-width: 440px) {
+  .ch-prompt .sp-confirm-body { display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto 1fr; gap: 6px 12px; }
+  .ch-prompt .sp-confirm-actions { grid-area: 1 / 2; margin: 0; }
+  .ch-prompt .ch-prompt-hint:not(:has(button)) { display: none; }
+  .ch-prompt .sp-confirm-body > :is(textarea, .ch-prompt-hint, [role="alert"], [role="status"]) { grid-column: 1 / -1; }
+  .ch-prompt textarea { min-height: 42px; padding-block: 6px; }
+}
 .ch-branch-btn.is-on { background: var(--c-leaf-soft); color: var(--c-leaf-ink); }
 .ch-branch-count { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-leaf-ink); }
 

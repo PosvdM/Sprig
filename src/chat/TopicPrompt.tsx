@@ -69,7 +69,7 @@ function Editor({ topic, assistant, engine, onClose }: Props & { onClose: () => 
       <textarea aria-label="系统提示词" readOnly={mode !== 'custom'} spellCheck={false}
         placeholder={mode === 'custom' ? '输入本话题的系统提示词' : '提示词为空'}
         value={text} onChange={e => setDraft(e.target.value)} />
-      {warning && !conflict && <div role="status">{warning}</div>}
+      {changed && warning && !conflict && <div role="status">{warning}</div>}
       {conflict && <div role="alert">同步更新了本话题的提示词，请复制需要保留的内容，关闭后重新打开。</div>}
       <div className="sp-confirm-actions">
         <button type="button" className="sp-btn" onClick={close}>取消</button>
