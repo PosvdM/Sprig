@@ -40,6 +40,10 @@ function Editor({ topic, assistant, engine, onClose }: Props & { onClose: () => 
   const text = mode === 'custom' ? draft ?? initial : mode === 'locked' ? locked : assistant.system
   const changed = !same(original, mode === 'follow' ? undefined : { mode, text })
   const conflict = !same(original, topic.systemOverride)
+  const warning = original?.mode === 'custom' && original.text && mode !== 'custom'
+    ? '保存后会清除本话题已保存的自定义提示词。'
+    : mode !== 'custom' && edited ? '保存后会放弃刚才编辑的自定义内容。'
+    : original?.mode === 'locked' && original.text && original.text !== text ? '保存后会替换本话题锁定的旧版本。' : ''
 
   // 关闭时保留编辑状态，用户可以从确认框回到草稿。同步删除或切换话题时由外层卸载整个编辑器。
   if (discarding) return <ConfirmDialog title="放弃修改？" body="本话题的系统提示词还没有保存。"
@@ -65,7 +69,7 @@ function Editor({ topic, assistant, engine, onClose }: Props & { onClose: () => 
       <textarea aria-label="系统提示词" readOnly={mode !== 'custom'} spellCheck={false}
         placeholder={mode === 'custom' ? '输入本话题的系统提示词' : '提示词为空'}
         value={text} onChange={e => setDraft(e.target.value)} />
-      {mode !== 'custom' && edited && <div role="status">保存后会放弃刚才编辑的自定义内容。</div>}
+      {warning && !conflict && <div role="status">{warning}</div>}
       {conflict && <div role="alert">同步更新了本话题的提示词，请复制需要保留的内容，关闭后重新打开。</div>}
       <div className="sp-confirm-actions">
         <button type="button" className="sp-btn" onClick={close}>取消</button>

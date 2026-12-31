@@ -181,8 +181,11 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       await page.getByRole('button', { name: '放弃修改' }).click()
       await open('自定义')
       assert.equal(await field.inputValue(), '第一行\n第二行')
-      await editor.getByRole('radio', { name: '跟随助手' }).check()
-      assert.equal(await field.inputValue(), '新版')
+      for (const mode of ['锁定版本', '跟随助手']) {
+        await editor.getByRole('radio', { name: mode }).check()
+        assert.match(await editor.getByRole('status').innerText(), /清除本话题已保存的自定义提示词/)
+        assert.equal(await field.inputValue(), '新版')
+      }
       await save()
       await send('问三', '新版')
       await open('跟随助手')
