@@ -42,7 +42,7 @@ function isPresetRow(row: Row): row is Preset {
  */
 export function legacyDroppedFields(row: Row): readonly string[] {
   if (isMessageRow(row)) return ['providerId', 'sentAt', 'finishedAt', 'cacheUsage', 'reasoningEffort', 'images']
-  if (isTopicRow(row)) return ['modelOverride', 'branchChoices', 'reasoningOverrides']
+  if (isTopicRow(row)) return ['modelOverride', 'branchChoices', 'reasoningOverrides', 'systemOverride']
   if ('models' in row) return ['reasoningLevels']
   if ('presetId' in row) return ['reasoningEffort']
   if (isPresetRow(row)) return ['documentPrefix']
@@ -318,7 +318,13 @@ function recoverMessages(out: RowMaps, sides: RowMaps[]): Set<string> {
     const source = created.get(to)
     if (source) {
       const leaf = newest([...ids].map((id) => messages.get(id)!))!
-      topics.set(to, { id: to, updated: leaf.updated, assistantId: source.assistantId, title: label(source.title, RECOVERED_LABEL), leafId: leaf.id })
+      // 优先沿用离线续写端的提示词。删除端看到的版本可能更早。
+      const live = sides.map(side => side.topics.get(source.id) as Topic | undefined).find(t => t && !t.deleted)
+      const prompt = (live ?? source).systemOverride
+      topics.set(to, {
+        id: to, updated: leaf.updated, assistantId: source.assistantId, title: label(source.title, RECOVERED_LABEL), leafId: leaf.id,
+        ...(prompt && { systemOverride: { ...prompt } }),
+      })
       continue
     }
     const t = topics.get(to)!

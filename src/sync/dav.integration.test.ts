@@ -634,6 +634,30 @@ describe('Two-client loopback HTTP WebDAV integration (syncDav + createEngine + 
     client.engine.chooseAssistant(opts.assistantId)
   }
 
+  it('两台设备能锁定同一话题、单独修改提示词和恢复跟随', async () => {
+    const dav = davConfigFor('topic-system')
+    const a = await createClient()
+    const b = await createClient()
+    const { topicId, assistants } = a.engine.getSnapshot()
+    a.engine.saveAssistant({ ...assistants[0], system: '锁定时的原文' })
+    a.engine.setTopicSystem({ mode: 'locked' })
+    a.engine.saveAssistant({ ...assistants[0], system: '新版本' })
+    const prompt = (client: TestClient) => client.engine.getSnapshot().topics.find(t => t.id === topicId)!.systemOverride
+    await syncClient(a, dav)
+    await syncClient(b, dav)
+    b.engine.chooseTopic(topicId)
+    expect(prompt(b)).toEqual({ mode: 'locked', text: '锁定时的原文' })
+    b.engine.setTopicSystem({ mode: 'custom', text: '' })
+    await syncClient(b, dav)
+    await syncClient(a, dav)
+    expect(prompt(a)).toEqual({ mode: 'custom', text: '' })
+    a.engine.setTopicSystem(null)
+    await syncClient(a, dav)
+    await syncClient(b, dav)
+    expect(prompt(b)).toBeUndefined()
+    expect(b.engine.getSnapshot().assistants.find(x => x.id === assistants[0].id)?.system).toBe('新版本')
+  })
+
   it('syncs chat + Gemini mode traces, concurrent edit branches, and topic deletion without leaking secrets', async () => {
     const space = 'branches-delete'
     const dav = davConfigFor(space, VAULT_PASS)

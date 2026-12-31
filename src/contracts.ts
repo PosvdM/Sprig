@@ -16,6 +16,8 @@ export type Assistant = Row & { name: string; system: string; providerId: string
 export type Preset = Row & { name: string; system: string; instruction: string; template: string; readDescription: string; writeDescription: string; textDescription: string; expected: string; documentPrefix?: string }
 /** A model of one provider; `model` may be any ID the user typed, not only one in `Provider.models`. */
 export type ModelChoice = { providerId: string; model: string }
+/** 话题保存的提示词。锁定时复制助手的原文，自定义可以留空。 */
+export type TopicSystem = { mode: 'locked' | 'custom'; text: string }
 // `modelOverride`: the model this topic uses instead of its assistant's; absent means the topic follows the assistant.
 /**
  * `branchChoices`: for a message with more than one live child, the child that was selected when
@@ -25,7 +27,7 @@ export type ModelChoice = { providerId: string; model: string }
  * topic or no longer a child of the key is ignored, and the newest child is used instead. Absent in
  * libraries of older versions, which then follow the newest child.
  */
-export type Topic = Row & { assistantId: string; title: string; leafId: string | null; modelOverride?: ModelChoice; reasoningOverrides?: ReasoningOverride[]; branchChoices?: Record<string, string> }
+export type Topic = Row & { assistantId: string; title: string; leafId: string | null; systemOverride?: TopicSystem; modelOverride?: ModelChoice; reasoningOverrides?: ReasoningOverride[]; branchChoices?: Record<string, string> }
 // `model` and `providerId` on a reply: the model and provider its request was sent to.
 // `sentAt`: when a question was sent or a reply was started; fixed during streaming and sync. Older messages fall back
 // to `updated`.
@@ -97,6 +99,8 @@ export interface Engine {
    * The provider must exist and the model must not be blank; otherwise nothing changes.
    */
   setTopicModel(choice: ModelChoice | null): void
+  /** 锁定助手当前的系统提示词、写入自定义文本，或用 null 恢复跟随助手。 */
+  setTopicSystem(choice: { mode: 'locked' } | { mode: 'custom'; text: string } | null): void
   /** 当前话题按服务商和模型保存。null 恢复跟随助手，default 让服务商决定。 */
   setReasoningEffort(effort: ReasoningOverride['effort'] | null): void
   /**
