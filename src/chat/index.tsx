@@ -105,7 +105,7 @@ const FOLLOW_GAP = 96
 
 type Anchored<T> = (T & { anchorEl: HTMLElement }) | null
 
-export default function ChatView({ state, engine, settings, sync, syncState, answers, onAnswers }: ViewProps) {
+export default function ChatView({ state, engine, settings, sync, syncState, answers, onAnswers, sideWidth, onSideWidth }: ViewProps) {
   const assistants = useMemo(() => state.assistants.filter(a => !a.deleted), [state.assistants])
   const providers = useMemo(() => state.providers.filter(p => !p.deleted), [state.providers])
   const assistant = assistants.find(a => a.id === state.assistantId)
@@ -186,10 +186,13 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const streaming = state.generation && state.messages.find(m => m.id === state.generation?.messageId)
   const activeMode = state.busy && streaming && streaming.topicId === topic?.id ? streaming.mode : undefined
 
+  /** 聊天区的宽度刚变过，接下来的滚动事件可能来自重新排版。 */
+  const reflowed = useRef(false)
   const measure = useCallback(() => {
     const el = scroller.current
     if (!el) return
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_GAP
+    // 拖动分隔条时正文变短，离底部近了，不算用户滚到了底部，否则接着拖就会跳下去。真的到底了才算。
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < (reflowed.current && !stick.current ? 2 : FOLLOW_GAP)
     setAway(!stick.current)
   }, [])
   const follow = useCallback((behavior: ScrollBehavior = 'auto') => {
@@ -234,16 +237,30 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     const el = scroller.current
     if (!el) return
     let height = el.clientHeight
-    const observer = new ResizeObserver(() => {
+    let width = 0
+    let frame = 0
+    const observer = new ResizeObserver(([{ contentRect }]) => {
       const shrunk = el.clientHeight < height
       height = el.clientHeight
+      // 屏幕缩放不是整数倍时，宽度可能只变零点几像素，clientWidth 看不出来。
+      if (contentRect.width !== width) {
+        width = contentRect.width
+        reflowed.current = true
+        // 重新排版引起的滚动事件在下一帧的回调之前发出。
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => { reflowed.current = false })
+      }
       const box = el.querySelector('.ch-edit:focus-within')
       if (!box) return stick.current ? follow() : measure()
       if (shrunk) (box.clientHeight < height ? box : box.querySelector('textarea'))?.scrollIntoView({ block: 'nearest' })
       measure()
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      reflowed.current = false
+    }
   }, [follow, measure])
 
   /* ---------- 操作 ---------- */
@@ -365,7 +382,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   return (
     <div ref={root} className={'chat' + (sideOpen ? '' : ' is-side-closed')} data-drop={assistant && ''} inert={Boolean(viewing)}>
       <Sidebar asideRef={sideRef} state={state} engine={engine} assistants={assistants} assistant={assistant} topics={topics} settings={(tab, id) => { setDrawer(false); settings(tab, id) }} sync={sync} syncState={syncState}
-        open={sideShown} overlay={mobile} covered={compact && treeOpen} onClose={() => setDrawer(false)} />
+        open={sideShown} overlay={mobile} covered={compact && treeOpen} width={sideWidth} onWidth={onSideWidth} onClose={() => setDrawer(false)} />
       {mobile && <div ref={scrimRef} className={'ch-scrim is-side' + (drawer ? ' is-open' : '')} onClick={() => setDrawer(false)} aria-hidden="true" />}
 
       <main className="ch-main" inert={(mobile && drawer) || (compact && treeOpen)}>

@@ -1,12 +1,17 @@
 import type { AnswerView, Theme } from '../contracts'
 
-export type Prefs = { theme: Theme; chatWidth: number; answers: AnswerView }
+/** `sideWidth`: the sidebar width in pixels the user chose; absent for the default. The style sheet limits it. */
+export type Prefs = { theme: Theme; chatWidth: number; answers: AnswerView; sideWidth?: number }
 export const chatWidth = { min: 50, max: 100, initial: 90 } as const
 
 function parseWidth(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.min(chatWidth.max, Math.max(chatWidth.min, Math.round(value)))
     : chatWidth.initial
+}
+
+function parseSideWidth(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined
 }
 
 const KEY = 'sprig:prefs'
@@ -23,7 +28,7 @@ function storage(): Storage | null {
 function read(): Prefs {
   try {
     const raw = JSON.parse(storage()?.getItem(KEY) ?? 'null') as Partial<Prefs> | null
-    return { theme: parseTheme(raw?.theme), chatWidth: parseWidth(raw?.chatWidth), answers: raw?.answers === 'side' ? 'side' : defaults.answers }
+    return { theme: parseTheme(raw?.theme), chatWidth: parseWidth(raw?.chatWidth), answers: raw?.answers === 'side' ? 'side' : defaults.answers, sideWidth: parseSideWidth(raw?.sideWidth) }
   } catch {
     return { ...defaults }
   }

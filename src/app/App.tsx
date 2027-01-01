@@ -64,6 +64,7 @@ function Shell({ boot }: { boot: Boot }) {
   const settings = useCallback((tab?: Tab, editAssistantId?: string) => setPanel(now => now ?? { tab, editAssistantId }), [])
   const setTab = useCallback((tab?: Tab) => setPanel({ tab }), [])
   const setAnswers = useCallback((answers: AnswerView) => prefsStore.set({ answers }), [])
+  const setSideWidth = useCallback((sideWidth?: number) => prefsStore.set({ sideWidth }), [])
   const runSync = useCallback(() => {
     if (!sync.configured()) settings('sync')
     else void sync.sync(true)
@@ -73,7 +74,8 @@ function Shell({ boot }: { boot: Boot }) {
   const demo = import.meta.env.DEV && boot.demo
   const view = (
     <ViewBoundary>
-      <ChatView state={state} engine={engine} settings={settings} sync={runSync} syncState={status.state} answers={prefs.answers} onAnswers={setAnswers} />
+      <ChatView state={state} engine={engine} settings={settings} sync={runSync} syncState={status.state} answers={prefs.answers} onAnswers={setAnswers}
+        sideWidth={prefs.sideWidth} onSideWidth={setSideWidth} />
     </ViewBoundary>
   )
   return (

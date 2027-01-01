@@ -8,6 +8,7 @@ import { moveFocus, useDismissLayer, useFloatingFocus, useFloatingPosition, useV
 import { useMinute } from '../shared/useClock'
 import { useLongPress } from '../shared/useLongPress'
 import { Icon, isImeEnter, Sprig } from './parts'
+import { SideDivider } from './SideDivider'
 import { agoText } from './tree'
 
 type Point = { x: number; y: number }
@@ -19,7 +20,7 @@ const titleOf = (t: Topic) => t.title || '未命名话题'
 const syncLabels: Record<ViewProps['syncState'], string> = { off: '同步未开启', syncing: '正在同步', ok: '已同步，点按再次同步', error: '同步失败，点按重试' }
 const syncIcons = { off: CloudOff, syncing: RefreshCw, ok: Cloud, error: CloudAlert }
 
-export function Sidebar({ asideRef, state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, covered, onClose }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
+export function Sidebar({ asideRef, state, engine, assistants, assistant, topics, settings, sync, syncState, open, overlay, covered, width, onWidth, onClose }: Pick<ViewProps, 'settings' | 'sync' | 'syncState'> & {
   asideRef: RefObject<HTMLElement | null>
   state: Snapshot
   engine: Engine
@@ -31,6 +32,9 @@ export function Sidebar({ asideRef, state, engine, assistants, assistant, topics
   overlay: boolean
   /** 被浮动的分支面板盖住，不能获得焦点。 */
   covered: boolean
+  /** 宽屏时用户选择的侧栏宽度，省略时使用默认宽度。 */
+  width?: number
+  onWidth: (width?: number) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -140,6 +144,8 @@ export function Sidebar({ asideRef, state, engine, assistants, assistant, topics
         </Icon>
         <Icon label="设置" onClick={() => settings()}><Settings size={17} /></Icon>
       </div>
+
+      {!overlay && <SideDivider width={width} onChange={onWidth} />}
 
       <ActionMenuPopover open={Boolean(topicMenu)} label="话题操作菜单" header={topicMenu ? titleOf(topicMenu.item) : undefined}
         anchorEl={topicMenu?.anchorEl} anchorPoint={topicMenu?.point} align={topicMenu?.anchorEl ? 'end' : 'start'}

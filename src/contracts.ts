@@ -181,4 +181,7 @@ export interface ViewProps {
   /** Device-local, like the theme. */
   answers: AnswerView
   onAnswers: (view: AnswerView) => void
+  /** The sidebar width chosen on this device, in pixels; absent for the default. */
+  sideWidth?: number
+  onSideWidth: (width?: number) => void
 }

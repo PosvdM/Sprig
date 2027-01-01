@@ -11,6 +11,7 @@
 | `tests/e2e/pick-models.test.mjs` | 检查拉取后的选择窗口：预先勾选已添加的模型、标出服务商没有列出的、搜索和全选、确定与取消，拉取期间切换服务商、改地址或打开确认框，手机上的底部面板，以及竖屏和横屏弹出键盘时的位置，横屏搜索后点一次就勾选。 |
 | `tests/e2e/sync-settings.test.mjs` | 同步设置、密钥冲突提示、切换目录、旧版密码处理、WebDAV 地址换算和创建 `sprig` 文件夹，以及没有保存或正在保存时离开的确认 |
 | `tests/e2e/chat-width.test.mjs` | 通过外观滑块调整横屏宽度，检查消息和输入框的实际宽度与本机偏好。 |
+| `tests/e2e/side-width.test.mjs` | 检查侧栏分隔条：拖动、双击恢复、键盘调整和按 Esc 取消，重载、收起和窗口变窄后保留选择的宽度，上下限和分支面板打开时聊天区仍可用，保存的值无效时的显示，拖动时不选中文字、不跳到底部、不改动聊天记录，平板触屏拖动，以及手机上没有分隔条、抽屉宽度不变。 |
 | `tests/e2e/chat-ux.test.mjs` | 检查话题系统提示词的锁定、自定义、放弃修改、恢复跟随、请求内容和手机键盘布局，以及话题选模、键盘选模、拉取期间的草稿、思考等级的继承与覆盖、能力变化后的选择、请求参数、重载恢复、单次重答、分支操作、助手编辑、等待状态与横竖屏布局。 |
 | `tests/e2e/chat-views.test.mjs` | 检查提问和回复的时间、编辑回复、并排对比与「设为上下文」、删除确认、写作模式的正文分段和流式显示，断线后的自动重发、写作模式没写完就断线或停止时的状态，以及各等待阶段文案、已收字数、本轮用时和 320px 窄屏停止按钮布局。 |
 | `tests/e2e/cache-views.test.mjs` | 检查回复末尾的缓存命中率（数值、边界、「缓存 —」）、并排卡片各自显示和 390px 窄屏不溢出；经本地模拟服务检查 SSE 尾帧、非流式 JSON 与 `prompt_cache_hit_tokens`、`stream_options` 被拒后的兼容重发、写作模式三次请求按 token 总数加权、缺一次 `usage` 时显示「缓存 —」、重答独立记录与重载后保留。 |
@@ -61,7 +62,7 @@ node --test --test-concurrency=1 --test-name-pattern="三段往返" tests/e2e/sp
 | 变量名 | 说明 | 默认值 |
 | --- | --- | --- |
 | `SPRIG_E2E_BROWSER` | 指定 Chromium/Chrome 可执行文件路径（优先级最高） | 未设置时依次检查 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`、`CHROME_PATH`、`playwright-core` 默认路径、Playwright 本地缓存目录与系统浏览器 |
-| `SPRIG_SHOT_DIR` | `chat-ux.test.mjs`、`chat-views.test.mjs`、`cache-views.test.mjs`、`compare-toolbar.test.mjs` 和 `images.test.mjs` 保存验收截图的目录，建议使用被忽略的 `artifacts/` 下的目录 | 未设置时不截图 |
+| `SPRIG_SHOT_DIR` | `chat-ux.test.mjs`、`chat-views.test.mjs`、`cache-views.test.mjs`、`compare-toolbar.test.mjs`、`images.test.mjs` 和 `side-width.test.mjs` 保存验收截图的目录，建议使用被忽略的 `artifacts/` 下的目录 | 未设置时不截图 |
 
 ## 覆盖范围
 
