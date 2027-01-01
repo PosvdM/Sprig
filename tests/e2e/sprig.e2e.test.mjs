@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { acceptConfirm, closeSettings, openSettings, pullModels, sendAndWait, versionNumber } from './ui.mjs'
+import { acceptConfirm, chooseMode, closeSettings, openSettings, pullModels, sendAndWait, versionNumber } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const API_KEY = 'sk-sprig-e2e-key-01'
@@ -47,7 +47,7 @@ async function setupProviderAndAssistant(page, {
   await dialog.getByRole('button', { name: /添加助手/ }).click()
 
   await dialog.getByRole('group', { name: '名称' }).locator('input').fill(assistantName)
-  const modeLabel = mode === 'gemini' ? '涩涩模式' : '普通对话'
+  const modeLabel = mode === 'gemini' ? '写作模式' : '普通对话'
   await dialog.getByRole('radio', { name: modeLabel }).click()
   await dialog.getByRole('group', { name: '服务商' }).locator('select').selectOption({ label: providerName })
   await dialog.getByRole('group', { name: '模型' }).locator('input').fill(model)
@@ -344,16 +344,15 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       const setting = '你是端到端测试助手。'
       await page.locator('button[aria-label="设置"]').click()
       const panel = page.getByRole('dialog', { name: '设置' })
-      await panel.getByRole('tab', { name: '涩涩预设' }).click()
+      await panel.getByRole('tab', { name: '写作预设' }).click()
       await panel.getByRole('group', { name: '文档前置提示词' }).locator('textarea').fill(prefix)
       await panel.getByRole('button', { name: '保存', exact: true }).click()
       await panel.locator('footer .is-primary:disabled').waitFor()
       await panel.locator('button[aria-label="关闭设置"]').click()
 
-      // 在输入框切换到「涩涩」
-      const geminiRadio = page.locator('.ch-mode').getByRole('radio', { name: '涩涩', exact: true })
-      await geminiRadio.click()
-      assert.equal(await geminiRadio.getAttribute('aria-checked'), 'true')
+      // 在输入框切换到「写作」
+      await chooseMode(page, 'gemini')
+      assert.equal((await page.locator('button.ch-mode').innerText()).trim(), '写作')
 
       // 3a. 正常三段工具往返
       const docText1 = '春雨细密，落在青石板上发出轻响。'
@@ -418,7 +417,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       const fakeReply1 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err1 = (await fakeReply1.locator('.ch-msg-err').innerText()).trim()
-      assert.equal(err1, '模型没有写正文，它的回复是：OK', `读后假 OK 应显示模型的回复且隐藏工具细节，实际：${err1}`)
+      assert.equal(err1, '模型没有写入正文，模型回复如下', `读后假 OK 应说明没有写入正文且隐藏工具细节，实际：${err1}`)
+      assert.equal((await fakeReply1.locator('.ch-said').innerText()).trim(), 'OK', '原话应显示在引用区')
       assert.ok(!(await fakeReply1.locator('.ch-md').innerText()).includes('OK'), '假 OK 文本不得被渲染为正文')
 
       // 3d. 假 OK 场景二：跳过 read_document 和 write_document，直接回 OK -> 必须报错且不泄露工具细节。
@@ -428,7 +428,8 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
 
       const fakeReply2 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err2 = (await fakeReply2.locator('.ch-msg-err').innerText()).trim()
-      assert.equal(err2, '模型没有写正文，它的回复是：OK', `跳过读取直接假 OK 应显示模型的回复，实际：${err2}`)
+      assert.equal(err2, '模型没有写入正文，模型回复如下', `跳过读取直接假 OK 应说明没有写入正文，实际：${err2}`)
+      assert.equal((await fakeReply2.locator('.ch-said').innerText()).trim(), 'OK', '原话应显示在引用区')
 
       // 3e. 假写入场景三：write_document 传入空白 text -> 必须报错且不泄露工具细节
       mock.enqueueGeminiEmptyWrite('call_empty_r1', 'call_empty_w1')
@@ -437,6 +438,7 @@ describe('Sprig 端到端集成测试（真实应用首页 + 本地回环 OpenAI
       const fakeReply3 = page.locator('article.ch-msg.is-assistant').nth(2)
       const err3 = (await fakeReply3.locator('.ch-msg-err').innerText()).trim()
       assert.equal(err3, '回复未完成，请重试。', `空白 write_document 应给出统一错误提示，实际：${err3}`)
+      assert.equal(await fakeReply3.locator('.ch-said').count(), 0, '没有原话时不显示引用区')
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

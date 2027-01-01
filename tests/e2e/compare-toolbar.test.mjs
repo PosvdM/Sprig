@@ -1573,11 +1573,13 @@ describe('Sprig 对比区版本切换器与窄屏细节 E2E', { concurrency: 1 }
       const guards = attachPageGuards(page)
       await page.setViewportSize({ width: 1440, height: 900 })
       const seed = buildCompareSeed(mockA.baseUrl)
-      const said = Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 条：这一段不适合继续写，换一个方向也许更好。`).join('\n')
+      const said = Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 条：这一段不适合继续写，换一个方向也许更好。`).join('\n\n') + '\n<b>' + 'x'.repeat(400) + '</b>'
       Object.assign(seed.library.messages.find((m) => m.id === 'a4'), {
         mode: 'gemini', error: '模型没有写入正文，直接回复了内容', trace: [{ role: 'assistant', content: said }],
       })
-      for (const answers of ['side', 'single']) {
+      for (const [answers, width] of [['side', 1440], ['single', 1440], ['side', 390], ['single', 390], ['side', 320]]) {
+        const view = `${answers} ${width}px`
+        await page.setViewportSize({ width, height: width === 1440 ? 900 : 780 })
         await seedAndOpen(page, vite.url, seed, { theme: 'light', answers })
         if (answers === 'single') {
           const foot = page.locator('.ch-switch', { has: page.locator('button[aria-label="下一版本"]') }).nth(1)
@@ -1586,15 +1588,27 @@ describe('Sprig 对比区版本切换器与窄屏细节 E2E', { concurrency: 1 }
         const reply = page.locator('article.ch-msg.is-assistant', { has: page.locator('.ch-msg-err') }).first()
         const error = reply.locator('.ch-msg-err')
         await error.scrollIntoViewIfNeeded()
-        assert.equal((await error.textContent()).trim(), `模型没有写正文，它的回复是：${said}`)
+        assert.equal(await error.textContent(), '模型没有写入正文，模型回复如下')
+        assert.equal(await reply.locator('.ch-said').textContent(), said)
         const size = await reply.evaluate((el) => {
           const bottom = (target) => target.getBoundingClientRect().bottom
-          const err = el.querySelector('.ch-msg-err')
-          return { below: bottom(el.querySelector('.ch-tools')) - bottom(el.closest('.sp-version') ?? el), hidden: err.scrollHeight - err.clientHeight }
+          const [err, quote] = ['.ch-msg-err', '.ch-said'].map((name) => el.querySelector(name))
+          return {
+            below: bottom(el.querySelector('.ch-tools')) - bottom(el.closest('.sp-version') ?? el),
+            hidden: quote.scrollHeight - quote.clientHeight,
+            height: quote.clientHeight,
+            errHidden: err.scrollHeight - err.clientHeight,
+            wide: Math.max(quote.scrollWidth - quote.clientWidth, el.scrollWidth - el.clientWidth),
+            sameColor: getComputedStyle(quote).color === getComputedStyle(err).color,
+          }
         })
-        assert.ok(size.below <= 0, `${answers}：按钮应在回答里面，实际超出 ${size.below}`)
-        assert.equal(size.hidden > 0, answers === 'side')
-        await maybeShot(page, `long-refusal-${answers}`)
+        assert.ok(size.below <= 0, `${view}：按钮应在回答里面，实际超出 ${size.below}`)
+        assert.equal(size.hidden > 0, answers === 'side', `${view}：只有卡片里的原话需要滚动`)
+        assert.ok(size.height > 150, `${view}：原话区域过矮，实际 ${size.height}`)
+        assert.equal(size.errHidden, 0, `${view}：错误说明应完整显示`)
+        assert.ok(size.wide <= 0, `${view}：原话横向超出 ${size.wide}`)
+        assert.equal(size.sameColor, false, '原话不用警告色')
+        await maybeShot(page, `long-refusal-${answers}-${width}`)
       }
       guards.assertClean(getBlockedExternalUrls)
     } finally {

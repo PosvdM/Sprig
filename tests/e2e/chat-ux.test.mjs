@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { chooseAssistant, closeSettings, currentAssistant, openAssistants, openPicker, openSettings, preferSideBySide, pullModels, sendAndWait, versionNumber } from './ui.mjs'
+import { chooseAssistant, chooseMode, closeSettings, currentAssistant, openAssistants, openPicker, openSettings, preferSideBySide, pullModels, sendAndWait, versionNumber } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -63,7 +63,7 @@ async function addAssistant(dialog, { name, providerName, model = '', mode = 'ch
   await dialog.getByRole('tab', { name: '助手' }).click()
   await dialog.getByRole('button', { name: /添加助手/ }).click()
   await dialog.getByRole('group', { name: '名称' }).locator('input').fill(name)
-  const modeLabel = mode === 'gemini' ? '涩涩模式' : '普通对话'
+  const modeLabel = mode === 'gemini' ? '写作模式' : '普通对话'
   await dialog.getByRole('radio', { name: modeLabel }).click()
   if (providerName) {
     await dialog.getByRole('group', { name: '默认服务商' }).locator('select').selectOption({ label: providerName })
@@ -413,7 +413,7 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       await dialog.getByRole('button', { name: /添加助手/ }).click()
       await dialog.getByRole('group', { name: '默认服务商' }).waitFor({ state: 'visible' })
       await dialog.getByRole('group', { name: '默认模型' }).waitFor({ state: 'visible' })
-      await dialog.getByRole('radio', { name: '涩涩模式' }).click()
+      await dialog.getByRole('radio', { name: '写作模式' }).click()
       const sysHint = await dialog.getByRole('group', { name: '系统提示词' }).locator('.sp-hint').innerText()
       assert.match(sysHint, /本轮文档/, `涩涩模式系统提示词提示应说明随本轮文档交给模型，实际：${sysHint}`)
       assert.match(sysHint, /预设/, `涩涩模式系统提示词提示应说明预设负责工具流程，实际：${sysHint}`)
@@ -563,8 +563,8 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       )
       assert.equal((await page.locator('article.ch-msg.is-assistant').nth(0).locator('.ch-md').innerText()).trim(), '甲模型原版回答内容')
 
-      // 涩涩模式下也验证「切换模型回答」与并排对比
-      await page.locator('.ch-mode').getByRole('radio', { name: '涩涩', exact: true }).click()
+      // 写作模式下也验证「切换模型回答」与并排对比
+      await chooseMode(page, 'gemini')
       mockA.enqueueGeminiSuccess({ writeText: '涩涩甲正文', expected: 'OK', readId: 'r1', writeId: 'w1' })
       await sendAndWait(page, '来一段涩涩描写')
       const gemMsg = page.locator('article.ch-msg.is-assistant').last()
@@ -644,8 +644,8 @@ describe('Sprig 聊天体验扩展端到端测试', { concurrency: 1 }, () => {
       await page.locator('button.ch-send[aria-label="发送"]').click()
       const pendingEl = page.locator('article.ch-msg.is-pending .sp-pending')
       await pendingEl.waitFor({ state: 'visible', timeout: 10_000 })
-      assert.match(await pendingEl.innerText(), /正在等待回复/)
-      assert.match(await pendingEl.innerText(), /\d+\s*秒/)
+      assert.match(await pendingEl.innerText(), /等待模型响应/)
+      assert.match(await pendingEl.innerText(), /共 \d+ 秒/)
       // 空 pending 消息不得显示复制和重试按钮
       assert.equal(await page.locator('article.ch-msg.is-pending button[aria-label="复制"]').count(), 0)
       assert.equal(await page.locator('article.ch-msg.is-pending button[aria-label="重试"]').count(), 0)

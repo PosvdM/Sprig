@@ -203,6 +203,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       [reply.locator('button[aria-label="切换模型回答"]'), page.getByRole('dialog', { name: '切换模型重新回答' })],
       [page.locator('.ch-topic.is-on button[aria-label^="话题操作"]'), page.getByRole('menu', { name: '话题操作菜单' })],
       [page.locator('button.ch-model'), page.getByRole('dialog', { name: '选择当前话题模型' })],
+      [page.locator('button.ch-mode'), page.getByRole('dialog', { name: '对话模式' })],
     ]) {
       await button.click()
       await layer.waitFor({ state: 'visible' })
@@ -1473,7 +1474,7 @@ describe('触屏、键盘与确认框（演示数据）', { concurrency: 1 }, ()
       await save(dialog).click()
       await dialog.locator('.sp-note.is-ok').waitFor()
       assert.equal(await name.inputValue(), before)
-      await dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await dialog.getByRole('tab', { name: '写作预设' }).click()
       assert.equal(await confirm.count(), 0)
 
       // 可选的提示词填了又删空，不算修改

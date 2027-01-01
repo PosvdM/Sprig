@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MessageItem } from '../chat/MessageItem'
 import type { Message } from '../contracts'
 import {
   formatCacheUsage,
@@ -12,6 +13,7 @@ import {
   TURN_HINTS,
   TurnHint,
 } from './MessageActions'
+import { summarizePreview } from './VersionListPopover'
 
 describe('formatMessageTime', () => {
   const at = (h: number, m: number, s = 0, day = 5) => new Date(2026, 2, day, h, m, s).getTime()
@@ -199,9 +201,9 @@ describe('time and details of a message', () => {
 describe('replyError', () => {
   it('只在指定了档位且服务商返回参数错误时提示改回默认', () => {
     const error = '请求失败（HTTP 422）'
-    expect(replyError({ mode: 'chat', error, reasoningEffort: 'high' })).toContain('改回默认')
-    expect(replyError({ mode: 'chat', error })).toBe(error)
-    expect(replyError({ mode: 'gemini', error: '请求失败（HTTP 500）', reasoningEffort: 'low' })).not.toContain('改回默认')
+    expect(replyError({ mode: 'chat', error, reasoningEffort: 'high' }).text).toContain('改回默认')
+    expect(replyError({ mode: 'chat', error })).toEqual({ text: error })
+    expect(replyError({ mode: 'gemini', error: '请求失败（HTTP 500）', reasoningEffort: 'low' }).text).not.toContain('改回默认')
   })
 
   it('hides internal tool protocol wording in gemini mode', () => {
@@ -217,27 +219,60 @@ describe('replyError', () => {
       '模型最后的回复不是 OK',
     ]
     for (const error of internalErrors) {
-      expect(replyError({ mode: 'gemini', error })).toBe('回复未完成，请重试。')
+      expect(replyError({ mode: 'gemini', error })).toEqual({ text: '回复未完成，请重试。' })
     }
   })
 
-  it('涩涩模式里显示模型没有写正文时的回复', () => {
-    const trace = [{ role: 'user', content: '指令' }, { role: 'assistant', content: ' 抱歉，我不能写这个。\n\n可以换个方向。 ' }]
-    const shown = '模型没有写正文，它的回复是：抱歉，我不能写这个。\n\n可以换个方向。'
+  it('写作模式里把模型没有写入正文时的原话和错误说明分开', () => {
+    const trace = [{ role: 'user', content: '指令' }, { role: 'assistant', content: ' \n\n　　抱歉，我不能写这个。\n\n可以换个方向。 \n' }]
+    const shown = { text: '模型没有写入正文，模型回复如下', said: '　　抱歉，我不能写这个。\n\n可以换个方向。' }
     for (const error of ['模型没有读取文档，直接回复了内容', '模型没有写入正文，直接回复了内容']) {
-      expect(replyError({ mode: 'gemini', error, trace })).toBe(shown)
-      expect(replyError({ mode: 'gemini', error, trace: trace.slice(0, 1) })).toBe('回复未完成，请重试。')
+      expect(replyError({ mode: 'gemini', error, trace })).toEqual(shown)
+      expect(replyError({ mode: 'gemini', error, trace: trace.slice(0, 1) })).toEqual({ text: '回复未完成，请重试。' })
+      expect(replyError({ mode: 'gemini', error, trace: [{ role: 'assistant', content: ' \n ' }] })).toEqual({ text: '回复未完成，请重试。' })
+      expect(replyError({ mode: 'chat', error, trace })).toEqual({ text: error })
     }
     // 其他错误的最后一步是工具调用或保存回执，不是回复。
-    expect(replyError({ mode: 'gemini', error: '模型调用工具的顺序不对', trace })).toBe('回复未完成，请重试。')
-    expect(replyError({ mode: 'gemini', error: '无法连接服务', trace })).toBe('无法连接服务')
+    expect(replyError({ mode: 'gemini', error: '模型调用工具的顺序不对', trace })).toEqual({ text: '回复未完成，请重试。' })
+    expect(replyError({ mode: 'gemini', error: '无法连接服务', trace })).toEqual({ text: '无法连接服务' })
   })
 
   it('keeps actionable errors and chat-mode errors intact', () => {
-    expect(replyError({ mode: 'gemini', error: '请先在设置中填写 API Key' })).toBe('请先在设置中填写 API Key')
-    expect(replyError({ mode: 'gemini', error: 'HTTP 502' })).toBe('HTTP 502')
-    expect(replyError({ mode: 'chat', error: '请求失败' })).toBe('请求失败')
-    expect(replyError({ mode: 'chat' })).toBe('回复生成失败，请重试。')
+    expect(replyError({ mode: 'gemini', error: '请先在设置中填写 API Key' })).toEqual({ text: '请先在设置中填写 API Key' })
+    expect(replyError({ mode: 'gemini', error: 'HTTP 502' })).toEqual({ text: 'HTTP 502' })
+    expect(replyError({ mode: 'chat', error: '请求失败' })).toEqual({ text: '请求失败' })
+    expect(replyError({ mode: 'chat' })).toEqual({ text: '回复生成失败，请重试。' })
+  })
+})
+
+describe('a reply that wrote no text', () => {
+  const failed = (said: string, error = '模型没有写入正文，直接回复了内容'): Message => ({
+    id: 'a1', updated: 1, topicId: 't1', parentId: 'q1', role: 'assistant', text: '', status: 'error', mode: 'gemini', error, trace: [{ role: 'assistant', content: said }],
+  })
+  const render = (message: Message) => renderToStaticMarkup(createElement(MessageItem, {
+    message, selected: true, meta: { compare: false, index: 0 }, model: 'neon', busy: false, editing: false, copied: false, menuOpen: false,
+    gallery: {} as never, on: {} as never,
+  }))
+
+  it('quotes the reply as plain text below the error', () => {
+    const html = render(failed('**抱歉**\n\n<b>不能写</b> [链接](https://example.com) sk-abcdefghijklmnop'))
+    expect(html).toContain('<p class="ch-msg-err">模型没有写入正文，模型回复如下</p>'
+      + '<blockquote class="ch-said">**抱歉**\n\n&lt;b&gt;不能写&lt;/b&gt; [链接](https://example.com) ••••</blockquote>')
+    expect(html).toContain('<div class="ch-md"></div>')
+    expect(html).not.toContain('<a ')
+  })
+
+  it('quotes nothing for other errors', () => {
+    const html = render(failed('抱歉', '请求失败（HTTP 500）'))
+    expect(html).toContain('<p class="ch-msg-err">请求失败（HTTP 500）</p>')
+    expect(html).not.toContain('ch-said')
+  })
+
+  it('is previewed on one line, with secrets hidden before it is cut', () => {
+    expect(summarizePreview(failed('抱歉。\n\n换个方向。'))).toBe('出错，模型回复：抱歉。 换个方向。')
+    expect(summarizePreview(failed('字'.repeat(65) + ' sk-abcdefghijklmnop'))).toBe('出错，模型回复：' + '字'.repeat(65) + ' ••••')
+    expect(summarizePreview(failed('字'.repeat(80)))).toBe('出错，模型回复：' + '字'.repeat(72) + '…')
+    expect(summarizePreview(failed('抱歉', '请求失败（HTTP 500）'))).toBe('出错：请求失败（HTTP 500）')
   })
 })
 

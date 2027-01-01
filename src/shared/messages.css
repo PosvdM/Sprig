@@ -23,10 +23,14 @@
 .sp-version > article { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0; }
 .sp-version .ch-meta { flex: none; }
 .sp-version .sp-set-context { margin-left: auto; }
-.sp-version :is(.ch-md, .ch-msg-err) { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
+.sp-version :is(.ch-md, .ch-msg-err, .ch-said) { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--c-line-2) transparent; }
 .sp-version .ch-md, .sp-version .ch-md:empty + .ch-msg-err { flex: 1; }
 /* 没有正文、只有错误时，从卡片顶部开始显示。 */
 .sp-version .ch-md:empty { flex: none; }
+/* 错误说明留在原话上方，只滚动原话。原话较短时不拉长，按钮仍在卡片底部。 */
+.sp-version .ch-md:empty + .ch-msg-err:has(+ .ch-said) { flex: none; }
+.sp-version .ch-said { margin-bottom: 6px; }
+.sp-version .ch-said + .ch-tools { margin-top: auto; }
 .sp-version .ch-tools { flex: none; }
 .sp-compare-foot { display: flex; margin-top: 8px; }
 .sp-compare-foot .ch-switch { margin-left: 0; }

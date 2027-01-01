@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
-import { askDeleteMessage, closeSettings, openSettings, preferSideBySide, sendAndWait, versionNumber, waitIdle } from './ui.mjs'
+import { askDeleteMessage, chooseMode, closeSettings, openSettings, preferSideBySide, sendAndWait, versionNumber, waitIdle } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 async function freePort() {
@@ -63,7 +63,7 @@ async function addAssistant(dialog, { name, providerName, model, mode = 'chat', 
   await dialog.getByRole('tab', { name: '助手' }).click()
   await dialog.getByRole('button', { name: /添加助手/ }).click()
   await dialog.getByRole('group', { name: '名称' }).locator('input').fill(name)
-  await dialog.getByRole('radio', { name: mode === 'gemini' ? '涩涩模式' : '普通对话' }).click()
+  await dialog.getByRole('radio', { name: mode === 'gemini' ? '写作模式' : '普通对话' }).click()
   await dialog.getByRole('group', { name: '默认服务商' }).locator('select').selectOption({ label: providerName })
   await dialog.getByRole('group', { name: '默认模型' }).locator('input').fill(model)
   if (system) {
@@ -494,8 +494,8 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       assert.equal((await second.locator('.ch-msg-err').innerText()).trim(), '连接中断，请重试')
       assert.equal(mockA.chatRequests().length, 4)
 
-      // 涩涩模式：写完一段后断开，重发后仍然断开，报错并保留已写的正文。上一轮没有正文，这次提问另建一个版本
-      await page.locator('.ch-mode').getByRole('radio', { name: '涩涩', exact: true }).click()
+      // 写作模式：写完一段后断开，重发后仍然断开，报错并保留已写的正文。上一轮没有正文，这次提问另建一个版本
+      await chooseMode(page, 'gemini')
       mockA.enqueueToolCall({ id: 'dr_1', name: 'read_document', argumentsText: '{}' })
       mockA.enqueueToolCall({ id: 'dw_1', name: 'write_document', argumentsText: JSON.stringify({ text: '已经保存的正文' }) })
       mockA.enqueueDropped()
@@ -517,7 +517,7 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
       await page.locator('form.ch-compose textarea').fill('接着写')
       await page.locator('button.ch-send[aria-label="发送"]').click()
       await pending.locator('.ch-md', { hasText: '续写的正文' }).waitFor()
-      await pending.locator('.sp-pending', { hasText: '正在等待后面的内容' }).waitFor()
+      await pending.locator('.sp-pending', { hasText: '已收到 5 字，等待后续回复' }).waitFor()
       assert.equal(await pending.locator('.ch-caret').count(), 0)
       assert.equal(await page.locator('.ch-topic-busy').count(), 1)
       await page.locator('button.ch-send.is-stop').click()
@@ -534,6 +534,59 @@ describe('Sprig 新版交互、对比卡片、时间、删除与流式 E2E', { c
         { role: 'assistant', content: 'OK' },
         { role: 'user', content: '请处理本轮文档。' },
       ])
+
+      guards.assertClean(getBlockedExternalUrls)
+    } finally {
+      await context.close()
+    }
+  })
+
+  it('6. 等待时说明当前阶段和本轮已用时间，窄屏不溢出，停止按钮可用', async () => {
+    mockA.reset()
+    const { context, getBlockedExternalUrls } = await createIsolatedContext(browser)
+    try {
+      const page = await context.newPage()
+      const guards = attachPageGuards(page)
+      await page.setViewportSize({ width: 1280, height: 860 })
+      await page.goto(vite.url, { waitUntil: 'networkidle' })
+
+      const dialog = await openSettings(page)
+      await addProvider(dialog, { name: '服务商甲', baseUrl: mockA.baseUrl, apiKey: KEY_A, models: ['alpha-1'] })
+      await addAssistant(dialog, { name: '等待状态助手', providerName: '服务商甲', model: 'alpha-1', mode: 'gemini' })
+      await closeSettings(page)
+      await page.setViewportSize({ width: 320, height: 700 })
+
+      const readDocument = () => mockA.enqueueToolCall({ id: 'pr', name: 'read_document', argumentsText: '{}' })
+      const writeDocument = () => mockA.enqueueToolCall({ id: 'pw', name: 'write_document', argumentsText: JSON.stringify({ text: '一二三\n\n四五。' }) })
+      const stages = [
+        ['waiting', '等待模型响应', () => {}, ''],
+        ['thinking', '模型正在思考', () => {}, { reasoning_content: '不应显示的思考' }],
+        ['read', '已读取要求，等待正文', () => readDocument(), ''],
+        ['more', '已收到 6 字，等待后续回复', () => { readDocument(); writeDocument() }, ''],
+        ['more-thinking', '模型正在思考', () => { readDocument(); writeDocument() }, { reasoning_content: '不应显示的思考' }],
+      ]
+      for (const [name, label, before, first] of stages) {
+        before()
+        const hung = mockA.enqueueHungStream(first)
+        await page.locator('form.ch-compose textarea').fill(`阶段 ${name}`)
+        await page.locator('button.ch-send[aria-label="发送"]').click()
+        const reply = page.locator('article.ch-msg.is-assistant.is-pending')
+        const state = reply.locator('.sp-pending')
+        await state.getByRole('status').getByText(label, { exact: true }).waitFor({ timeout: 10_000 })
+        assert.match(await state.innerText(), /共 \d+ 秒/)
+        assert.equal(await reply.locator('.ch-caret').count(), 0)
+        assert.ok(!(await reply.innerText()).includes('不应显示的思考'))
+        const fits = await state.evaluate((el) => {
+          const box = el.getBoundingClientRect()
+          const stop = el.querySelector('.sp-pending-stop').getBoundingClientRect()
+          return box.right <= innerWidth && stop.right <= box.right && stop.bottom <= box.bottom && document.documentElement.scrollWidth <= innerWidth
+        })
+        assert.ok(fits, `${label} 在窄屏上不应溢出`)
+        await maybeShot(page, `pending-${name}`)
+        await state.getByRole('button', { name: '停止本次等待' }).click()
+        await hung.abortedPromise
+        await waitIdle(page)
+      }
 
       guards.assertClean(getBlockedExternalUrls)
     } finally {

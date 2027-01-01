@@ -390,7 +390,7 @@ describe('the thinking stage', () => {
     )
     await ctx.engine.send('Q')
     expect(last(ctx).status).toBe('done')
-    expect(stages).toEqual([undefined, 'thinking', undefined, 'more', 'thinking'])
+    expect(stages).toEqual([undefined, 'thinking', undefined, 'read', 'thinking', undefined, 'more', 'thinking', 'more'])
   })
 
   it('gives way to waiting for more once a Gemini reply has text', async () => {
@@ -401,7 +401,47 @@ describe('the thinking stage', () => {
     ctx.replies.push(() => read(), () => write('一', 'w1'), refused, second, () => text('OK'))
     await hurry(() => ctx.engine.send('写'))
     expect(last(ctx)).toMatchObject({ status: 'done', text: '一\n\n二' })
-    expect(stages).toEqual([undefined, 'more', 'reconnecting', 'more', 'thinking', undefined, 'more'])
+    expect(stages).toEqual([undefined, 'read', undefined, 'more', 'reconnecting', 'more', 'thinking', undefined, 'more'])
+  })
+
+  it('ends when the model starts to answer, before any text can be shown', async () => {
+    const ctx = await setup()
+    setMode(ctx, 'gemini')
+    let reading!: ReturnType<typeof held>
+    let writing!: ReturnType<typeof held>
+    ctx.replies.push(
+      (call) => (reading = held(call, [ev({ reasoning_content: '读' })])).response,
+      (call) => (writing = held(call, [ev({ reasoning_content: '写' }), callEv('write_document', '{"te', 'w')])).response,
+      () => text('OK'),
+    )
+    const stage = () => snap(ctx).generation?.stage
+    const sending = ctx.engine.send('写')
+    await until(() => stage() === 'thinking')
+    const startedAt = snap(ctx).generation!.startedAt
+    reading.release([callEv('read_document', '{}', 'r'), ev({}, 'tool_calls'), DONE])
+    // The thinking of the finished request is not shown for the next one.
+    await until(() => ctx.calls.length === 2 && stage() === 'read')
+    await settle()
+    expect(stage()).toBe('read')
+    expect(snap(ctx).generation!.startedAt).toBe(startedAt)
+    writing.release([ev({ tool_calls: [{ index: 0, function: { arguments: 'xt":"正文"}' } }] }), ev({}, 'tool_calls'), DONE])
+    await sending
+    expect(last(ctx)).toMatchObject({ status: 'done', text: '正文' })
+  })
+
+  it('returns to the stage before the connection failed', async () => {
+    const ctx = await setup()
+    setMode(ctx, 'gemini')
+    const stages = stagesOf(ctx)
+    const lost = () => stream([ev({ reasoning_content: '想' })])
+    ctx.replies.push(lost, () => read(), lost, () => write('一', 'w1'), lost, () => text('OK'))
+    await hurry(() => ctx.engine.send('写'))
+    expect(last(ctx)).toMatchObject({ status: 'done', text: '一' })
+    expect(stages).toEqual([
+      undefined, 'thinking', 'reconnecting', undefined,
+      'read', 'thinking', 'reconnecting', 'read', undefined,
+      'more', 'thinking', 'reconnecting', 'more',
+    ])
   })
 })
 

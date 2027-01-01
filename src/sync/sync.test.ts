@@ -21,7 +21,7 @@ import {
   syncDav,
 } from './index'
 import { decryptSecretsEnvelope } from './crypto'
-import { defaultPreset, LEGACY_WRITING } from '../engine/library'
+import { defaultPreset, LEGACY_PRESET_NAME, LEGACY_WRITING } from '../engine/library'
 import { memoryImages } from '../platform/images'
 
 function makeProvider(overrides: Partial<Provider> = {}): Provider {
@@ -397,18 +397,32 @@ describe('syncDav plaintext, concurrency, and active state protection', () => {
     expect(server.putCount).toBe(putsBefore)
   })
 
-  it('does not upload when the remote library only has the preset text of an older version', async () => {
+  it('does not upload when the remote library only has the preset text or default name of an older version', async () => {
     const server = createFakeDavServer()
     const dev = createMemoryPlatform(server.fetch)
     const local = await syncDav(dev.platform, DEFAULT_DAV, makeLibrary({ presets: [defaultPreset()] }))
     const file = server.files.get('/sprig/library.v1.json')!
-    // A device with the older version keeps its own text and uploads it.
-    const remote = JSON.parse(file.body)
-    remote.library.presets = [{ ...defaultPreset(), ...LEGACY_WRITING }]
-    server.files.set('/sprig/library.v1.json', { ...file, body: JSON.stringify(remote) })
-    const putsBefore = server.putCount
-    expect((await syncDav(dev.platform, DEFAULT_DAV, local)).presets).toEqual([defaultPreset()])
-    expect(server.putCount).toBe(putsBefore)
+    for (const oldPreset of [
+      { ...defaultPreset(), ...LEGACY_WRITING },
+      { ...defaultPreset(), name: '涩涩模式' },
+      { ...defaultPreset(), ...LEGACY_WRITING, name: LEGACY_PRESET_NAME },
+    ]) {
+      const remote = JSON.parse(file.body)
+      remote.library.presets = [oldPreset]
+      server.files.set('/sprig/library.v1.json', { ...file, body: JSON.stringify(remote) })
+      const putsBefore = server.putCount
+      expect((await syncDav(dev.platform, DEFAULT_DAV, local)).presets).toEqual([defaultPreset()])
+      expect(server.putCount).toBe(putsBefore)
+    }
+  })
+
+  it('preserves a user-saved preset that kept the old name when syncing', async () => {
+    const server = createFakeDavServer()
+    const dev = createMemoryPlatform(server.fetch)
+    const custom = { ...defaultPreset(), name: '涩涩模式', updated: 50, documentPrefix: '保留内容' }
+    await syncDav(dev.platform, DEFAULT_DAV, makeLibrary({ presets: [custom] }))
+    const synced = await syncDav(dev.platform, DEFAULT_DAV, makeLibrary({ presets: [defaultPreset()] }))
+    expect(synced.presets).toEqual([custom])
   })
 
   it('never uploads pending messages or overwrites local active streaming state', async () => {

@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, GitBranch, X } from 'lucide-react'
+import { redactText } from '../chat/tree'
 import type { Message, Provider } from '../contracts'
 import { effortLabels } from '../reasoning'
 import { providerNameFor } from './modelChoice'
@@ -30,8 +31,10 @@ export function summarizePreview(message: Message): string {
   if (clean) return clean.length > 96 ? `${clean.slice(0, 96)}…` : clean
   if (message.status === 'pending') return '正在生成回复…'
   if (message.status === 'error') {
-    const err = replyError(message)
-    return `出错：${err.length > 72 ? `${err.slice(0, 72)}…` : err}`
+    const { text, said } = replyError(message)
+    // 先脱敏再截断，截断后的半个密钥可能认不出来。
+    const err = redactText(said ?? text, Infinity).replace(/\s+/g, ' ').trim()
+    return `${said ? '出错，模型回复：' : '出错：'}${err.length > 72 ? `${err.slice(0, 72)}…` : err}`
   }
   if (message.status === 'cancelled') return '已停止生成'
   return '（无内容）'

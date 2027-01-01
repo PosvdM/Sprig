@@ -8,8 +8,9 @@ export const DEFAULT_PROVIDER_ID = 'provider-default'
 export const DEFAULT_ASSISTANT_ID = 'assistant-default'
 export const DEFAULT_PRESET_ID = 'preset-gemini'
 export const KEYS = ['providers', 'assistants', 'presets', 'topics', 'messages'] as const
-/** Name of the built-in preset in libraries written by older versions. */
+/** Names of the built-in preset in libraries written by older versions. */
 export const LEGACY_PRESET_NAME = 'Gemini 模式'
+export const LEGACY_PRESET_NAMES = [LEGACY_PRESET_NAME, '涩涩模式'] as const
 /** The preset fields that tell the model how to write the text; they only work together. */
 const WRITING_FIELDS = ['system', 'writeDescription', 'textDescription'] as const
 /** Their built-in content in libraries of older versions, which had the whole text written in one call. */
@@ -24,7 +25,7 @@ export function defaultPreset(): Preset {
   return {
     id: DEFAULT_PRESET_ID,
     updated: 0,
-    name: '涩涩模式',
+    name: '色色',
     system:
       '你是一个中文文档写作助手。每收到一条用户消息，请先单独调用 read_document 读取本轮文档，等工具返回后按其中的要求创作。可以参考当前分支历史中 write_document 保存的正文。正文分段写入：每次调用 write_document 只写接下来的两三个自然段，工具确认保存后马上接着写下一段，直到整篇写完。历史里一次写完的轮次不用模仿。全部写完后，最后的普通回复只写 OK 两个大写字母，不加标点。过程中不需要说明。若无法完成，直接说明，不能把拒绝或错误当作正文，也不要虚报成功。',
     instruction: '请处理本轮文档。',
@@ -67,8 +68,8 @@ export function topicModel(topic: Pick<Topic, 'modelOverride'> | undefined, assi
 
 /** The untouched built-in preset as older versions stored it: only the name differs from the current default. */
 function isLegacyBuiltinPreset(p: Preset): boolean {
-  if (p.id !== DEFAULT_PRESET_ID || p.updated !== 0 || p.deleted || p.name !== LEGACY_PRESET_NAME) return false
-  const expected: Record<string, unknown> = { ...defaultPreset(), name: LEGACY_PRESET_NAME }
+  if (p.id !== DEFAULT_PRESET_ID || p.updated !== 0 || p.deleted || !(LEGACY_PRESET_NAMES as readonly string[]).includes(p.name)) return false
+  const expected: Record<string, unknown> = { ...defaultPreset(), name: p.name }
   const actual = p as unknown as Record<string, unknown>
   const keys = Object.keys(actual).filter((k) => actual[k] !== undefined && !(k === 'deleted' && actual[k] === false))
   return keys.length === Object.keys(expected).length && keys.every((k) => actual[k] === expected[k])
@@ -88,8 +89,7 @@ function currentPreset(p: Preset): Preset {
  * Brings built-in content of older libraries up to date: the writing instructions of any preset
  * whose instructions the user left alone, and the name of the untouched built-in preset. Anything
  * the user changed stays. The timestamps stay too, so every device makes the same change and no
- * merge conflict arises. An older version that syncs with this one meets both texts under one
- * timestamp and keeps its own, since the old text sorts after the new one in `pickRowWinner`.
+ * merge conflict arises.
  */
 export function canonicalizeBuiltins(lib: Library): Library {
   const presets = lib.presets.map(currentPreset)

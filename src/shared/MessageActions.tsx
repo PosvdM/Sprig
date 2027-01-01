@@ -61,7 +61,7 @@ const pad = (n: number) => String(n).padStart(2, '0')
 const dayText = (d: Date) => `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
 const clockText = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 
-function durationText(seconds: number): string {
+export function durationText(seconds: number): string {
   if (seconds < 60) return `${seconds} 秒`
   const minutes = Math.floor(seconds / 60)
   if (minutes < 60) return `${minutes} 分${seconds % 60 ? ` ${seconds % 60} 秒` : ''}`
@@ -122,26 +122,33 @@ export function ReplyInfo({ message, model, provider }: { message: Message; mode
   )
 }
 
-/** 涩涩模式中，模型没有写正文就直接回复的话，保存在工具记录的最后一步。 */
+/** 写作模式中，模型没有写入正文就直接回复的话，保存在工具记录的最后一步。去掉首尾的空行，保留段落之间的空行和首行缩进。 */
 function plainReply({ error, trace }: Pick<Message, 'error' | 'trace'>): string {
   const last = /直接回复了内容$/.test(error ?? '') ? trace?.at(-1) : undefined
-  return last?.role === 'assistant' && typeof last.content === 'string' ? last.content.trim() : ''
+  return last?.role === 'assistant' && typeof last.content === 'string' ? last.content.replace(/^\s*\n/, '').trimEnd() : ''
+}
+
+export type ReplyError = {
+  /** 软件给出的错误说明。 */
+  text: string
+  /** 模型没有写入正文时的原话，和错误说明分开显示。未脱敏，显示前须处理。 */
+  said?: string
 }
 
 /**
  * Hide internal tool-protocol wording on Gemini-mode replies while keeping actionable errors. What the
- * model said instead of writing is quoted, as it usually gives the reason, such as a refusal.
+ * model said instead of writing is returned on its own, as it usually gives the reason, such as a refusal.
  */
-export function replyError(message: Pick<Message, 'mode' | 'error' | 'reasoningEffort' | 'trace'>): string {
+export function replyError(message: Pick<Message, 'mode' | 'error' | 'reasoningEffort' | 'trace'>): ReplyError {
   if (message.mode === 'gemini') {
     const said = plainReply(message)
-    if (said) return `模型没有写正文，它的回复是：${said}`
-    if (INTERNAL_GEMINI_ERROR.test(message.error ?? '')) return '回复未完成，请重试。'
+    if (said) return { text: '模型没有写入正文，模型回复如下', said }
+    if (INTERNAL_GEMINI_ERROR.test(message.error ?? '')) return { text: '回复未完成，请重试。' }
   }
   if (message.reasoningEffort && /^请求失败（HTTP (400|422)）$/.test(message.error ?? '')) {
-    return message.error + '。若服务商不支持所选思考等级，请改回默认后重试。'
+    return { text: message.error + '。若服务商不支持所选思考等级，请改回默认后重试。' }
   }
-  return message.error || '回复生成失败，请重试。'
+  return { text: message.error || '回复生成失败，请重试。' }
 }
 
 export type MessageGroupMeta = {

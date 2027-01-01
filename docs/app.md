@@ -34,10 +34,10 @@
 
 1. `createPlatform()` 创建平台，`createEngine(platform)` 创建引擎。
 2. 引擎的 `loadLibrary()` 读取键 `library`：
-   - 仅当 `platform.get('library')` 返回 `null` 时视为新装，初始化空库并补入默认服务商（`provider-default`）、默认涩涩预设（`preset-gemini`）和默认助手（`assistant-default`）。
+   - 仅当 `platform.get('library')` 返回 `null` 时视为新装，初始化空库并补入默认服务商（`provider-default`）、默认写作预设（`preset-gemini`）和默认助手（`assistant-default`）。
    - 读取抛出异常，或存值为空串、空白、非法 JSON，或不满足 `isLibraryShape`（非普通对象、不包含五张库表中的任意一张，或已存在的表字段不是数组）时，引擎抛出不含原文和底层错误的安全提示并停止启动，由 `App.tsx` 显示「Sprig 启动失败」，不写回存储，避免空库覆盖已有数据。
    - 合法库中的未知字段和单条畸形行由 `normalize` 过滤丢弃；加载时仍为 `pending` 的助手回复标记为 `error`（「应用关闭时回复未完成」），完成时间取它最后一次落盘的时间。
-   - 旧库中的内置内容由 `canonicalizeBuiltins` 换成当前版本的内容，`updated` 保持不变。预设的 `system`、`writeDescription` 和 `textDescription` 三项都与旧版默认文字（`LEGACY_WRITING`，要求一次写完正文）相同时一起替换，用户改过任何一项就都不动。未改动的内置预设（`id` 为 `preset-gemini`、`updated === 0`、名称为 `Gemini 模式`）的名称换成「涩涩模式」。
+   - 旧库中的内置内容由 `canonicalizeBuiltins` 换成当前版本的内容，`updated` 保持不变。预设的 `system`、`writeDescription` 和 `textDescription` 三项都与旧版默认文字（`LEGACY_WRITING`，要求一次写完正文）相同时一起替换，用户改过任何一项就都不动。未改动的内置预设（`id` 为 `preset-gemini`、`updated === 0`、名称属于 `LEGACY_PRESET_NAMES` 中的「Gemini 模式」或「涩涩模式」且其余字段与默认一致）的名称换成「色色」，用户改过内容、名称或另存为自定义预设的记录保持不变。
 3. 创建 `SyncController`（`src/app/sync.ts`）并调用 `sync.start()`，读取本机同步设置；开启自动同步且配置有效时立即触发一次同步。
 
 引擎快照、外观偏好、系统深色模式和同步状态都通过 `useSyncExternalStore` 订阅。
@@ -58,29 +58,29 @@
 
 ## 对话模式、预设与工具记录
 
-- **模式与标识**：代码和存储中使用内部模式值 `chat`（界面显示「普通对话」）和 `gemini`（界面显示「涩涩模式」，设置窗口助手列表的标签和输入框下方模式切换按钮上的短标签为「涩涩」，聊天区的消息不显示模式标签）。内置默认涩涩预设的内部 ID 为 `preset-gemini`，默认名称为「涩涩模式」。引擎与界面不限制模型名，兼容任意真实模型 ID。每次请求使用哪个服务商和模型见[模型选择](#模型选择)。
-- **助手系统提示词与文档前置提示词**：普通对话把本轮使用的非空[话题系统提示词](#话题系统提示词) 作为请求的 system 消息，不使用 `preset.documentPrefix`。涩涩模式的 system 消息只有 `preset.system`，轮次指令只有 `preset.instruction`；预设的 `documentPrefix`（可选，供多个助手共用，缺省为空）和本轮使用的系统提示词放进本轮 `read_document` 的工具结果。`read_document` 的工具结果为 JSON，按顺序包含 `document_prefix`（前置提示词）、`assistant_setting`（助手设定）和必有的 `request`（套用模板后的输入）；前两项去除首尾空白后为空时省略，原样发送，不做 `{{input}}` 模板替换。
-- **文档前缀的注入位置**：保存和同步的 `trace` 中，`read_document` 结果只有 `{"request": ...}`。`generate` 构造请求时取预设的文档前置提示词和本轮使用的系统提示词（两项都为空时不注入），由 `contextFor` 放进当前路径上最早一轮按工具轨迹回放的涩涩回复中：取该轮第一条 `read_document` 结果（`readResultIndex`），且内容必须只有 `request` 一个字符串字段（`storedRequest`）。按工具调用所在的助手步骤对应结果，服务商在各步或各轮重复使用同一个调用 ID 时也不会错配。未选中分支、没有正文和按纯文本回放的轮次不携带前缀。路径上没有这样的轮次时，`Turn.inject` 让本轮此后各次请求中的读取结果携带前缀；引擎按对象本身替换这一条结果，服务商给读、写工具调用使用相同 ID 时，`write_document` 的保存回执不受影响。第一次请求还没有本轮工具结果。
+- **模式与标识**：代码和存储中使用内部模式值 `chat`（长标签「普通对话」、短标签「普通」）和 `gemini`（长标签「写作模式」、短标签「写作」，设置窗口助手列表使用短标签，聊天区的消息不显示模式标签）。两种模式均沿用助手级设置；输入框下方的 `ModePicker`（`src/chat/Composer.tsx`）只显示当前短标签，空闲时显示下拉图标并打开「对话模式」菜单（宽度不超过 760px 时为底部面板），菜单注明「作用于当前助手的所有话题」且不显示预设名；忙碌时禁用并显示锁图标，锁定展示本轮实际模式（后台修改助手模式时等本轮结束后生效）。内置默认写作预设的内部 ID 保留 `preset-gemini`，默认名称为「色色」。引擎与界面不限制模型名，兼容任意真实模型 ID。每次请求使用哪个服务商和模型见[模型选择](#模型选择)。
+- **助手系统提示词与文档前置提示词**：普通对话把本轮使用的非空[话题系统提示词](#话题系统提示词) 作为请求的 system 消息，不使用 `preset.documentPrefix`。写作模式的 system 消息只有 `preset.system`，轮次指令只有 `preset.instruction`；预设的 `documentPrefix`（可选，供多个助手共用，缺省为空）和本轮使用的系统提示词放进本轮 `read_document` 的工具结果。`read_document` 的工具结果为 JSON，按顺序包含 `document_prefix`（前置提示词）、`assistant_setting`（助手设定）和必有的 `request`（套用模板后的输入）；前两项去除首尾空白后为空时省略，原样发送，不做 `{{input}}` 模板替换。
+- **文档前缀的注入位置**：保存和同步的 `trace` 中，`read_document` 结果只有 `{"request": ...}`。`generate` 构造请求时取预设的文档前置提示词和本轮使用的系统提示词（两项都为空时不注入），由 `contextFor` 放进当前路径上最早一轮按工具轨迹回放的写作回复中：取该轮第一条 `read_document` 结果（`readResultIndex`），且内容必须只有 `request` 一个字符串字段（`storedRequest`）。按工具调用所在的助手步骤对应结果，服务商在各步或各轮重复使用同一个调用 ID 时也不会错配。未选中分支、没有正文和按纯文本回放的轮次不携带前缀。路径上没有这样的轮次时，`Turn.inject` 让本轮此后各次请求中的读取结果携带前缀；引擎按对象本身替换这一条结果，服务商给读、写工具调用使用相同 ID 时，`write_document` 的保存回执不受影响。第一次请求还没有本轮工具结果。
   - 这样同一路径上每次请求都以上一次请求的消息为前缀，包括同一轮的各次请求之间和跨轮、重启之后，便于服务商复用提示词缓存；是否实际命中由服务商决定。本轮使用的前置提示词或系统提示词变化时，下一次请求在同一位置发送新内容，前缀随之改变。
   - 已保存的助手、预设和 `trace` 都不被改写。旧版本保存的 `trace` 不迁移，读取结果包含其他字段时不用来携带前缀，按原样回放。
-- **涩涩预设缺失行为**：助手处于 `gemini` 模式时，引擎按 `assistant.presetId` 查找未删除的预设，不回退到其他预设。仅当 `presetId === 'preset-gemini'` 且库中完全不存在 `preset-gemini` 记录（包括墓碑）时，才回退到 `defaultPreset()`。若指定的预设不存在或已删除，引擎不发起网络请求，直接将本轮助手回复记为 `error`（提示在「设置 → 助手」中重新选择预设），重新选定预设后可直接重试。
-- **工具记录（`Message.trace`）**：涩涩模式的一轮先调用一次 `read_document`，再调用一次或多次 `write_document`，最后以不调用工具的普通回复结束，每一步是一次请求。
+- **写作预设缺失行为**：助手处于 `gemini` 模式时，引擎按 `assistant.presetId` 查找未删除的预设，不回退到其他预设。仅当 `presetId === 'preset-gemini'` 且库中完全不存在 `preset-gemini` 记录（包括墓碑）时，才回退到 `defaultPreset()`。若指定的预设不存在或已删除，引擎不发起网络请求，直接将本轮助手回复记为 `error`（提示在「设置 → 助手」中重新选择预设），重新选定预设后可直接重试。
+- **工具记录（`Message.trace`）**：写作模式的一轮先调用一次 `read_document`，再调用一次或多次 `write_document`，最后以不调用工具的普通回复结束，每一步是一次请求。
   - 默认预设要求每次只写两三个自然段。有些服务商等工具参数全部生成后才整包返回，分段写入时，写完一段就能显示一段。
   - 每次写入另起一段，与已有正文之间空一行（`append`，`src/engine/index.ts`）。一次响应里有多个 `write_document` 时按顺序拼接。服务商没有给出调用 ID、给同一次响应里的调用相同的 ID，或把它们都编号为 0 时，`readReply`（`src/engine/net.ts`）仍区分各个调用，并补上各自的 ID。
   - 流式返回时，`documentPreview`（`src/engine/documentStream.ts`）从累积的参数中取出 `text` 的已完整部分写入消息正文，不显示未完整的转义序列和其后的字段；参数一次整包返回时同样适用。完整参数仍另行校验，通过后把正文和 `trace` 一起写盘，再把保存回执发给模型。校验或写盘失败时这一轮记为出错。
   - 两种模式的流式正文都最多每 `STREAM_SAVE_MS` 落盘一次。
-- **涩涩回复的完成时机**：正文有没有写完只有模型知道。写入过正文后，模型不再调用工具，并且回复里有 `preset.expected`（为空时用 `OK`），才算写完。`trace` 末尾只记 `preset.expected`，模型的回复与它一致时保留原样。`finishedAt` 取最后一次写入的时间。
+- **写作回复的完成时机**：正文有没有写完只有模型知道。写入过正文后，模型不再调用工具，并且回复里有 `preset.expected`（为空时用 `OK`），才算写完。`trace` 末尾只记 `preset.expected`，模型的回复与它一致时保留原样。`finishedAt` 取最后一次写入的时间。
   - 在此之前断线、出错或被停止时，回复记为出错或已停止，保留已写入的正文。模型一次都没写就直接回复、最后的回复里没有 `preset.expected`（如写到一半拒绝继续）、又去调用 `read_document`、写入达到 `MAX_WRITES`（100）次，或服务商因输出上限、内容过滤提前结束响应（`Reply.cut`）时，也按出错处理。
   - 最后这次请求还让服务商看到这一轮的结尾。缺少它时，部分服务商会在下一轮丢失全部提示词缓存。
 - **历史轮次的回放（`contextFor`）**：当前路径上已完成的回复，以及断线、出错或被停止但已有正文的回复，都进入下一次请求；没有正文的轮次连同提问一起跳过（`carriedTurns`，`src/engine/messageTree.ts`）。聊天界面用同一个函数标出跳过的轮次。双方均为 `gemini` 模式时按工具轨迹回放：`traceComplete(reply.trace)` 为真（每次工具调用均有对应响应、至少一次 `write_document` 且末尾为无工具调用的普通回复）时原样回放；其余由 `writtenTrace` 保留到 `read_document` 结果为止的步骤和正文开头仍与之一致的各次写入，把剩下的正文合成一次 `write_document`，再补上保存回执和最终回复。补出的步骤只取决于已保存的内容和预设的期望输出，之后每次请求都相同，不影响提示词缓存。没有 `read_document` 结果的回复按纯文本回放。编辑助手回复时用同一方法为新版本生成 `trace`。
-- **界面展示**：聊天区不显示工具记录、步骤、模式标签和最终的 `OK`，涩涩模式与普通对话使用相同的消息、等待和输入组件。出错的涩涩回复由 `replyError`（`src/shared/MessageActions.tsx`）决定显示什么：
-  - 模型没有写正文就直接回复时（如拒绝），显示它的原话，取自 `trace` 的最后一步。
+- **界面展示**：聊天区不显示工具记录、步骤、模式标签和最终的 `OK`，写作模式与普通对话使用相同的消息、等待和输入组件。出错的写作回复由 `replyError`（`src/shared/MessageActions.tsx`，返回 `{ text, said? }`）与 `src/chat/MessageItem.tsx` 处理（均经 `redactText` 脱敏，保留普通报错和重试语义）：
+  - 模型没有写正文就直接回复时（如拒绝），`text` 为「模型没有写入正文，模型回复如下」，`said` 取自 `trace` 的最后一步（去掉首尾空行，保留段落间空行和首行缩进）。界面上方以单行警告色显示 `text`，下方以纯文本引用区（`.ch-said`，使用正文色，不另加标题）显示 `said`。在并排对比卡片（`.sp-version`，`src/shared/messages.css`）中，错误说明固定在原话上方，只滚动引用区，操作栏留在卡片底部；单独显示时原话完整展开。版本列表预览（`summarizePreview`，`src/shared/VersionListPopover.tsx`）先脱敏再截断。
   - 其他涉及工具协议的错误统一显示「回复未完成，请重试。」。
   - 写过正文后才停下时，模型的原话不保存，因为 `trace` 末尾的普通回复表示这一轮已经写完。这时显示「模型没有确认写完，正文可能不完整」。
 
 ## 模型选择
 
-模型用 `ModelChoice`（`{ providerId, model }`）表示。`model` 可以是任意手填的 ID，不要求出现在 `Provider.models` 中。一次请求按以下顺序取模型，普通对话和涩涩模式相同：
+模型用 `ModelChoice`（`{ providerId, model }`）表示。`model` 可以是任意手填的 ID，不要求出现在 `Provider.models` 中。一次请求按以下顺序取模型，普通对话和写作模式相同：
 
 1. `engine.retry(messageId, choice)` 传入的 `choice`：只用于这次请求，即在同一条用户消息下生成回复的同级版本，或回答当前路径末尾未回答的提问（见[消息编辑、删除与版本对比](#消息编辑删除与版本对比)），不改动话题和助手。
 2. 话题的 `Topic.modelOverride`：由 `engine.setTopicModel(choice)` 写入当前选中的话题（即使话题还没有消息），只影响这个话题，随话题保存和同步；切回话题或重启后仍然生效。`setTopicModel(null)` 删除该字段。
@@ -107,12 +107,12 @@
 
 「拉取模型」时，引擎从响应的 `reasoning_levels` 或 `supported_reasoning_levels` 读取字符串或对象中的 `effort`，在用户[选好模型](#设置窗口)后更新 `Provider.reasoningLevels`。仅刷新本次列出的模型，没有列出的模型保留已知限制。响应缺少模型数组或非空数组中没有有效 ID 时，拉取失败，保留原列表和已知等级。更换服务地址会清除原地址的等级列表。服务商明确返回空列表或 `reasoning: false` 时隐藏入口。未提供列表时，`gemini-4-neon`（含带服务商前缀的 ID）可选低、中、高、超高，其他模型显示常用兼容选项。服务商可能忽略或拒绝未声明的档位，遇到参数错误可改回「默认」。
 
-发送时确定本轮等级。普通对话、涩涩模式各步及兼容重发均沿用这个值。回复旁标注的是请求时指定的 `Message.reasoningEffort`，无法据此确认服务商实际使用的计算量。手工编辑回复生成的新版本不保留该字段。等级不写入历史消息正文或工具记录。
+发送时确定本轮等级。普通对话、写作模式各步及兼容重发均沿用这个值。回复旁标注的是请求时指定的 `Message.reasoningEffort`，无法据此确认服务商实际使用的计算量。手工编辑回复生成的新版本不保留该字段。等级不写入历史消息正文或工具记录。
 
 ## 话题分支与生成状态
 
 - `engine.forkTopic(messageId)` 复制当前路径并切换到同一助手下的新话题。选中回复时复制到该回复为止。选中提问时只复制此前的对话，把提问放入新话题的输入框，用户可修改后发送。草稿只在当前界面保留，未发送前不会写入聊天记录。新话题标题为「分支 · 」加原标题（原标题已有该前缀时不再叠加），并沿用原话题的 `modelOverride`、`systemOverride` 和 `reasoningOverrides`，不复制 `branchChoices`；复制的消息使用新 ID，`parentId` 和 `topicId` 重新映射，其余字段（包括 `trace`、`model`、`providerId`、`reasoningEffort`、`cacheUsage`）原样保留。路径外的分支和后续消息不复制，原话题和原消息不变。路径上有正在生成的回复时拒绝分支。
-- `Snapshot.generation`（`{ messageId, startedAt, stage? }`）在每次生成开始时记录助手回复的 ID 和 `Date.now()`，与 `busy` 同时设置和清除，供界面显示已等待的秒数。当前请求还没有给回复加上正文时，`stage` 说明在等什么：收到模型的思考内容时为 `thinking`（「正在思考」），断线后等待重发时为 `reconnecting`（「连接中断，正在重试」），涩涩回复写完一段后为 `more`（「正在等待后面的内容」）。思考内容本身不保存。有 `stage` 时，等待状态和秒数显示在已有正文的下方；正在出字时只显示光标。它只存在于内存快照，不入库、不同步。`Snapshot.errorSeq` 同样只在内存中，随每次报错递增，界面用它区分重复出现的错误和用户已关闭的错误。未发请求就记为错误的回复（如缺少模型或预设）不设置 `generation`。
+- `Snapshot.generation`（`{ messageId, startedAt, stage? }`）在每次生成开始时记录助手回复的 ID 和本轮开始时间（`Date.now()`），与 `busy` 同时设置和清除。当前请求尚未给回复加上正文时，`stage`（`GenerationStage = 'thinking' | 'reconnecting' | 'read' | 'more'`）表示当前等待的阶段，`pendingLabel`（`src/shared/pending.ts`）将其映射为界面文案：无 `stage` 时为「等待模型响应」，收到模型思考内容时为 `thinking`（「模型正在思考」），写作模式完成 `read_document` 后为 `read`（「已读取要求，等待正文」），已写出正文等待后续回复时为 `more`（「已收到 N 字，等待后续回复」，`N` 由 `countChars` 去空白按字符计数），断线后等待重发时为 `reconnecting`（「连接中断，正在重试」）。`PendingState`（`src/shared/PendingState.tsx`）按 `startedAt` 计算本轮总用时，并用 `durationText` 显示「共 N 秒」（满一分钟起按分、小时格式显示）。思考内容本身不保存。流式出字时只显示光标；等待后续阶段时在已有正文下方显示等待状态和本轮用时。该状态只存在于内存快照，不入库、不同步，也不改变请求、读写流程或历史数据。`Snapshot.errorSeq` 同样只在内存中，随每次报错递增，界面用它区分重复出现的错误和用户已关闭的错误。未发请求就记为错误的回复（如缺少模型或预设）不设置 `generation`。
 - **断线重发**：无法连接服务或响应中途断开（`ConnectionError`，`src/engine/net.ts`）时，如果这次请求还没有给回复加上正文，引擎等待 `RECONNECT_MS`（2 秒）后重发一次，每次请求最多一次。等待时可以停止。首个非空白字符之前的内容不显示，也不算正文。已有正文时保留正文并记为出错。服务商返回的 HTTP 错误和流中的错误事件不重发。
 
 ## 消息编辑、删除与版本对比
@@ -163,9 +163,9 @@
 ### 发送
 
 - 普通对话把图片和文字放在同一条用户消息里，图片在前。只改文字时，部分服务商仍能复用图片的缓存。
-- 涩涩模式把图片放在每轮开头的轮次指令里，文字要求仍由 `read_document` 返回。按 OpenAI 的 Chat Completions 接口，工具消息的内容只能是文字。没有写文字时，要求写成 `IMAGE_REQUEST`（「请根据本轮的图片创作。」），留空时模型有时会拒绝写。
+- 写作模式把图片放在每轮开头的轮次指令里，文字要求仍由 `read_document` 返回。按 OpenAI 的 Chat Completions 接口，工具消息的内容只能是文字。没有写文字时，要求写成 `IMAGE_REQUEST`（「请根据本轮的图片创作。」），留空时模型有时会拒绝写。
 - 每次请求都带上当前路径上全部轮次的图片，内容和位置固定，便于服务商复用提示词缓存。对话变长后也不去掉旧图片，去掉会改变前缀，使缓存失效。
-- 流量随之增加：图片要转成 Base64，体积增加三分之一，5 MB 的照片每次请求约传 6.7 MB。涩涩模式每写一段发一次请求，每次都要重传。
+- 流量随之增加：图片要转成 Base64，体积增加三分之一，5 MB 的照片每次请求约传 6.7 MB。写作模式每写一段发一次请求，每次都要重传。
 - 引擎在请求中先写占位地址 `sprig-image:<id>`，由 `bodyParts`（`src/engine/index.ts`）切开后交给 `platform.images.send`，发送时换成 `data:` 地址。保存的 `trace` 不含图片。
 - 原生版由 Rust 拼接正文并发送。安卓的 WebView 只能用 JSON 向原生端传数据，经 `tauri-plugin-http` 传一张照片要占用上百 MB 内存。20 MB 的上限也是为了避免手机因内存不足结束应用。
 - 请求用到的图片有一张不在本机，就不发请求，回复记为出错，提示「有图片不在这台设备上，请同步后重试」。
@@ -173,7 +173,7 @@
 
 ## 提示缓存命中率
 
-`Message.cacheUsage`（`{ promptTokens, cachedTokens }`，定义在 `src/contracts.ts`）记录一条回复所有请求的输入 token 总数和其中命中提示缓存的 token 总数。普通对话每条回复发 1 次请求，涩涩模式的读取、每次写入和收尾各发 1 次，断线等失败的请求不计入。命中率为两个总数相除，不对各次请求的百分比取平均。
+`Message.cacheUsage`（`{ promptTokens, cachedTokens }`，定义在 `src/contracts.ts`）记录一条回复所有请求的输入 token 总数和其中命中提示缓存的 token 总数。普通对话每条回复发 1 次请求，写作模式的读取、每次写入和收尾各发 1 次，断线等失败的请求不计入。命中率为两个总数相除，不对各次请求的百分比取平均。
 
 - **数据来源**：只取服务商实际报告的 `usage`（`reportedUsage`，`src/engine/net.ts`）。输入数取 `prompt_tokens`，命中数取 `prompt_tokens_details.cached_tokens`，没有该字段时取 `prompt_cache_hit_tokens`。流式响应读最后一个带 `usage` 的分片（通常是 `choices` 为空的尾帧），非流式 JSON 读响应体的 `usage`，每次请求只计一次。缺少的数不按 0 计算。
 - **记录条件**：引擎把每次请求的数累加到 `Turn.usage`。任一次成功的请求没有报告完整可用的 `usage` 时，整条回复不记录；回复状态为 `done` 时才写入 `cacheUsage`。字段要求 `promptTokens` 为正的安全整数、`cachedTokens` 为 0 到 `promptTokens` 的安全整数（`isCacheUsage`，`src/sync/schema.ts`），累加后超出安全整数时同样不记录。
@@ -208,8 +208,8 @@
   - `engine.hasStoredKey(providerId)` 检查本机是否存有该服务商的任意 Key（包括属于原地址的旧 Key）。服务商地址在另一台设备上变更后，`hasKey` 为假而 `hasStoredKey` 为真，「模型服务」页会随已保存地址、`Snapshot.keyRevision` 及同步完成即时刷新 Key 状态（忽略过期异步结果），提示本机 Key 属于原地址并提供「清除 Key」按钮；清除旧 Key 后，用正确的同步密码再次同步即可取回云端为新地址保存的 Key。
   - 「模型服务」页尚未保存的 Key 输入按输入时的服务商与有效地址来源（`providerKeyOrigin`，与 `checkAddress` 规则一致）隔离：只有新建服务商允许在地址未确定前先填 Key；已有服务商的地址为空或无效时，API Key 输入框和「保存 Key」禁用并提示先填写有效地址。同源刷新保留未保存的 Key、模型输入和草稿；已有服务商地址变更为异源或变为无效（无论来自后台同步还是本地编辑）时清空未保存的 Key 并提示重新填写；「保存」和「保存 Key」提交前均通过 `resolveProviderKeyDraft` 对照 `engine.getSnapshot()` 的当前来源同步复核，拒绝缺少有效来源或来源不匹配的旧输入。新建服务商先填 Key 再填地址、已有服务商先改到合法新地址再填 Key，以及修改名称等脏草稿遇后台异源更新时按草稿地址保存并绑定该草稿来源均正常支持。
   - 本机修改服务商来源或删除服务商时，`saveProvider` 会排队解绑（先清 `origin:<id>` 再删 `api:<id>`）。每次本机成功写入或清除 Key 后，引擎递增内存字段 `Snapshot.keyRevision`（不落盘、不同步），供同步调度触发同步。
-- `assistants`（「助手」）：助手的增删改和复制，可切换普通对话和涩涩模式，选择服务商、模型、涩涩预设，设置默认思考等级、温度和最大输出 tokens。
-- `presets`（「涩涩预设」）：涩涩预设的增删改、复制和恢复默认。工具说明和期望输出收在可展开的「工具说明和期望输出」中。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。
+- `assistants`（「助手」）：助手的增删改和复制，可切换普通对话和写作模式，选择服务商、模型、写作预设，设置默认思考等级、温度和最大输出 tokens。
+- `presets`（「写作预设」）：写作预设的增删改、复制和恢复默认。工具说明和期望输出收在可展开的「工具说明和期望输出」中。「恢复默认」用 `defaultPreset()` 的内容替换各字段，保留 id 和名称。
 - `sync`（「同步」）：WebDAV 设置、自动同步开关、同步状态、旧版本无归属密码提示，以及上次同步中 API Key 部分的结果（`SyncController.keyStatus()` 读取 `sync:keyStatus`）：已加密同步、未填写同步密码而跳过、同步密码与云端不一致、冲突、来源不符跳过或失败。如果有服务商的 Key 与当前地址不符，用户可点击“打开「模型服务」”查看详情。
 - `appearance`（「外观」）可切换主题，拖动「横屏聊天宽度」滑块即时调整布局，点击「重置」恢复到 90%。
 
@@ -240,7 +240,8 @@
   - `Message.cacheUsage` 不合法或出现在提问、未完成的回复上时，同步模块和本机读取只丢弃该字段，保留消息。不认识该字段的旧版本同步时会去掉它且不改变 `updated`，合并时保留带该字段的原行；旧版本设备修改过的回复会失去缓存统计，显示「缓存 —」。
   - `Message.images` 只保留提问上格式正确的图片 id，去掉重复的，其余丢弃（`messageImages`，`src/sync/schema.ts`）。0.5.1 及更早的版本不认识这个字段，看不到图片，发送时也不带图片。它们同步时会去掉这个字段且不改变 `updated`，合并时保留带该字段的原行；它们修改过的提问会失去图片。因此各设备要一起更新。
   - [思考等级](#思考等级)涉及的服务商、助手、话题和回复字段都可省略。本机和同步读取时只保留已知档位。旧版同步去掉字段但未更改 `updated` 时，合并保留带字段的行。旧版修改过的行可能丢失该行的等级设置或记录。
-  - 0.4.0 及更早的版本只支持一次写完正文。它们把分段写入的回复按纯文本放进请求，并保留自己的默认提示词，不产生冲突副本。在当前版本上改过的涩涩预设同步过去后，那里的模型也会分段写，第二段被当成出错，因此各设备要一起更新。
+  - 0.4.0 及更早的版本只支持一次写完正文。它们把分段写入的回复按纯文本放进请求，并保留自己的默认提示词，不产生冲突副本。在当前版本上改过的写作预设同步过去后，那里的模型也会分段写，第二段被当成出错，因此各设备要一起更新。
+  - 0.7.0 及更早版本中未改动的内置预设（`id` 为 `preset-gemini`、`updated === 0`、名称为「Gemini 模式」或「涩涩模式」）在启动与合并时由 `canonicalizeBuiltins` 规范为「色色」并保持 `updated === 0`，不产生冲突副本；用户改过内容、名称或另存为自定义预设的记录保持不变。
   - `Topic.systemOverride` 只保留 `mode` 和 `text`。模式不是 `locked` 或 `custom`、文本不是字符串时，拒绝整份远端文档。本机的损坏值按自定义空串处理，保留历史且不误发助手提示词。旧版去掉字段但未改变 `updated` 时保留带字段的版本，旧版续聊或修改话题使整行更新后则恢复跟随助手。
   - `Topic.modelOverride` 和 `Message.providerId` 由同步模块校验：覆盖值必须是只含字符串 `providerId`、`model` 的对象（多余字段丢弃），`providerId` 必须是字符串，远端文档中有格式错误时整次同步停止。本机宽松读取时，如仅模型覆盖损坏，保留话题和消息，以空的服务商和模型标记覆盖失效，用户重新选模或恢复默认后才能发送。不认识这两个字段的旧版本在同步时会去掉它们且不改变 `updated`；这样的行与原行只差这两个字段，合并时保留原行。本机清除话题模型时总会写入更大的 `updated`，不会被旧值撤回。旧版本设备对同一行做了新的修改（如重命名话题、切换分支，或合并恢复时迁移消息）后，新版本更新且不含这两个字段，话题会回到跟随助手默认模型。
   - `Topic.branchChoices` 不是普通对象时，同步模块和本机读取丢弃该字段；是普通对象时只保留键和值都是非空字符串的条目。两种情况都保留话题；条目所指的消息是否有效在使用时检查。不认识该字段的旧版本同步时会去掉它且不改变 `updated`，合并时保留原行；旧版本设备修改过的话题会失去记录，之后切换分支按最近更新的后续处理。两台设备离线切换同一话题的分支时，按 `pickRowWinner` 保留较新的整行，不合并双方的记录。
@@ -306,9 +307,10 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 - `src/app/draft.test.ts`：设置草稿的比较和跟随规则
 - `src/sync/recovery.test.ts`、`src/sync/keys.test.ts`、`src/sync/sync.test.ts`、`src/sync/dav.integration.test.ts`：合并恢复、加密密钥同步与 WebDAV 并发控制
 - `src/engine/guards.test.ts`、`src/engine/engine.test.ts`、`src/engine/fixes.test.ts`：异常库启动保护、服务地址校验、预设缺失与引擎核心流程
-- `src/engine/models.test.ts`：话题系统提示词的跟随、锁定和自定义，模型和思考等级的选择与请求参数、涩涩模式文档前置提示词与助手设定、话题分支、生成状态，以及相关字段的重启和同步
+- `src/engine/compat071.test.ts`：0.7.1 内置预设「色色」与旧库启动、用户自定义预设保留、原助手关联、历史轨迹回放及跨版本 WebDAV 同步收敛
+- `src/engine/models.test.ts`：话题系统提示词的跟随、锁定和自定义，模型和思考等级的选择与请求参数、写作模式文档前置提示词与助手设定、话题分支、生成状态，以及相关字段的重启和同步
 - `src/engine/conversation.test.ts`：编辑、删除、重答时的选中分支、发送时间、正文流式预览，以及文档前缀在多轮请求中的位置
-- `src/engine/completion.test.ts`：完成时间、断线重发、思考阶段、涩涩模式的分段写入和完成时机，以及断线或停止的回复在后续请求中的回放
+- `src/engine/completion.test.ts`：完成时间、断线重发、思考阶段、写作模式的分段写入和完成时机，以及断线或停止的回复在后续请求中的回放
 - `src/engine/branches.test.ts`：分支选择记录在切换、重答、编辑、删除、重启、同步和旧库中的行为，畸形与失效条目，未回答提问的重答和发送，不会发给模型的轮次，以及启动和同步合并后选中有回复的提问时的修复
 - `src/engine/cacheUsage.test.ts`：`usage` 的读取和累加、`stream_options` 被拒绝后的重发条件（包括 Google 的错误格式）、重答编辑分支时的缓存统计，以及该字段的重启、同步和旧数据读取
 - `src/images.test.ts`：图片的格式判断、大小限制和 id，以及清空照片和动态照片中的拍摄地点
@@ -316,7 +318,7 @@ WebDAV 目录下保存明文 `library.v1.json` 和可选的加密 `secrets.v1.js
 - `src/engine/images.test.ts`：图片在两种模式的请求中的位置、后续请求和重启后原样重复、只有图片的提问、编辑和复制话题、缺少图片时不发请求、出错提示，以及启动时的清理
 - `src/sync/images.test.ts`：图片的上传、下载、云端清理、分页列目录，以及各种失败时的处理
 - `src/shared/useBack.test.ts`：安卓返回键的监听时机和各层的关闭顺序
-- `src/shared/messageActions.test.ts`、`src/shared/pending.test.ts`：消息时间和缓存命中率的格式、错误文案、等待状态，以及「重新回答」按钮和不会发给模型的轮次的说明
+- `src/shared/messageActions.test.ts`、`src/shared/pending.test.ts`：消息时间、用时和缓存命中率的格式、错误文案与未写正文引用分离、等待阶段文案与字数统计，以及「重新回答」按钮和不会发给模型的轮次的说明
 
 ```sh
 npx vitest run src/app

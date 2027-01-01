@@ -684,7 +684,6 @@
 .sp-pending {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   max-width: 100%;
   padding: 9px 13px;
@@ -733,25 +732,46 @@
   }
 }
 
+/* 思考时三个点一起明暗，其余阶段依次跳动。 */
+.sp-pending[data-stage='thinking'] .sp-pending-dots i {
+  animation: sp-pending-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes sp-pending-breathe {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+.sp-pending[data-stage='reconnecting'] .sp-pending-dots i {
+  background: var(--c-danger);
+}
+
+/* 窄屏放不下时在计时前换行，停止按钮留在右侧。 */
 .sp-pending-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
   min-width: 0;
 }
 
-.sp-pending-label {
-  color: var(--c-ink-2);
-  font-weight: 500;
+.sp-pending-step {
+  color: var(--c-accent-ink);
+  font-weight: 600;
+  animation: sp-pop-fade 240ms ease-out;
+}
+
+.sp-pending[data-stage='reconnecting'] .sp-pending-step {
+  color: var(--c-danger);
 }
 
 .sp-pending-elapsed {
   color: var(--c-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.sp-pending-elapsed > span {
   white-space: nowrap;
 }
 
 .sp-pending-stop {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -789,6 +809,7 @@
   .sp-pop,
   .sp-pop.is-sheet,
   .sp-confirm,
+  .sp-pending-step,
   .sp-pending-dots i {
     animation: none !important;
   }

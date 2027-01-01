@@ -406,7 +406,7 @@ async function setupLoopback(page, baseUrl, { mode = 'chat', assistantName = '�
   await dialog.getByRole('tab', { name: '助手' }).click()
   await dialog.getByRole('button', { name: /添加助手/ }).click()
   await dialog.getByRole('group', { name: '名称' }).locator('input').fill(assistantName)
-  await dialog.getByRole('radio', { name: mode === 'gemini' ? '涩涩模式' : '普通对话' }).click()
+  await dialog.getByRole('radio', { name: mode === 'gemini' ? '写作模式' : '普通对话' }).click()
   await dialog.getByRole('group', { name: '默认服务商' }).locator('select').selectOption({ label: '本地回环' })
   await dialog.getByRole('group', { name: '默认模型' }).locator('input').fill('alpha-1')
   await dialog.locator('footer.sp-actions button', { hasText: '保存并使用' }).click()

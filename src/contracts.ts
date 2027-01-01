@@ -53,9 +53,10 @@ export type Library = { providers: Provider[]; assistants: Assistant[]; presets:
 // errorSeq: with `error`, increases each time an error is raised, so a view can tell a repeated error from one the
 // user has dismissed; never stored or synced.
 // generation: while busy, the reply being generated and when it started (`Date.now()`); never stored or synced. `stage`
-// is set while the running request has added no text: the model is sending its thinking, the connection failed and the
-// request is about to be sent again, or a Gemini reply waits for what follows the text written so far.
-export type GenerationStage = 'thinking' | 'reconnecting' | 'more'
+// says what the running request is waiting for while it has added no text: the model is sending its thinking, the
+// connection failed and the request is sent again, a Gemini reply has read the document and waits for its first text, or
+// it waits for what follows the text written so far. Without a stage and without text, the model has sent nothing usable.
+export type GenerationStage = 'thinking' | 'reconnecting' | 'read' | 'more'
 export type Snapshot = Library & { assistantId: string; topicId: string; busy: boolean; error?: string; errorSeq?: number; keyRevision?: number; imageRevision?: number; generation?: { messageId: string; startedAt: number; stage?: GenerationStage } }
 export interface Engine {
   getSnapshot(): Snapshot

@@ -22,7 +22,7 @@ test('文档前置提示词可独立保存、复制和恢复默认', async t => 
   const dialog = page.getByRole('dialog', { name: '设置' })
   const open = async () => {
     await page.getByRole('button', { name: '设置', exact: true }).click({ timeout: 90_000 })
-    await dialog.getByRole('tab', { name: '涩涩预设' }).click()
+    await dialog.getByRole('tab', { name: '写作预设' }).click()
   }
   const field = name => dialog.getByRole('group', { name, exact: true }).locator('textarea')
   const prefix = field('文档前置提示词')
@@ -48,9 +48,9 @@ test('文档前置提示词可独立保存、复制和恢复默认', async t => 
   await acceptConfirm(page, '恢复')
   assert.equal(await prefix.inputValue(), '')
   await save()
-  await dialog.locator('.sp-list button').filter({ hasText: /^涩涩模式$/ }).click()
+  await dialog.locator('.sp-list button').filter({ hasText: /^色色$/ }).click()
   // 列表先切换选中项，编辑器随后才载入对应的草稿。
-  await dialog.getByRole('group', { name: '名称', exact: true }).locator('input[value="涩涩模式"]').waitFor()
+  await dialog.getByRole('group', { name: '名称', exact: true }).locator('input[value="色色"]').waitFor()
   assert.equal(await prefix.inputValue(), input)
   assert.deepEqual(getBlockedExternalUrls(), [])
   assert.deepEqual(errors, [])

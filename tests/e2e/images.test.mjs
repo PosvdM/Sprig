@@ -6,7 +6,7 @@ import { createIsolatedContext, launchIsolatedBrowser } from './browser.mjs'
 import { startMockDav } from './mock-dav.mjs'
 import { startMockOpenAI } from './mock-openai.mjs'
 import { png } from './png.mjs'
-import { acceptConfirm, askDeleteMessage, chooseAssistant, closeSettings, openSettings, waitIdle } from './ui.mjs'
+import { acceptConfirm, askDeleteMessage, chooseAssistant, chooseMode, closeSettings, openSettings, waitIdle } from './ui.mjs'
 import { startViteServer } from './vite-server.mjs'
 
 const KEY = 'sk-sprig-images'
@@ -82,7 +82,7 @@ describe('图片', () => {
     }, mock.baseUrl)
     await page.reload()
     await saveKey()
-    if (mode !== '普通') await page.getByRole('radio', { name: mode }).click()
+    if (mode !== '普通') await chooseMode(page, mode)
   }
   const saveKey = async () => {
     const dialog = await openSettings(page)
@@ -156,7 +156,7 @@ describe('图片', () => {
   })
 
   it('可以只发图片，列表里写明是图片', async () => {
-    await setup('涩涩')
+    await setup('写作')
     await attach([tall])
     await widths(composer, 1)
     mock.enqueueGeminiSuccess({ writeText: '草地上有风。' })

@@ -26,7 +26,7 @@ const forkTitle = (title: string) => (title.startsWith(FORK_PREFIX) ? title : FO
 /** The request of a Gemini turn whose question has only images. With an empty one the model may refuse to write. */
 export const IMAGE_REQUEST = '请根据本轮的图片创作。'
 const MISSING_IMAGE = '有图片不在这台设备上，请同步后重试'
-const MISSING_PRESET = '助手没有可用的涩涩预设，请在「设置 → 助手」中重新选择预设'
+const MISSING_PRESET = '助手没有可用的写作预设，请在「设置 → 助手」中重新选择预设'
 const LIBRARY_UNREADABLE = '无法读取本机的聊天记录。为避免覆盖已有数据，Sprig 没有继续启动，请稍后重新打开。'
 const LIBRARY_INVALID = '本机的聊天记录无法识别，可能已损坏。为避免覆盖已有数据，Sprig 没有继续启动。'
 const secretKey = (providerId: string) => `api:${providerId}`
@@ -750,6 +750,8 @@ export async function createEngine(platform: Platform): Promise<Engine> {
     if (tools && turn.preset) body.tools = geminiTools(turn.preset)
     const service = `${turn.providerId}\0${find('providers', turn.providerId)!.baseUrl}\0${turn.model}`
     const shown = turn.text
+    // What the turn waits for until this request thinks or adds text, as set by the step before it.
+    const waiting = generation?.stage
     const post = (usageOption: boolean) => {
       const json = JSON.stringify(usageOption ? { ...body, stream_options: { include_usage: true } } : body)
       const parts = bodyParts(json)
@@ -767,12 +769,12 @@ export async function createEngine(platform: Platform): Promise<Engine> {
         noUsageOption.add(service)
         ;({ res } = await post(false))
       }
-      if (generation?.stage === 'reconnecting') setStage(shown ? 'more' : undefined)
+      setStage(waiting)
       turn.partial = reply
       await readReply(res, reply, () => {
         onDelta(reply)
         if (turn.text !== shown) setStage()
-        else if (reply.thinking) setStage('thinking')
+        else setStage(reply.thinking ? 'thinking' : waiting)
       })
       turn.partial = undefined
       turn.usage = turn.usage && reply.usage ? { promptTokens: turn.usage.promptTokens + reply.usage.promptTokens, cachedTokens: turn.usage.cachedTokens + reply.usage.cachedTokens } : null
@@ -869,7 +871,7 @@ export async function createEngine(platform: Platform): Promise<Engine> {
       readSent = readResult(doc, turn.inject.prefix, turn.inject.setting)
     }
     keep()
-    emit()
+    setStage('read')
 
     // Step 2: every write adds to the text. Previews only show it; a complete, valid call is still
     // required before it is confirmed.

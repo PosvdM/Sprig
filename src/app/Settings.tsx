@@ -42,12 +42,12 @@ type Props = {
 const tabs: { id: Tab; label: string; note: string; icon: LucideIcon }[] = [
   { id: 'models', label: '模型服务', note: '接口地址、API Key 和可用模型', icon: Plug },
   { id: 'assistants', label: '助手', note: '人设、默认模型和对话模式', icon: Bot },
-  { id: 'presets', label: '涩涩预设', note: '涩涩模式发给模型的提示词和工具说明', icon: ScrollText },
+  { id: 'presets', label: '写作预设', note: '写作模式发给模型的提示词和工具说明', icon: ScrollText },
   { id: 'sync', label: '同步', note: '通过自己的 WebDAV 在设备之间同步', icon: Cloud },
   { id: 'appearance', label: '外观', note: '只影响这台设备', icon: Palette },
 ]
 
-const modeNames: Record<Mode, string> = { chat: '普通对话', gemini: '涩涩模式' }
+const modeNames: Record<Mode, string> = { chat: '普通对话', gemini: '写作模式' }
 
 function message(error: unknown) {
   return error instanceof Error && error.message ? error.message : '操作失败'
@@ -601,7 +601,7 @@ function Assistants({ state, engine, guard, initialId }: { state: Snapshot; engi
     if (!draft.name.trim()) return d.setNote({ kind: 'error', text: '请填写名称' })
     const model = draft.model.trim()
     if (model && !draft.providerId) return d.setNote({ kind: 'error', text: '请先在「模型服务」中添加服务商' })
-    if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '涩涩模式需要选择预设' })
+    if (draft.mode === 'gemini' && !draft.presetId) return d.setNote({ kind: 'error', text: '写作模式需要选择预设' })
     try {
       const next = { ...draft, name: draft.name.trim(), model, reasoningEffort: effort }
       engine.saveAssistant(next)
@@ -626,11 +626,11 @@ function Assistants({ state, engine, guard, initialId }: { state: Snapshot; engi
   return (
     <>
     <Layout items={assistants} selected={d.selected} onSelect={id => guard.leave(() => d.select(id))} addLabel="添加助手" empty="还没有助手。" onAdd={() => guard.leave(() => d.create(blank()))}
-      badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">涩涩</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
+      badge={a => <>{a.mode === 'gemini' && <em className="sp-tag">写作</em>}{a.id === state.assistantId && <em className="sp-tag is-on">当前</em>}</>}>
       {draft && (
         <div className="sp-form">
           <Field label="名称"><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
-          <Field label="模式" hint={draft.mode === 'gemini' ? '涩涩模式让模型通过工具读写正文，按预设中的模板和工具说明工作。' : '普通的多轮对话。'}>
+          <Field label="模式" hint={draft.mode === 'gemini' ? '写作模式让模型通过工具读写正文，按预设中的模板和工具说明工作。' : '普通的多轮对话。'}>
             <div className="sp-seg" role="radiogroup">
               {(Object.keys(modeNames) as Mode[]).map(m => (
                 <button key={m} role="radio" aria-checked={draft.mode === m} className={draft.mode === m ? 'is-on' : ''} onClick={() => update({ mode: m })}>{modeNames[m]}</button>
@@ -661,7 +661,7 @@ function Assistants({ state, engine, guard, initialId }: { state: Snapshot; engi
             </Field>
           )}
           {draft.mode === 'gemini' && (
-            <Field label="涩涩预设" hint={!presets.length ? '请先在「涩涩预设」中添加预设' : undefined}>
+            <Field label="写作预设" hint={!presets.length ? '请先在「写作预设」中添加预设' : undefined}>
               <select value={draft.presetId} onChange={e => update({ presetId: e.target.value })}>
                 {!presets.some(p => p.id === draft.presetId) && <option value={draft.presetId}>{draft.presetId ? '（已删除的预设）' : '请选择'}</option>}
                 {presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -671,10 +671,10 @@ function Assistants({ state, engine, guard, initialId }: { state: Snapshot; engi
           <Field
             label="系统提示词"
             hint={draft.mode === 'gemini'
-              ? '跟随助手的话题会把这段系统提示词放进本轮文档，涩涩预设负责工具流程。'
+              ? '跟随助手的话题会把这段系统提示词放进本轮文档，写作预设负责工具流程。'
               : '跟随助手的话题每轮都使用这段系统提示词，可留空。'}
           >
-            <textarea rows={5} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" />
+            <textarea rows={15} value={draft.system} onChange={e => update({ system: e.target.value })} placeholder="可选" />
           </Field>
           <div className="sp-grid">
             <Field label="温度" hint="留空使用服务商默认值">
@@ -699,7 +699,7 @@ function Assistants({ state, engine, guard, initialId }: { state: Snapshot; engi
   )
 }
 
-/* ---------- 涩涩预设 ---------- */
+/* ---------- 写作预设 ---------- */
 
 type PresetText = Exclude<keyof Preset, keyof Row | 'name'>
 const presetFields: { key: PresetText; label: string; hint: string; rows: number; advanced?: boolean }[] = [
@@ -756,14 +756,14 @@ function Presets({ state, engine, guard }: { state: Snapshot; engine: Engine; gu
 
   async function remove() {
     if (!draft || d.isNew) { d.select(presets[0]?.id ?? ''); return }
-    if (!await ask({ title: `删除预设「${draft.name}」？`, body: users.length ? `${users.length} 个使用涩涩模式的助手正在使用它，删除后需要重新选择。` : '删除后无法恢复。', action: '删除' })) return
+    if (!await ask({ title: `删除预设「${draft.name}」？`, body: users.length ? `${users.length} 个使用写作模式的助手正在使用它，删除后需要重新选择。` : '删除后无法恢复。', action: '删除' })) return
     if (!sameVersion(engine.getSnapshot().presets, d.source)) return d.setNote(CHANGED_NOTE)
     engine.savePreset({ ...draft, ...d.source, deleted: true })
   }
 
   return (
     <>
-    <Layout items={presets} selected={d.selected} onSelect={id => guard.leave(() => d.select(id))} addLabel="添加预设" empty="还没有涩涩预设。添加后可为使用涩涩模式的助手选用。" onAdd={() => guard.leave(() => d.create(fresh('新预设')))}>
+    <Layout items={presets} selected={d.selected} onSelect={id => guard.leave(() => d.select(id))} addLabel="添加预设" empty="还没有写作预设。添加后可为使用写作模式的助手选用。" onAdd={() => guard.leave(() => d.create(fresh('新预设')))}>
       {draft && (
         <div className="sp-form">
           <Field label="名称" hint={users.length ? `${users.length} 个助手正在使用` : undefined}><input value={draft.name} onChange={e => update({ name: e.target.value })} /></Field>
@@ -1035,7 +1035,7 @@ function Sync({ sync, status, providers, guard, onModels }: { sync: SyncControll
         <span><strong>自动同步</strong><br /><small>启动、回到前台、回复生成完毕，以及修改设置、话题、消息、分支或 API Key 后自动同步。同步失败后暂停 1 分钟。</small></span>
       </label>
       <div className="sp-info">
-        <p>同步内容：模型服务商、助手、涩涩预设、话题和消息。主题、聊天宽度和同步设置只保存在本机。</p>
+        <p>同步内容：模型服务商、助手、写作预设、话题和消息。主题、聊天宽度和同步设置只保存在本机。</p>
         <p>API Key 不随普通数据同步。未设置同步密码时同步会跳过 API Key，需要在每台设备的「模型服务」中手动填写；服务商地址被修改后，也需要重新填写 Key。</p>
       </div>
       <Feedback note={note} />

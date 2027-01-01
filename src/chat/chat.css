@@ -168,6 +168,8 @@
 .ch-caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -.15em; border-radius: 2px; background: var(--c-accent); animation: ch-blink 1s ease-in-out infinite; }
 @keyframes ch-blink { 50% { opacity: .15; } }
 .chat .ch-msg-err { margin-top: 6px; font-size: 13.5px; color: var(--c-danger); overflow-wrap: anywhere; white-space: pre-line; }
+/* 模型没有写入正文时的原话，按纯文本显示。 */
+.ch-said { min-width: 0; margin: 8px 0 0; padding: 8px 14px; border-left: 2px solid var(--c-line-2); font-size: 15.5px; line-height: 1.75; color: var(--c-ink); background: color-mix(in srgb, var(--c-hover) 65%, transparent); overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat .ch-stopped { margin-top: 4px; font-size: 12.5px; color: var(--c-muted); }
 
 .ch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; min-height: 28px; margin: 6px 0 0 -7px; }
@@ -249,9 +251,20 @@
 .ch-model-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c-accent); }
 .ch-under .ch-model.is-setup { font-weight: 600; color: var(--c-accent-ink); background: var(--c-accent-soft); }
 .ch-under .sp-effort { flex: none; }
-.ch-mode { display: inline-flex; flex: none; }
-.ch-under .ch-mode button { color: var(--c-muted); }
-.ch-under .ch-mode button.is-on { font-weight: 600; color: var(--c-accent-ink); }
+.ch-under .ch-mode { display: inline-flex; align-items: center; gap: 4px; flex: none; font-weight: 500; }
+.ch-under .ch-mode.is-writing { font-weight: 600; color: var(--c-accent-ink); }
+.ch-under .ch-mode.is-locked { opacity: 1; background: var(--c-sunken); }
+.ch-under .ch-mode svg { flex: none; }
+.ch-under .ch-mode-caret { opacity: .72; }
+.ch-under .ch-mode-lock { color: var(--c-muted); }
+.sp-pop.is-mode:not(.is-sheet) { width: 256px; }
+.is-mode .sp-pop-option { align-items: center; min-height: 44px; }
+.is-mode.is-sheet .sp-pop-option { min-height: 50px; }
+.is-mode .sp-pop-option:not(.is-active) svg { visibility: hidden; }
+.ch-mode-option-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.ch-mode-option-label { line-height: 1.3; }
+.ch-mode-option-note { font-size: 12px; font-weight: 400; line-height: 1.35; color: var(--c-muted); }
+.is-mode .sp-pop-option.is-active .ch-mode-option-note { color: inherit; opacity: .82; }
 
 /* ---------- 分支面板 ---------- */
 .ch-tree { flex: none; width: 0; overflow: hidden; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); background: var(--c-side); border-left: 0 solid var(--c-line); transition: width .18s ease; }
@@ -340,7 +353,7 @@ button.ch-row-btn:hover:not(:disabled) { background: var(--c-hover); color: var(
   .ch-error { width: calc(100% - 20px); max-width: none; }
   .ch-compose { padding-inline: 10px; }
   .ch-compose-box, .ch-under { max-width: 100%; }
-  .ch-md, .ch-user-text, .chat .ch-compose textarea, .chat .ch-edit textarea, .chat .ch-rename, .chat .ch-search input { font-size: 16px; }
+  .ch-md, .ch-said, .ch-user-text, .chat .ch-compose textarea, .chat .ch-edit textarea, .chat .ch-rename, .chat .ch-search input { font-size: 16px; }
   .ch-md { line-height: 1.8; }
   .ch-bubble { max-width: 90%; }
   .ch-msg { margin-bottom: 26px; }

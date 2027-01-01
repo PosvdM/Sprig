@@ -6,7 +6,7 @@ export type ToolCall = { id: string; type: 'function'; function: { name: string;
 /**
  * `usage`: the prompt cache use from the last usage object the response reported; null when that
  * object lacks a usable prompt or cached token count, absent when the response reported none.
- * `thinking`: the response has sent some of the model's reasoning. Its text is not kept.
+ * `thinking`: the last part of the response was the model's reasoning. Its text is not kept.
  * `cut`: the service ended the response before the model did, at its output limit or by filtering it.
  */
 export type Reply = { content: string; toolCalls: ToolCall[]; finished: boolean; thinking?: boolean; cut?: 'length' | 'content_filter'; usage?: CacheUsage | null }
@@ -216,7 +216,8 @@ export async function readReply(res: Response, reply: Reply, onDelta: () => void
     if (!choice) return
     const part = full ? choice.message : choice.delta
     if (part && typeof part.content === 'string') reply.content = full ? part.content : reply.content + part.content
-    if (part?.reasoning_content || part?.reasoning) reply.thinking = true
+    if (part?.content || part?.tool_calls?.length) reply.thinking = false
+    else if (part?.reasoning_content || part?.reasoning) reply.thinking = true
     const seen = new Set<number>()
     for (const [n, call] of (Array.isArray(part?.tool_calls) ? part.tool_calls : []).entries()) {
       const index = typeof call.index === 'number' ? call.index : n

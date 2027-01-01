@@ -269,8 +269,9 @@ async function run1() {
     check(text.includes('已停止') && text.includes('这是一段很慢的回复'), text.slice(0, 120))
     await waitFor('connection closed', async () => (await closed()) > before)
   })
-  await step('涩涩模式 · read → write → OK shows document text', async () => {
-    await page.getByRole('radiogroup', { name: '对话模式' }).getByRole('radio', { name: '涩涩', exact: true }).click()
+  await step('写作模式 · read → write → OK shows document text', async () => {
+    await page.locator('button.ch-mode').click()
+    await page.getByRole('dialog', { name: '对话模式' }).getByRole('menuitemradio', { name: /^写作模式/ }).click()
     await send('写一段春天')
     const a = lastAssistant()
     const t = (await a.locator('.ch-md').innerText()).replace(/\s+/g, ' ').trim()
@@ -285,9 +286,11 @@ async function run1() {
     await send('跳过写入的请求')
     const a = lastAssistant()
     const err = (await a.locator('.ch-msg-err').innerText()).trim()
-    check(err === '模型没有写正文，它的回复是：OK', err)
+    check(err === '模型没有写入正文，模型回复如下', err)
+    const said = (await a.locator('.ch-said').innerText()).trim()
+    check(said === 'OK', said)
     const all = await a.innerText()
-    for (const leak of ['写入正文', '直接回复了内容', 'write_document', 'read_document', '工具']) check(!all.includes(leak), `internal error shown (${leak}): ${all.slice(0, 200)}`)
+    for (const leak of ['直接回复了内容', 'write_document', 'read_document', '工具']) check(!all.includes(leak), `internal error shown (${leak}): ${all.slice(0, 200)}`)
     return err
   })
 
@@ -371,7 +374,8 @@ async function run2() {
     check(t.includes('重启后的问题') && !t.includes('API Key'), t.slice(0, 200))
   })
   await step('run2 close while a reply is streaming', async () => {
-    await page.getByRole('radiogroup', { name: '对话模式' }).getByRole('radio', { name: '普通' }).click()
+    await page.locator('button.ch-mode').click()
+    await page.getByRole('dialog', { name: '对话模式' }).getByRole('menuitemradio', { name: /^普通对话/ }).click()
     const box = page.locator('textarea[aria-label="消息"]')
     await box.fill('慢一点，关窗')
     await box.press('Enter')

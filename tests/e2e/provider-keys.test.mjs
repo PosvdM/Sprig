@@ -517,7 +517,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await saveAndSync(b.dialog, { url: davUrl, auto: true })
       await synced(b.dialog)
 
-      await b.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await b.dialog.getByRole('tab', { name: '写作预设' }).click()
       const remove = b.dialog.getByRole('button', { name: '删除', exact: true })
       const confirm = b.page.locator('dialog.sp-confirm')
       const syncB = () => b.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
@@ -525,7 +525,7 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       await confirm.waitFor({ state: 'visible' })
 
       // 设备 A 改名：设备 B 确认的是旧版本，不删除
-      await a.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await a.dialog.getByRole('tab', { name: '写作预设' }).click()
       await a.dialog.getByRole('group', { name: '名称' }).locator('input').fill('远端改过的预设')
       await a.dialog.getByRole('button', { name: '保存', exact: true }).click()
       await saveAndSync(a.dialog)
@@ -540,14 +540,14 @@ describe('服务商地址远端变更后的本机旧 Key', { concurrency: 1 }, (
       // 设备 A 删除：设备 B 的确认框自动取消
       await remove.click()
       await confirm.waitFor({ state: 'visible' })
-      await a.dialog.getByRole('tab', { name: '涩涩预设' }).click()
+      await a.dialog.getByRole('tab', { name: '写作预设' }).click()
       await a.dialog.getByRole('button', { name: '删除', exact: true }).click()
       await acceptConfirm(a.page, '删除')
       await saveAndSync(a.dialog)
       await synced(a.dialog)
 
       await syncB()
-      await b.dialog.getByText('还没有涩涩预设').waitFor()
+      await b.dialog.getByText('还没有写作预设').waitFor()
       assert.equal(await confirm.count(), 0)
       await b.dialog.getByRole('button', { name: /添加预设/ }).click()
       await b.dialog.getByRole('group', { name: '名称' }).locator('input').waitFor()

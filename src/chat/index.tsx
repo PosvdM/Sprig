@@ -184,6 +184,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const [away, setAway] = useState(false)
   const last = path[path.length - 1]
   const streaming = state.generation && state.messages.find(m => m.id === state.generation?.messageId)
+  const activeMode = state.busy && streaming && streaming.topicId === topic?.id ? streaming.mode : undefined
 
   const measure = useCallback(() => {
     const el = scroller.current
@@ -404,7 +405,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
             <Icon label="关闭提示" onClick={() => { setLocalError(null); setDismissed(state.errorSeq) }}><X size={15} /></Icon>
           </div>
         )}
-        <Composer engine={engine} assistant={assistant} topic={topic} providers={providers} model={model} busy={state.busy} draft={draft} onDraft={setDraft} gallery={gallery} area={root} onError={setLocalError} onSend={send}
+        <Composer engine={engine} assistant={assistant} topic={topic} providers={providers} model={model} busy={state.busy} activeMode={activeMode} draft={draft} onDraft={setDraft} gallery={gallery} area={root} onError={setLocalError} onSend={send}
           pickerOpen={pickerOpen} onPicker={setPickerOpen} onChanged={() => setLocalError(null)} away={away && path.length > 0} onBottom={toBottom} touch={mobile || coarse} settings={settings} />
       </main>
 

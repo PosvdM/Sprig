@@ -54,6 +54,16 @@ export async function currentAssistant(page) {
   return (await page.locator('.ch-asst-current .ch-asst-name').innerText()).trim()
 }
 
+/** 在输入框下方切换对话模式（接受 'chat' | 'gemini' 或短/长标签）。 */
+export async function chooseMode(page, mode) {
+  const label = mode === 'gemini' || mode === '写作模式' || mode === '写作' ? '写作模式' : '普通对话'
+  await page.locator('button.ch-mode').click()
+  const dialog = page.getByRole('dialog', { name: '对话模式' })
+  await dialog.waitFor({ state: 'visible' })
+  await dialog.getByRole('menuitemradio', { name: new RegExp(`^${label}`) }).click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+
 /** 在「更多操作」中选择删除，返回打开的确认框。 */
 export async function askDeleteMessage(page, message) {
   await message.locator('button[aria-label="更多操作"]').click()

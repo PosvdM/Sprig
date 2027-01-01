@@ -47,10 +47,11 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
   const unanswered = !reply && left === 'end'
   const pending = m.status === 'pending'
   const hasText = Boolean(m.text.trim())
+  const error = m.status === 'error' ? replyError(m) : undefined
   // 正在出字时只显示光标，等待时说明在等什么。
   const progress = pending && (hasText && !generation?.stage
     ? <span className="ch-caret" aria-hidden="true" />
-    : <PendingState startedAt={generation?.startedAt} stage={generation?.stage} onCancel={on.cancel} />)
+    : <PendingState startedAt={generation?.startedAt} stage={generation?.stage} text={m.text} onCancel={on.cancel} />)
 
   return (
     <article id={'ch-m-' + m.id} className={'ch-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing ? ' is-editing' : '')}>
@@ -78,7 +79,8 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
         </div>
       )}
 
-      {m.status === 'error' && <p className="ch-msg-err">{redactText(replyError(m), Infinity)}</p>}
+      {error && <p className="ch-msg-err">{redactText(error.text, Infinity)}</p>}
+      {error?.said && <blockquote className="ch-said">{redactText(error.said, Infinity)}</blockquote>}
       {m.status === 'cancelled' && <p className="ch-stopped">已停止</p>}
 
       {!editing && (!pending || switcher) && (

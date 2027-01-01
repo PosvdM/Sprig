@@ -1,7 +1,8 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { Square } from 'lucide-react'
 import type { GenerationStage } from '../contracts'
-import { elapsedSeconds } from './pending'
+import { durationText } from './MessageActions'
+import { countChars, elapsedSeconds, pendingLabel } from './pending'
 import './shared.css'
 
 /**
@@ -47,19 +48,19 @@ const ElapsedSeconds = memo(function ElapsedSeconds({ startedAt }: { startedAt: 
 
   return (
     <span className="sp-pending-elapsed" aria-hidden="true">
-      {' · '}
-      {seconds} 秒
+      {'\u00a0· '}
+      <span>共 {durationText(seconds)}</span>
     </span>
   )
 })
-
-const stageLabels: Record<GenerationStage, string> = { thinking: '正在思考', reconnecting: '连接中断，正在重试', more: '正在等待后面的内容' }
 
 export interface PendingStateProps {
   /** Engine-recorded `Snapshot.generation.startedAt` when matched by message ID. */
   startedAt?: number
   /** `Snapshot.generation.stage` of the same generation. */
   stage?: GenerationStage
+  /** The text the reply already has; its length is shown in the `more` stage. */
+  text?: string
   /** Optional cancel handler for stopping directly from the waiting indicator. */
   onCancel?: () => void
   className?: string
@@ -68,14 +69,19 @@ export interface PendingStateProps {
 export const PendingState = memo(function PendingState({
   startedAt,
   stage,
+  text = '',
   onCancel,
   className,
 }: PendingStateProps) {
   const hasTimer = startedAt !== undefined
+  // The text does not change during this stage, so a long reply is counted once.
+  const received = useMemo(() => (stage === 'more' ? countChars(text) : 0), [stage, text])
+  const label = pendingLabel(stage, received)
 
   return (
     <div
       className={`sp-pending${className ? ` ${className}` : ''}`}
+      data-stage={stage}
     >
       <span className="sp-pending-dots" aria-hidden="true">
         <i />
@@ -85,8 +91,8 @@ export const PendingState = memo(function PendingState({
 
       <span className="sp-pending-text">
         <span className="sp-pending-label" role="status" aria-live="polite" aria-atomic="true">
-          {stage ? stageLabels[stage] : '正在等待回复'}
-          {!hasTimer ? '…' : ''}
+          {/* The key replays the entrance animation; the live region around it stays. */}
+          <span key={stage ?? 'waiting'} className="sp-pending-step">{label}{hasTimer ? '' : '…'}</span>
         </span>
         {hasTimer && <ElapsedSeconds startedAt={startedAt} />}
       </span>

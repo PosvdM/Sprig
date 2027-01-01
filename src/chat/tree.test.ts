@@ -240,9 +240,9 @@ describe('parseTrace（涩涩模式真实引擎 trace 与兼容）', () => {
       { tool: 'save_draft', status: 'error', summary: '写入失败', text: '旧格式正文' },
     ]
     const items = parseTrace(legacy)
-    expect(items[0]).toMatchObject({ status: 'ok', tone: 'ok', summary: 'notes/a.md' })
+    expect(items[0]).toMatchObject({ title: '写作模式 · 读取', status: 'ok', tone: 'ok', summary: 'notes/a.md' })
     expect(items[0].details.apiKey).toBe('••••')
-    expect(items[1]).toMatchObject({ status: 'error', tone: 'error', body: '旧格式正文' })
+    expect(items[1]).toMatchObject({ title: '写作模式 · 写入', status: 'error', tone: 'error', body: '旧格式正文' })
     expect(traceLabel({ role: 'tool', content: JSON.stringify({ saved: true }) })).toBe('工具结果 · 写入正文')
     expect(traceLabel({ role: 'assistant', content: 'OK' })).toBe('最终回复')
   })

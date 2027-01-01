@@ -213,7 +213,8 @@ export async function startMockOpenAI(options = {}) {
     })
   }
 
-  const enqueueHungStream = (firstChunk) => {
+  /** `first`：第一段正文，或完整的 `delta`。发出后不再继续，直到请求被中止。 */
+  const enqueueHungStream = (first) => {
     let resolveAborted
     const abortedPromise = new Promise((resolve) => {
       resolveAborted = resolve
@@ -228,7 +229,7 @@ export async function startMockOpenAI(options = {}) {
         id: 'chatcmpl-hung',
         object: 'chat.completion.chunk',
         model: body.model,
-        choices: [{ index: 0, delta: { content: firstChunk }, finish_reason: null }],
+        choices: [{ index: 0, delta: typeof first === 'string' ? { content: first } : first, finish_reason: null }],
       })
       await new Promise((resolve) => {
         const markAborted = () => {

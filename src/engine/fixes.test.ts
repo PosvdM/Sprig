@@ -288,7 +288,7 @@ describe('presets of Gemini-mode assistants', () => {
     ctx.engine.savePreset({ ...mine, deleted: true })
     await ctx.engine.send('写')
     expect(ctx.calls).toHaveLength(0)
-    expect(reply(ctx)).toMatchObject({ role: 'assistant', status: 'error', error: expect.stringContaining('涩涩预设') })
+    expect(reply(ctx)).toMatchObject({ role: 'assistant', status: 'error', error: expect.stringContaining('写作预设') })
     expect(ctx.engine.getSnapshot().busy).toBe(false)
     const stored = JSON.parse(ctx.store.get('library')!) as Library
     expect(stored.messages.find((m) => m.id === reply(ctx).id)!.status).toBe('error')
