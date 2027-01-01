@@ -75,7 +75,8 @@ async function attach(child, tag) {
   let browser, page
   for (;;) {
     try {
-      browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`)
+      // Without noDefaults, Playwright emulates a light system theme in the app window.
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { noDefaults: true })
       break
     } catch {
       if (Date.now() - t0 > 30000) throw new Error('CDP not reachable')

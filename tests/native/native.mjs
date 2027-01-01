@@ -46,7 +46,8 @@ async function launch(tag) {
   const t0 = Date.now()
   for (;;) {
     try {
-      browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`)
+      // Without noDefaults, Playwright emulates a light system theme in the app window.
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`, { noDefaults: true })
       break
     } catch {
       if (Date.now() - t0 > 30000) throw new Error('CDP not reachable')
