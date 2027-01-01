@@ -20,7 +20,7 @@ import { MessageItem, type MessageActions } from './MessageItem'
 import { Icon, Sprig } from './parts'
 import { Sidebar } from './Sidebar'
 import { TopicPrompt } from './TopicPrompt'
-import { conversation, leafCount, redactText, topicsOf } from './tree'
+import { conversation, leafCount, redactText, retryTarget, topicsOf } from './tree'
 import { useDrawerSwipe } from './useDrawerSwipe'
 import { VersionSwitch } from './VersionSwitch'
 import './chat.css'
@@ -114,6 +114,11 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
   const { topic, path } = conv
   const leaves = useMemo(() => leafCount(conv), [conv])
   const carried = useMemo(() => new Set(carriedTurns(path).flat()), [path])
+  /** 当前路径上能重答的提问，值是传给引擎的消息。 */
+  const retryTargets = useMemo(() => new Map(path.flatMap(m => {
+    const target = m.role === 'user' && retryTarget(conv, m)
+    return target ? [[m.id, target] as const] : []
+  })), [conv, path])
   /** 当前路径上第 `i` 条所在的轮次不会发给模型时，应显示的说明。提问和回答都不发时只标在回答上。 */
   const leftOut = (i: number) => {
     const [m, next] = [path[i], path[i + 1]]
@@ -289,8 +294,9 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
     })
   }
 
-  const retry = (m: Message, choice?: ModelChoice) => {
-    if (state.busy) return
+  const retry = (message: Message, choice?: ModelChoice) => {
+    const m = message.role === 'user' ? retryTargets.get(message.id) : message
+    if (state.busy || !m) return
     if (m.role === 'user') stick.current = true
     // 单独显示时直接切到新回答，它就是对话的末尾。并排显示时保留原来的上下文，由用户比较后再选。
     run(() => engine.retry(m.id, choice, { select: answers === 'single' }))
@@ -408,7 +414,7 @@ export default function ChatView({ state, engine, settings, sync, syncState, ans
                     model={m.model || model.choice?.model || assistant?.name || '助手'} provider={providerNameFor(providers, m.providerId)}
                     busy={state.busy} editing={editing === m.id} copied={copied === m.id} menuOpen={menu?.message.id === m.id}
                     generation={state.generation?.messageId === m.id ? state.generation : undefined}
-                    left={selected ? leftOut(i) : undefined}
+                    left={selected ? leftOut(i) : undefined} retryable={m.role === 'assistant' || retryTargets.has(m.id)}
                     gallery={gallery} on={actions} />
                 )}
               </MessageGroup>

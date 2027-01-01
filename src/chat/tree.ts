@@ -66,6 +66,16 @@ export function conversation(state: Snapshot): Conversation {
   }
 }
 
+/**
+ * 重答一条提问时传给 `engine.retry` 的消息，引擎不受理时为 `undefined`。已有回答时取其中一个，新回答是它的同级版本，
+ * 取哪个结果都一样。提问本身只在位于末尾、没有任何子消息时受理。旧对话里有的提问下面直接接着另一条提问，不能重答。
+ */
+export function retryTarget(conv: Conversation, question: Message): Message | undefined {
+  const children = conv.children(question.id)
+  if (!children.length) return question.id === conv.topic?.leafId ? question : undefined
+  return children.find(m => m.role === 'assistant')
+}
+
 /** 分支树中的一行：一条消息，或折叠起来的一段单线消息。 */
 export type BranchRow =
   | { kind: 'node'; message: Message; onPath: boolean; leaf: boolean; forks: number }

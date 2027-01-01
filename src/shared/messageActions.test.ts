@@ -250,7 +250,7 @@ describe('a reply that wrote no text', () => {
     id: 'a1', updated: 1, topicId: 't1', parentId: 'q1', role: 'assistant', text: '', status: 'error', mode: 'gemini', error, trace: [{ role: 'assistant', content: said }],
   })
   const render = (message: Message) => renderToStaticMarkup(createElement(MessageItem, {
-    message, selected: true, meta: { compare: false, index: 0 }, model: 'neon', busy: false, editing: false, copied: false, menuOpen: false,
+    message, selected: true, meta: { compare: false, index: 0 }, model: 'neon', busy: false, editing: false, copied: false, menuOpen: false, retryable: true,
     gallery: {} as never, on: {} as never,
   }))
 
@@ -273,6 +273,37 @@ describe('a reply that wrote no text', () => {
     expect(summarizePreview(failed('字'.repeat(65) + ' sk-abcdefghijklmnop'))).toBe('出错，模型回复：' + '字'.repeat(65) + ' ••••')
     expect(summarizePreview(failed('字'.repeat(80)))).toBe('出错，模型回复：' + '字'.repeat(72) + '…')
     expect(summarizePreview(failed('抱歉', '请求失败（HTTP 500）'))).toBe('出错：请求失败（HTTP 500）')
+  })
+})
+
+describe('提问操作栏的重试按钮', () => {
+  const question: Message = { id: 'q1', updated: 1, topicId: 't1', parentId: null, role: 'user', text: '你好', status: 'done', mode: 'chat' }
+  /** 操作栏中的按钮，不可用的在名称后加星号。 */
+  const buttons = (message: Message, props: { busy?: boolean; left?: 'end' | 'middle'; retryable?: boolean } = {}) => {
+    const html = renderToStaticMarkup(createElement(MessageItem, {
+      message, selected: true, meta: { compare: false, index: 0 }, model: 'neon', busy: false, editing: false, copied: false, menuOpen: false, retryable: true,
+      gallery: {} as never, on: {} as never, ...props,
+    }))
+    return [...html.split('class="ch-tools"')[1].matchAll(/<button[^>]*>/g)].map(([tag]) => /aria-label="([^"]*)"/.exec(tag)![1] + (tag.includes('disabled=""') ? '*' : ''))
+  }
+
+  it('在最左侧，生成期间显示但不可用', () => {
+    for (const mode of ['chat', 'gemini'] as const) {
+      expect(buttons({ ...question, mode })).toEqual(['重试', '复制', '编辑', '更多操作'])
+      expect(buttons({ ...question, mode }, { busy: true })).toEqual(['重试*', '复制', '编辑*', '更多操作'])
+    }
+    expect(buttons({ ...question, text: '', images: ['a.png'] })).toEqual(['重试', '编辑', '更多操作'])
+  })
+
+  it('不能重答的提问没有按钮，只看能否重答，不看这一轮会不会发给模型', () => {
+    expect(buttons(question, { left: 'middle', retryable: false })).toEqual(['复制', '编辑', '更多操作'])
+    expect(buttons(question, { retryable: false })).toEqual(['复制', '编辑', '更多操作'])
+    expect(buttons(question, { left: 'middle' })).toEqual(['重试', '复制', '编辑', '更多操作'])
+  })
+
+  it('未回答的提问用「重新回答」代替，回答的按钮顺序不变', () => {
+    expect(buttons(question, { left: 'end' })).toEqual(['重新回答', '复制', '切换模型回答', '编辑', '更多操作'])
+    expect(buttons({ ...question, id: 'a1', parentId: 'q1', role: 'assistant' })).toEqual(['复制', '重试', '切换模型回答', '编辑', '更多操作'])
   })
 })
 

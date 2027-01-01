@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { example } from '../example'
 import type { Message, Platform, Snapshot } from '../contracts'
 import { createEngine } from '../engine'
-import { agoText, conversation, layout, leafCount, parseTrace, redact, redactText, RUN_LIMIT, traceLabel } from './tree'
+import { agoText, conversation, layout, leafCount, parseTrace, redact, redactText, retryTarget, RUN_LIMIT, traceLabel } from './tree'
 import type { Branch } from './tree'
 import { memoryImages } from '../platform/images'
 
@@ -46,6 +46,35 @@ describe('conversation', () => {
     s.topics = s.topics.map(t => (t.id === 't' ? { ...t, deleted: true } : t))
     expect(conversation(s).path).toEqual([])
     expect(conversation({ ...example(), topicId: '' }).roots).toEqual([])
+  })
+})
+
+describe('retryTarget', () => {
+  const row = (id: string, role: Message['role'], parentId: string | null, rest: Partial<Message> = {}): Message =>
+    ({ id, role, parentId, topicId: 't', text: id, status: 'done', mode: 'chat', updated: 1, ...rest })
+  const target = (rows: Message[], leafId: string, id: string) => {
+    const c = conversation(snap(rows, leafId))
+    return retryTarget(c, rows.find(m => m.id === id)!)?.id
+  }
+
+  it('已有回答时取一个回答，包括出错、停止的空回答和不在当前路径上的回答', () => {
+    expect(target([row('q', 'user', null), row('a', 'assistant', 'q')], 'a', 'q')).toBe('a')
+    for (const status of ['error', 'cancelled'] as const) {
+      expect(target([row('q', 'user', null), row('a', 'assistant', 'q', { text: '', status })], 'a', 'q')).toBe('a')
+    }
+    const other = [row('q', 'user', null), row('q2', 'user', 'q'), row('a', 'assistant', 'q', { updated: 2 })]
+    expect(target(other, 'q2', 'q')).toBe('a')
+  })
+
+  it('末尾没有子消息的提问取提问本身', () => {
+    expect(target([row('q', 'user', null)], 'q', 'q')).toBe('q')
+    expect(target([row('q', 'user', null), row('a', 'assistant', 'q', { deleted: true })], 'q', 'q')).toBe('q')
+  })
+
+  it('下面只有提问时不能重答，不论它在中间还是末尾', () => {
+    const rows = [row('q', 'user', null), row('a', 'assistant', 'q', { deleted: true }), row('q2', 'user', 'q')]
+    expect(target(rows, 'q2', 'q')).toBeUndefined()
+    expect(target(rows, 'q', 'q')).toBeUndefined()
   })
 })
 

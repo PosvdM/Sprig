@@ -11,6 +11,7 @@ import { redactText } from './tree'
 
 export type MessageActions = {
   copy: (m: Message) => void
+  /** 针对这条提问，或这个回答所属的提问，生成一个新回答。 */
   retry: (m: Message) => void
   switchModel: (m: Message, anchorEl: HTMLElement) => void
   edit: (id: string | null) => void
@@ -23,7 +24,7 @@ export type MessageActions = {
   fail: (reason: string) => void
 }
 
-export function MessageItem({ message: m, selected, meta, model, provider, busy, editing, copied, menuOpen, generation, left, switcher, gallery, on }: {
+export function MessageItem({ message: m, selected, meta, model, provider, busy, editing, copied, menuOpen, generation, left, retryable, switcher, gallery, on }: {
   message: Message
   selected: boolean
   meta: MessageGroupMeta
@@ -38,6 +39,8 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
   generation?: Snapshot['generation']
   /** 这一轮不会发给模型时的说明，`end` 表示末尾的提问还没有回答。 */
   left?: 'end' | 'middle'
+  /** 引擎是否受理重答。有的旧提问没有回答，又不在末尾，不能重答。 */
+  retryable: boolean
   /** 有多个版本时，操作栏末尾的切换器。对比卡片的切换器在整组下方。 */
   switcher?: ReactNode
   gallery: Gallery
@@ -52,6 +55,8 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
   const progress = pending && (hasText && !generation?.stage
     ? <span className="ch-caret" aria-hidden="true" />
     : <PendingState startedAt={generation?.startedAt} stage={generation?.stage} text={m.text} onCancel={on.cancel} />)
+
+  const retry = retryable && <Icon label="重试" disabled={busy} onClick={() => on.retry(m)}><RotateCcw size={15} /></Icon>
 
   return (
     <article id={'ch-m-' + m.id} className={'ch-msg is-' + m.role + (pending ? ' is-pending' : '') + (editing ? ' is-editing' : '')}>
@@ -86,9 +91,9 @@ export function MessageItem({ message: m, selected, meta, model, provider, busy,
       {!editing && (!pending || switcher) && (
         <div className="ch-tools">
           {!pending && <>
+            {!reply && (unanswered ? <RetryQuestionButton busy={busy} onRetry={() => on.retry(m)} /> : retry)}
             {hasText && <Icon label={copied ? '已复制' : '复制'} onClick={() => on.copy(m)}>{copied ? <Check size={15} /> : <Copy size={15} />}</Icon>}
-            {unanswered && <RetryQuestionButton busy={busy} onRetry={() => on.retry(m)} />}
-            {reply && <Icon label="重试" disabled={busy} onClick={() => on.retry(m)}><RotateCcw size={15} /></Icon>}
+            {reply && retry}
             {(reply || unanswered) && <Icon label="切换模型回答" disabled={busy} onClick={e => on.switchModel(m, e.currentTarget)}><Shuffle size={15} /></Icon>}
             {(hasText || m.images) && <Icon label="编辑" disabled={busy} onClick={() => on.edit(m.id)}><Pencil size={15} /></Icon>}
             <Icon label="更多操作" active={menuOpen} onClick={e => on.more(m, e.currentTarget)}><MoreHorizontal size={15} /></Icon>

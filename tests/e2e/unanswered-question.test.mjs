@@ -186,6 +186,9 @@ async function assertNarrowNoOverflow(page, userLocator) {
   await page.waitForTimeout(120)
 }
 
+/** 各条提问操作栏的第一个按钮。 */
+const firstButtons = (page) => page.locator(s.userMsg).evaluateAll((all) => all.map((el) => el.querySelector('.ch-tools > button').getAttribute('aria-label')))
+
 /** 各条消息下的说明，没有的记为空。 */
 const hints = (page) => page.locator('article.ch-msg').evaluateAll((all) => all.map((el) => el.querySelector('.sp-turn-hint')?.textContent.trim() ?? ''))
 
@@ -528,6 +531,8 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
       await page.reload({ waitUntil: 'networkidle' })
       await page.locator('#ch-m-e4').waitFor()
       assert.deepEqual(await hints(page), ['', SKIPPED_HINT, '', SKIPPED_HINT, SKIPPED_HINT, '', ''])
+      // q3 下面只有提问，引擎不受理重答，不显示「重试」。回答出错或停止的照常显示
+      assert.deepEqual(await firstButtons(page), ['重试', '重试', '复制', '重试'])
 
       // 浏览器预览的 API Key 只在内存里，重新加载后要再填一次
       await page.locator('button[aria-label="设置"]').click()
@@ -544,6 +549,32 @@ describe('Sprig 末尾未回答提问恢复流程 E2E', { concurrency: 1 }, () =
       await sendAndWait(page, '接着写')
       assert.deepEqual(mockA.chatRequests().at(-1).body.messages.map((m) => m.content), ['断在中途的提问', '断在中途的回答', '接着写'])
       assert.deepEqual(await hints(page), ['', SKIPPED_HINT, '', SKIPPED_HINT, SKIPPED_HINT, '', '', '', ''])
+
+      // 出错的空回答可以从提问重答，新回答是它的同级版本
+      mockA.enqueueStreamText(['停下的提问的新回答'], 10)
+      await page.locator('#ch-m-q2 button[aria-label="重试"]').click()
+      await waitIdle(page)
+      assert.deepEqual(mockA.chatRequests().at(-1).body.messages.map((m) => m.content), ['停下的提问'])
+      assert.equal((await page.locator(s.assistantMsg).last().locator('.ch-md').innerText()).trim(), '停下的提问的新回答')
+      assert.deepEqual(await page.locator(s.userMsg).evaluateAll((all) => all.map((el) => el.id)), ['ch-m-q1', 'ch-m-q2'])
+
+      // 末尾的提问下面只有提问：没有回答可以取代，也不是没有子消息，不显示重答按钮。另有回答分支的照常显示
+      await page.evaluate(() => {
+        const library = JSON.parse(localStorage.getItem('sprig:library'))
+        const { topicId } = JSON.parse(localStorage.getItem('sprig:ui'))
+        const rows = [
+          ['p1', null, 'user', '另有回答分支的提问'], ['b1', 'p1', 'assistant', '另一分支的回答'],
+          ['p2', 'p1', 'user', '下面只有提问的提问'], ['p3', 'p2', 'user', '没有选中的后续提问'],
+        ]
+        library.messages = rows.map(([id, parentId, role, text], i) => ({ id, updated: i + 1, sentAt: i + 1, topicId, parentId, role, text, status: 'done', mode: 'chat' }))
+        library.topics = library.topics.map((t) => (t.id === topicId ? { ...t, leafId: 'p2', branchChoices: undefined, updated: t.updated + 1 } : t))
+        localStorage.setItem('sprig:library', JSON.stringify(library))
+      })
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.locator('#ch-m-p2').waitFor()
+      assert.deepEqual(await page.locator(s.userMsg).evaluateAll((all) => all.map((el) => el.id)), ['ch-m-p1', 'ch-m-p2'])
+      assert.deepEqual(await firstButtons(page), ['重试', '复制'])
+      assert.equal(await page.locator('button.sp-retry-question').count(), 0)
 
       // 一台设备删掉提问，另一台在同步前重答，合并后只剩回答
       await page.evaluate(() => {
