@@ -295,9 +295,9 @@ describe('侧栏宽度', { concurrency: 1 }, () => {
       for (let x = 140; x <= 340; x += 20) await send('touchMove', x, 300)
       await send('touchEnd')
       await page.locator('.ch-side.is-open').waitFor()
-      await page.waitForTimeout(350)
+      // 动画收尾时左缘可能只差不到一像素，等它真正停在 0。
+      await page.waitForFunction(() => document.querySelector('.ch-side.is-open')?.getBoundingClientRect().left === 0, undefined, { timeout: 5_000 })
       assert.equal(await sideWidth(page), 312)
-      assert.equal(await page.locator('.ch-side').evaluate((el) => el.getBoundingClientRect().left), 0)
       assert.equal(await saved(page), 470)
     }, { sideWidth: 470 })
   })
